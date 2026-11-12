@@ -26,6 +26,7 @@ import {
 } from "./Declaration.ts";
 import { type DevDbCartridge, decodeDevDbFile } from "./DevDbCartridge.ts";
 import { applyManagedKeys } from "./EnvFile.ts";
+import { devValkeyEnvironment, ensureDevValkey } from "./DevValkey.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
 import { ensureTunnel } from "./Tunnel.ts";
@@ -40,7 +41,7 @@ const up = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Provision this app's dev databases (with shadow and test) on the server, start the tunnel, and write .env",
+    "Provision this app's dev databases, start the tunnel and local Valkey, and write .env",
   ),
 );
 
@@ -147,7 +148,7 @@ const drop = Command.make(
 
 /** The `db` command under `ops dev`. */
 export const db = Command.make("db").pipe(
-  Command.withDescription("Dev databases for cartridge apps on the dev Postgres server"),
+  Command.withDescription("Dev databases and local Valkey for cartridge apps"),
   Command.withSubcommands([up, reset, list, psql, stale, drop]),
 );
 
@@ -175,9 +176,13 @@ const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
   yield* remote.run({ command: "dev-db", request, action });
   if (action._tag === "List") return;
   yield* ensureTunnel();
-  yield* writeEnv(
-    managedEnvValues(managedEnvKeys(cartridge), (role) => Redacted.value(passwords.forRole(role))),
-  );
+  const valkeyPort = yield* ensureDevValkey();
+  yield* writeEnv({
+    ...managedEnvValues(managedEnvKeys(cartridge), (role) =>
+      Redacted.value(passwords.forRole(role)),
+    ),
+    ...devValkeyEnvironment(cartridge.name, valkeyPort),
+  });
   yield* Console.log(
     `${ownedDatabases(request).length} dev databases on ${tunnelHost}:${tunnelPort}; .env updated`,
   );

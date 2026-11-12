@@ -98,7 +98,9 @@ Hosts and development:
 - Containers run under rootless Podman, and restic backs up each host.
 - `ops dev db` gives an app's local checkout its own dev, shadow and test databases on a
   separate dev Postgres server, through an SSH tunnel, so dev work cannot use up the live
-  server's connections or memory.
+  server's connections or memory. `ops dev db up` also starts the workstation's shared Valkey
+  container on a Docker-selected loopback port and writes `VALKEY_URL` and the app's
+  `VALKEY_KEY_PREFIX` to `.env`.
 
 ## What you need
 

@@ -2,6 +2,11 @@
 
 This package deploys app cartridges and shared platform services through Alchemy and Nomad. NixOS owns hosts, rootless Podman, and host volumes. Recorded proofs cover Noneuclid on a disposable VM and shared PostgreSQL and Valkey on cynic.
 
+`ops dev db up` provisions an app's dev databases, starts the SSH tunnel, and ensures a shared
+workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
+`127.0.0.1`. It writes `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's `.env`; app prefixes
+end in `-dev:`. The container uses `valkey/valkey:8-alpine` and restarts unless stopped.
+
 ## Operator commands
 
 `ops` is a program in `src/ops.ts`, which `scripts/ops` starts. `ops --help` lists its commands. `stage`, `rebuild`, `install` and `image` run on your machine. Every other command is a job on the control host, reached from your machine. The control host runs the Nomad server, OpenBao, the Alchemy state and the job queue; it is `cluster.server` in the `site.toml` of the folder that `OPS_SITE` names (see the root README), unless `OPS_HOST` names another. `ops` sends each job as one JSON request to `alchemy-runner submit` over SSH, then streams its output with `alchemy-runner wait` (`src/Remote.ts`; the queue is in `docs/design/host-owned-staged-runner.md`). The host runs only the runner its last `ops rebuild` installed, never code from a push. The runner refuses a request with a key it does not declare, so a checkout newer than the runner cannot send a request the runner would misread. Before the first job, `ops` notes on stderr when this checkout's `tools/alchemy`, uncommitted changes included, differs from the runner's revision: runner code changed here is not live until `ops rebuild`. `login`, `logs`, `dash` and the secret commands are not jobs; `ops` runs them over SSH directly. `ops signoff` is not a job either: it sends one JSON line to `alchemy-runner signoff` (socket request `signoff`), and `ops signoff list` reads `alchemy-runner signoffs` (socket request `signoffs`). `dash` prints what the fleet service on the control host serves (`src/fleet/`), so it answers while a deploy runs. Put `scripts` on your `PATH`, or alias it:
