@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -32,7 +33,7 @@ export const awaitSome = <A, E, R>(check: Effect.Effect<Option.Option<A>, E, R>)
  * deployment that never appears.
  */
 export const settle = Effect.fn(function* (
-  nomad: Pick<typeof Nomad.Service, "job" | "deployment">,
+  nomad: Pick<typeof Nomad.Service, "job" | "deployments">,
   name: string,
   isOwned: (job: JobSnapshot) => boolean,
   modifyIndex: number,
@@ -50,7 +51,7 @@ export const settle = Effect.fn(function* (
 
 /** The deployment's verdict, or none while Nomad has not decided yet. */
 export const deploymentOutcome = (
-  nomad: Pick<typeof Nomad.Service, "job" | "deployment">,
+  nomad: Pick<typeof Nomad.Service, "job" | "deployments">,
   name: string,
   isOwned: (job: JobSnapshot) => boolean,
   modifyIndex: number,
@@ -61,16 +62,29 @@ export const deploymentOutcome = (
     const current = yield* nomad.job(name);
     if (Option.isNone(current)) return pending;
     const job = current.value;
-    if (job.JobModifyIndex !== modifyIndex)
-      return failed("a newer registration replaced this job version");
     if (!isOwned(job)) return failed("another owner took over this job");
-    const deployment = yield* nomad.deployment(name);
-    if (Option.isNone(deployment) || deployment.value.JobModifyIndex !== modifyIndex)
+    const deployments = yield* nomad.deployments(name);
+    const deployment = Arr.findFirst(deployments, (item) => item.JobModifyIndex === modifyIndex);
+    if (Option.isNone(deployment)) {
+      if (job.JobModifyIndex !== modifyIndex) {
+        return failed("a newer registration replaced this job version");
+      }
       return pending;
+    }
+    if (deployment.value.Status === "failed" || deployment.value.Status === "cancelled") {
+      const rollback =
+        job.JobModifyIndex === modifyIndex
+          ? ""
+          : `; Nomad rolled back to job version ${job.Version}`;
+      return failed(
+        `Nomad deployment ${deployment.value.Status}: ${deployment.value.StatusDescription}${rollback}`,
+      );
+    }
+    if (job.JobModifyIndex !== modifyIndex) {
+      return failed("a newer registration replaced this job version");
+    }
     if (deploymentIsHealthy(job, deployment.value)) {
       return Option.some<Settled>({ _tag: "Healthy", job, deployment: deployment.value });
     }
-    return deployment.value.Status === "failed" || deployment.value.Status === "cancelled"
-      ? failed(`Nomad deployment ${deployment.value.Status}: ${deployment.value.StatusDescription}`)
-      : pending;
+    return pending;
   });

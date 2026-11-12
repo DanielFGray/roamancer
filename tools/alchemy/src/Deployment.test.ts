@@ -10,6 +10,7 @@ const job: JobSnapshot = {
   ID: "postgres",
   Type: "service",
   Version: 3,
+  Status: "running",
   Stable: false,
   JobModifyIndex: 41,
   Meta: { "alchemy.owner": owner, "alchemy.provider": "Nomad.Job" },
@@ -23,36 +24,33 @@ const deployment = (status: Deployment["Status"], description: string): Deployme
   StatusDescription: description,
 });
 
-const outcome = (current: Option.Option<JobSnapshot>, latest: Option.Option<Deployment>) =>
+const outcome = (current: Option.Option<JobSnapshot>, deployments: ReadonlyArray<Deployment>) =>
   Effect.runPromise(
     deploymentOutcome(
-      { job: () => Effect.succeed(current), deployment: () => Effect.succeed(latest) },
+      { job: () => Effect.succeed(current), deployments: () => Effect.succeed(deployments) },
       "postgres",
-      (j: JobSnapshot) => (j.Meta?.["alchemy.owner"] as string | undefined) === owner,
+      (j: JobSnapshot) => j.Meta?.["alchemy.owner"] === owner,
       41,
     ),
   );
 
 describe("deploymentOutcome", () => {
   it("waits while the deployment is running or not yet created", async () => {
-    assert.ok(
-      Option.isNone(await outcome(Option.some(job), Option.some(deployment("running", "")))),
-    );
-    assert.ok(Option.isNone(await outcome(Option.some(job), Option.none())));
-    assert.ok(Option.isNone(await outcome(Option.none(), Option.none())));
+    assert.ok(Option.isNone(await outcome(Option.some(job), [deployment("running", "")])));
+    assert.ok(Option.isNone(await outcome(Option.some(job), [])));
+    assert.ok(Option.isNone(await outcome(Option.none(), [])));
   });
 
   it("reports a successful deployment of this version as healthy", async () => {
-    const settled = await outcome(Option.some(job), Option.some(deployment("successful", "done")));
+    const settled = await outcome(Option.some(job), [deployment("successful", "done")]);
     assert.ok(Option.isSome(settled));
     assert.equal(settled.value._tag, "Healthy");
   });
 
   it("fails at once with Nomad's reason when the deployment fails", async () => {
-    const settled = await outcome(
-      Option.some(job),
-      Option.some(deployment("failed", "Failed due to progress deadline")),
-    );
+    const settled = await outcome(Option.some(job), [
+      deployment("failed", "Failed due to progress deadline"),
+    ]);
     assert.deepEqual(
       settled,
       Option.some({
@@ -63,11 +61,35 @@ describe("deploymentOutcome", () => {
   });
 
   it("fails when a newer registration replaced the job", async () => {
-    const settled = await outcome(
-      Option.some({ ...job, JobModifyIndex: 42 }),
-      Option.some(deployment("running", "")),
-    );
+    const settled = await outcome(Option.some({ ...job, JobModifyIndex: 42 }), [
+      deployment("running", ""),
+    ]);
     assert.ok(Option.isSome(settled));
     assert.equal(settled.value._tag, "Failed");
+  });
+
+  it("replays postgres-garden version 10 failing before Nomad rolls back to version 11", async () => {
+    const rolledBack = { ...job, Version: 11, JobModifyIndex: 42, Stable: true };
+    const settled = await outcome(Option.some(rolledBack), [
+      {
+        ...deployment("successful", "rollback completed"),
+        ID: "5d02c115",
+        JobVersion: 11,
+        JobModifyIndex: 42,
+      },
+      {
+        ...deployment("failed", "Failed due to progress deadline"),
+        ID: "c597bd2f",
+        JobVersion: 10,
+      },
+    ]);
+    assert.deepEqual(
+      settled,
+      Option.some({
+        _tag: "Failed",
+        reason:
+          "Nomad deployment failed: Failed due to progress deadline; Nomad rolled back to job version 11",
+      }),
+    );
   });
 });

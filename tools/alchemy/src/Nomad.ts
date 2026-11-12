@@ -25,6 +25,7 @@ const JobSnapshot = S.Struct({
   // The scheduler: "service" places Count allocations, "system" one on each node.
   Type: S.String,
   Version: S.Number,
+  Status: S.String,
   // Nomad sets this once a deployment of this version succeeds.
   Stable: S.Boolean,
   JobModifyIndex: S.Number,
@@ -32,7 +33,14 @@ const JobSnapshot = S.Struct({
   // A task of a driver other than podman or docker has no image.
   TaskGroups: S.Array(
     S.Struct({
-      Tasks: S.Array(S.Struct({ Config: S.Struct({ image: S.optionalKey(S.String) }) })),
+      Name: S.String,
+      Tasks: S.Array(
+        S.Struct({
+          Name: S.String,
+          Config: S.Struct({ image: S.optionalKey(S.String) }),
+          Resources: S.optionalKey(S.Struct({ MemoryMB: S.optionalKey(S.Number) })),
+        }),
+      ),
     }),
   ),
 });
@@ -219,7 +227,7 @@ export class Nomad extends Context.Service<
     readonly registerBatch: (
       spec: Readonly<Record<string, unknown>>,
     ) => Effect.Effect<Registration, NomadError>;
-    readonly deployment: (name: string) => Effect.Effect<Option.Option<Deployment>, NomadError>;
+    readonly deployments: (name: string) => Effect.Effect<ReadonlyArray<Deployment>, NomadError>;
     readonly service: (name: string) => Effect.Effect<ReadonlyArray<ServiceLocation>, NomadError>;
     readonly allocation: (
       id: string,
@@ -347,8 +355,10 @@ export const layer = () =>
           requestJson("registerBatch", "POST", "/v1/jobs", { Job: spec }).pipe(
             Effect.flatMap((response) => decode("registerBatch", response, Registration)),
           ),
-        deployment: (name) =>
-          lookup("deployment", `/v1/job/${encodeURIComponent(name)}/deployment`, Deployment),
+        deployments: (name) =>
+          requestJson("deployments", "GET", `/v1/job/${encodeURIComponent(name)}/deployments`).pipe(
+            Effect.flatMap((response) => decode("deployments", response, S.Array(Deployment))),
+          ),
         service: (name) =>
           call(
             "service",

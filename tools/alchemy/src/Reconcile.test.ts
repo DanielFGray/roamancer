@@ -128,7 +128,7 @@ const unusedNomad = {
   job: unused("job"),
   plan: unused("plan"),
   register: unused("register"),
-  deployment: unused("deployment"),
+  deployments: unused("deployments"),
   service: unused("service"),
   allocation: unused("allocation"),
   allocationChecks: unused("allocationChecks"),

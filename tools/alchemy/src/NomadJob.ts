@@ -13,6 +13,7 @@ import { Nomad } from "./Nomad.ts";
 import type { JobSnapshot } from "./Nomad.ts";
 import { OperationJournal } from "./OperationJournal.ts";
 import { OpenBao } from "./OpenBao.ts";
+import * as RunningJob from "./RunningJob.ts";
 import * as TaskLog from "./TaskLog.ts";
 
 export interface NomadJob extends Alchemy.Resource<
@@ -74,7 +75,12 @@ export const NomadJobProvider = () =>
           if (yield* journal.hasPending(fqn)) return { action: "update" as const };
           const live = yield* liveState(nomad, news, fqn);
           return live._tag === "Stable"
-            ? { action: "noop" as const }
+            ? yield* RunningJob.verify(nomad, news, live.job).pipe(
+                Effect.as({ action: "noop" as const }),
+                Effect.catchTag("RunningJobMismatch", () =>
+                  Effect.succeed({ action: "update" as const }),
+                ),
+              )
             : { action: "update" as const };
         }),
         reconcile: Effect.fn(function* ({ news, fqn }) {
@@ -95,7 +101,14 @@ export const NomadJobProvider = () =>
             },
             Effect.gen(function* () {
               const live = yield* liveState(nomad, news, fqn);
-              if (live._tag === "Stable") return attributes(live.job, fqn);
+              if (live._tag === "Stable") {
+                const running = yield* RunningJob.verify(nomad, news, live.job).pipe(
+                  Effect.mapError(
+                    (error) => new NomadJobDeployFailed({ job: news.name, message: error.message }),
+                  ),
+                );
+                return attributes(running, fqn);
+              }
               if (live._tag === "Unstable") {
                 return yield* new NomadJobDeployFailed({
                   job: news.name,
@@ -132,7 +145,12 @@ export const NomadJobProvider = () =>
               if (settled._tag === "Failed") {
                 return yield* new NomadJobDeployFailed({ job: news.name, message: settled.reason });
               }
-              return attributes(settled.job, fqn);
+              const running = yield* RunningJob.verify(nomad, news, settled.job).pipe(
+                Effect.mapError(
+                  (error) => new NomadJobDeployFailed({ job: news.name, message: error.message }),
+                ),
+              );
+              return attributes(running, fqn);
             }),
           );
         }),
