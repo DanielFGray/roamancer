@@ -26,7 +26,7 @@ An app with no repository on the control host is never released: a push to `main
 
 `main` is production and `develop` is the stage. Each app has two stages, and each stage has its own reconcile job and record: the app's own name for `main`, and `<app>-staged` for `develop`. The timer queues the live job first. The queue runs one job at a time, so a long staged deploy delays a `main` push that comes after it. A signed-off push to `develop` deploys the tailnet-only staged copy (`StagedCartridge.ts`) on the image of its tree, and records no deployment. The same rules apply as for `main`: a signoff and a valid token, and one try per tree. `ops reconcile <app>` retries `main`, and `ops reconcile <app>-staged` retries `develop`, so a retry never touches the other stage.
 
-A merge of `develop` into `main` is the promotion. A fast-forward merge gives `main` the staged tree, so the release reuses the staged image and its signoff and builds nothing.
+`ops promote` is the promotion. It merges `develop` into `main` and, when `migrations/current/` holds SQL, commits that migration (`build(db): commit migration`), because production applies committed migrations only. When `current/` is empty, a fast-forward gives `main` the staged tree, so the release reuses the staged image and its signoff and builds nothing.
 
 `ops discard <app>` destroys the staged copy and its database copies. Deleting `develop` only stops updates, so content edited in the stage survives it. After a discard, the next new tree on `develop` makes a new staged copy, whose databases copy production again. An app whose services write a host volume cannot be staged yet; its `develop` push records the refusal as a failed try.
 
@@ -76,7 +76,7 @@ git push              # the hook finds the signoff; reconcile releases within a 
 
 `git push --no-verify` skips the check. When the control host does not answer, the hook prints a warning and the push continues, so an outage of the control host does not block a push to a mirror. Either way, reconcile releases that tree only after `ops signoff <commit>` records a signoff.
 
-The runner stores the app, the tree hash, the commit and the last lines of the verify output. Reconcile releases `main` only when its tree has a signoff. A signoff does not need the commit to be on the remote: the runner stores it by tree, and a tree that is never pushed is never released. So foreman can sign off a branch when it lands, before anyone pushes it.
+The runner stores the app, the tree hash, the commit and the last lines of the verify output. Reconcile releases `main` only when its tree has a signoff and its `migrations/current.sql` and `migrations/current/*.sql` hold no SQL. Apps keep graphile-migrate's default `./migrations` folder, so the runner reads those files and never runs the app's configuration. The pre-push hook refuses such a push of `main` early; reconcile is the check, because the hook can be skipped. A signoff does not need the commit to be on the remote: the runner stores it by tree, and a tree that is never pushed is never released. So foreman can sign off a branch when it lands, before anyone pushes it.
 
 The record is keyed by tree, like the images. A squash merge makes a new commit with the same tree, so the signoff of the PR's last commit still applies. A GitHub commit status would not survive that, because it belongs to one commit.
 
