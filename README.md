@@ -47,13 +47,18 @@ beside it.
 Releases:
 
 - `ops repo create` makes an app's repository on the control host. A push to its `main` releases
-  the pushed tree once `ops signoff` has recorded that the tree's `scripts/verify` passed. The
+  the pushed tree once its checks have a signoff and its current migrations contain no SQL. The
   image is pinned by digest, and the plan runs before the deploy.
 - Each deployment is recorded. `ops rollback <app> <n>` deploys an earlier one again, image and
   job together.
 - A signed-off push to `develop` runs the app's staged copy at a tailnet-only address beside the
-  live release, on a copy of its databases. A merge of that tree into `main` releases it with the
-  staged image, and `ops discard` removes the staged copy.
+  live release, on a copy of its databases. `ops promote [branch]` defaults to `develop`, merges
+  it into a clean `main`, commits its current database migration, and signs off the result.
+  It prints the push command without pushing. A failed promotion leaves `main` unchanged.
+  A promotion with the same tree reuses the staged image. `ops discard` removes the staged copy.
+- Apps use graphile-migrate's default `migrations` folder. The main pre-push check and production
+  reconcile refuse SQL in `migrations/current.sql` or `migrations/current/*.sql`, even with an
+  existing test signoff. They name the files and direct the operator to `ops promote`.
 - An update waits for the new container's health checks. Nomad is set to revert an update that
   fails them.
 - A service's `migrate` step runs before the service starts, and a failed migration keeps the new

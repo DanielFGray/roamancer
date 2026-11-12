@@ -11,6 +11,7 @@ import { runBuild, type BuildSite } from "./BuildJob.ts";
 import * as Cartridge from "./Cartridge.ts";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
+import * as CurrentMigration from "./CurrentMigration.ts";
 import { repositoryOf } from "./queue/Paths.ts";
 import * as Repositories from "./Repositories.ts";
 import { JobCommandError } from "./queue/Run.ts";
@@ -265,6 +266,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   yield* Git.archiveOf(source, head.commit, tarFile);
   const exported = `${work}/tree`;
   yield* Git.unpack(tarFile, exported);
+  if (target.live) yield* CurrentMigration.requireCommitted(exported);
 
   const cartridgeFile = `${exported}/cartridge.json`;
   const cartridge = yield* Cartridge.decodeFile(cartridgeFile, Cartridge.AppCartridge);

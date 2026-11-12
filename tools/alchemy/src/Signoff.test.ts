@@ -22,6 +22,7 @@ import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
 import { commands as signoffCommands, deployPushes, summarizeLog } from "./Signoff.ts";
 import { Site } from "./Site.ts";
+import { promote } from "./Promote.ts";
 
 describe("summarizeLog", () => {
   const cases: Array<{ name: string; input: string; want: string }> = [
@@ -195,6 +196,57 @@ describe("ops signoff", () => {
         },
       ]);
 
+    it("refuses current SQL on main even with a develop signoff, but accepts that tree on develop", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      try {
+        mkdirSync(join(repo, "migrations/current"), { recursive: true });
+        writeFileSync(join(repo, "migrations/current.sql"), "-- note\rselect 1;\r");
+        writeFileSync(join(repo, "migrations/current/1-current.sql"), "/* note */\nselect 2;\n");
+        // Configuration is never evaluated on the production host.
+        writeFileSync(join(repo, ".gmrc.js"), 'throw new Error("do not execute config");\n');
+        git(repo, "add", ".");
+        git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "current SQL");
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const signoffs = row(git(repo, "rev-parse", "HEAD^{tree}").trim());
+        const refused = await push(repo, signoffs);
+        assert.ok(refused.error instanceof OpsError);
+        assert.match(refused.error.message, /migrations\/current\.sql/);
+        assert.match(refused.error.message, /migrations\/current\/1-current.sql/);
+        assert.match(refused.error.message, /ops promote/);
+        assert.ok(!sent(refused.log));
+        const staged = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/develop ${commit} refs/heads/develop ${"0".repeat(40)}\n`,
+          signoffs,
+        });
+        assert.equal(staged.error, undefined);
+        assert.ok(!staged.log.some((line) => line.includes("check production migrations")));
+        assert.equal(
+          (await execute(run(repo))).error,
+          undefined,
+          "test signoff stays branch-independent",
+        );
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("accepts whitespace and nested SQL comments in either current layout", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      try {
+        mkdirSync(join(repo, "migrations/current"), { recursive: true });
+        writeFileSync(join(repo, "migrations/current.sql"), " \n-- comment only\n");
+        writeFileSync(
+          join(repo, "migrations/current/1-current.sql"),
+          "/* outer /* inner */ outer */\n-- end",
+        );
+        git(repo, "add", ".");
+        git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "empty current");
+        assert.equal((await push(repo, row("other-tree"))).error, undefined);
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
     it("lets a signed-off tree through without running verify", async () => {
       const repo = gitFixture("#!/bin/sh\nexit 1\n");
       try {
@@ -260,6 +312,139 @@ describe("ops signoff", () => {
     }
   });
 });
+
+describe("ops promote", () => {
+  for (const layout of ["current.sql", "current/1-current.sql"]) {
+    it(`commits ${layout}, signs the resulting tree, and advances main without moving develop`, async () => {
+      const repo = promotionFixture({ layout });
+      try {
+        git(repo, "config", "merge.ff", "false");
+        const source = git(repo, "rev-parse", "develop").trim();
+        const { error, inputs, consoleLines } = await execute(promote(repo));
+        assert.equal(error, undefined);
+        assert.equal(git(repo, "log", "-1", "--format=%s").trim(), "build(db): commit migration");
+        assert.equal(readFileSync(join(repo, "migrations", layout), "utf8"), "");
+        assert.match(
+          readFileSync(join(repo, "migrations/committed/000001.sql"), "utf8"),
+          /select 1/,
+        );
+        assert.equal(git(repo, "rev-parse", "HEAD^").trim(), source, "merge used a fast-forward");
+        assert.equal(git(repo, "rev-parse", "develop").trim(), source);
+        assert.equal(JSON.parse(inputs.at(-1)!).tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+        assert.equal(git(repo, "status", "--porcelain").trim(), "");
+        assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
+        assert.ok(consoleLines.some((line) => String(line).includes("push 'ctl' main")));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("makes a merge commit for diverged branches with no current SQL, without running a migration", async () => {
+    const repo = promotionFixture({ sql: false });
+    try {
+      writeFileSync(join(repo, "main.txt"), "main only\n");
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "main work");
+      const original = git(repo, "rev-parse", "HEAD").trim();
+      const source = git(repo, "rev-parse", "develop").trim();
+      const { error, log } = await execute(promote(repo));
+      assert.equal(error, undefined);
+      assert.equal(git(repo, "show", "-s", "--format=%P").trim(), `${original} ${source}`);
+      assert.ok(!log.some((line) => line.includes("graphile-migrate")));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an edit made in the original checkout while checks run", async () => {
+    const repo = promotionFixture({ sql: false });
+    try {
+      git(repo, "switch", "develop");
+      writeFileSync(
+        join(repo, "scripts/verify"),
+        `#!/bin/sh\nprintf 'operator edit\\n' > '${repo}/status.txt'\n`,
+      );
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "edit during verify");
+      git(repo, "switch", "main");
+      const original = git(repo, "rev-parse", "HEAD").trim();
+      const { error } = await execute(promote(repo));
+      assert.ok(error instanceof OpsError);
+      assert.match(error.message, /Commit or remove local changes/);
+      assert.equal(git(repo, "rev-parse", "HEAD").trim(), original);
+      assert.equal(readFileSync(join(repo, "status.txt"), "utf8"), "operator edit\n");
+      assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  for (const failure of ["migration", "verify", "conflict", "dirty", "branch"] as const) {
+    it(`preserves main and the operator's files on ${failure} failure`, async () => {
+      const repo = promotionFixture({ failure });
+      try {
+        if (failure === "conflict") {
+          writeFileSync(join(repo, "status.txt"), "main conflicts\n");
+          git(repo, "add", ".");
+          git(repo, "commit", "-qm", "main conflict");
+        }
+        if (failure === "dirty") writeFileSync(join(repo, "status.txt"), "operator edit\n");
+        if (failure === "branch") git(repo, "switch", "develop");
+        const original = git(repo, "rev-parse", "main").trim();
+        const before = readFileSync(join(repo, "status.txt"), "utf8");
+        const { error, log } = await execute(promote(repo));
+        assert.ok(error instanceof OpsError, failure);
+        const expected = {
+          migration: /bun .*graphile-migrate commit exited 1/,
+          verify: /scripts\/verify exited 1/,
+          conflict: /git .*merge .*exited 1/,
+          dirty: /Commit or remove local changes/,
+          branch: /clean checkout on main/,
+        };
+        assert.match(error.message, expected[failure]);
+        assert.equal(git(repo, "rev-parse", "main").trim(), original);
+        assert.equal(readFileSync(join(repo, "status.txt"), "utf8"), before);
+        assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
+        assert.ok(!log.some((line) => line.endsWith("alchemy-runner signoff")));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+/** Real git and a fake migration executable prove transaction behaviour without a database. */
+const promotionFixture = (options: { sql?: boolean; failure?: string; layout?: string } = {}) => {
+  const repo = gitFixture(
+    options.failure === "verify" ? "#!/bin/sh\nexit 1\n" : "#!/bin/sh\necho pass\n",
+  );
+  git(repo, "config", "user.name", "t");
+  git(repo, "config", "user.email", "t@t");
+  writeFileSync(join(repo, ".gitignore"), "node_modules\n.env\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "ignore dev files");
+  git(repo, "switch", "-c", "develop");
+  writeFileSync(join(repo, "status.txt"), "develop\n");
+  if (options.sql !== false) {
+    const file = join(repo, "migrations", options.layout ?? "current.sql");
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "select 1;\n");
+  }
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "develop work");
+  git(repo, "switch", "main");
+  mkdirSync(join(repo, "node_modules/.bin"), { recursive: true });
+  writeFileSync(join(repo, ".env"), "SHADOW_DATABASE_URL=postgres://dev-shadow\n");
+  writeFileSync(
+    join(repo, "node_modules/.bin/graphile-migrate"),
+    options.failure === "migration"
+      ? "#!/bin/sh\necho migration-failed >&2\nexit 1\n"
+      : '#!/bin/sh\nset -eu\ntest "$1" = commit\ntest "$SHADOW_DATABASE_URL" = postgres://dev-shadow\nmkdir -p migrations/committed\nfor current in migrations/current.sql migrations/current/*.sql; do\n  [ -f "$current" ] || continue\n  cat "$current" >> migrations/committed/000001.sql\n  : > "$current"\ndone\n',
+    { mode: 0o755 },
+  );
+  return repo;
+};
 
 const cartridgeJson = JSON.stringify(
   {
@@ -355,6 +540,7 @@ const execute = <A, E, R>(
       inputs,
       error: Option.getOrUndefined(error),
       consoleErrors: yield* TestConsole.errorLines,
+      consoleLines: yield* TestConsole.logLines,
     };
   }).pipe(
     Effect.scoped,

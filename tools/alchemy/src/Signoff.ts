@@ -8,7 +8,7 @@
  * `ops signoff install` writes a git pre-push hook that runs `ops signoff pre-push`. Before a
  * push of `main` or `develop` to any remote, it runs verify on each pushed tree that has no
  * signoff yet and records it, so a tree whose verify fails never leaves the machine on those
- * branches. A tree that already has a signoff is not verified again.
+ * branches. Main's current migrations are checked even when its tree has a signoff.
  */
 import { createHash } from "node:crypto";
 import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
@@ -19,6 +19,7 @@ import * as S from "effect/Schema";
 import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
+import * as CurrentMigration from "./CurrentMigration.ts";
 import { Remote, type SignoffSend } from "./Remote.ts";
 
 /** The branch reconcile releases live. */
@@ -43,7 +44,7 @@ const signoff = Command.make(
     ),
   },
   Effect.fn(function* ({ folder, commit }) {
-    yield* send(yield* verify(folder, commit));
+    yield* record(folder, commit);
   }),
 ).pipe(
   Command.withDescription(
@@ -97,11 +98,13 @@ const signoff = Command.make(
             (error) => new OpsError({ message: `read the hook's stdin: ${error.message}` }),
           ),
         );
+        // Check every main destination before looking up a reusable develop signoff.
+        for (const commit of mainPushes(lines)) yield* checkProduction(folder, commit);
         for (const commit of deployPushes(lines)) yield* ensureSignoff(folder, commit);
       }),
     ).pipe(
       Command.withDescription(
-        "The pre-push hook's body: verify and sign off each pushed main or develop tree that has no signoff",
+        "Refuse current SQL on main; verify and sign off pushed main or develop trees with no signoff",
       ),
     ),
   ]),
@@ -109,6 +112,28 @@ const signoff = Command.make(
 
 /** The signoff commands, registered under `ops` with the release commands. */
 export const commands = [signoff];
+
+/** Verify and record the prepared production commit without changing signoff identity. */
+export const record = Effect.fn("Signoff.record")(function* (folder: string, commit: string) {
+  yield* send(yield* verify(folder, commit));
+});
+
+const checkProduction = Effect.fn("Signoff.checkProduction")(function* (
+  folder: string,
+  commit: string,
+) {
+  const exported = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+  yield* Git.exportTree(folder, commit, exported, "to check production migrations");
+  yield* CurrentMigration.requireCommitted(exported);
+}, Effect.scoped);
+
+const mainPushes = (stdin: string): ReadonlyArray<string> =>
+  deployPushes(
+    stdin
+      .split("\n")
+      .filter((line) => line.trim().split(/\s+/)[2] === liveRef)
+      .join("\n"),
+  );
 
 /**
  * The commits a push sends to `main` or `develop`, from the lines git gives a pre-push hook on stdin

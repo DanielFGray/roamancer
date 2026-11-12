@@ -63,7 +63,10 @@ const origin = () => {
   git(work, "init", "--quiet", "-b", "main");
   git(work, "remote", "add", "origin", repo);
   const push = (message: string, files: Record<string, string>, branch = "main") => {
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(work, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(work, name, ".."), { recursive: true });
+      writeFileSync(join(work, name), text);
+    }
     git(work, "add", "-A");
     git(work, "commit", "--quiet", "-m", message);
     git(work, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
@@ -255,6 +258,39 @@ const harness = () => {
 };
 
 describe("reconcileStage", () => {
+  it("refuses a signed-off develop tree with current SQL when the same tree reaches main", async () => {
+    const h = harness();
+    try {
+      const staged = h.repo.push(
+        "current SQL",
+        {
+          "cartridge.json": cartridge("registry.cluster:5000/shop"),
+          "migrations/current.sql": "-- current\nselect 1;\n",
+          "migrations/current/1-current.sql": "/* current */ select 2;\n",
+          ".gmrc.js": 'throw new Error("never execute app config on the control host");\n',
+        },
+        "develop",
+      );
+      await h.signOff(staged.tree, staged.commit);
+      assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+      assert.equal((await h.reconcile())._tag, "Failure");
+      const refused = await h.status();
+      assert.equal(refused.status, "failed");
+      assert.equal(refused.triedTree, staged.tree);
+      assert.match(refused.detail, /migrations\/current.sql/);
+      assert.match(refused.detail, /migrations\/current\/1-current.sql/);
+      assert.match(refused.detail, /ops promote/);
+      assert.equal(h.calls.deployed.length, 1, "only develop deployed");
+      assert.equal(h.calls.registered, 1, "production refused before a build");
+      assert.equal((await h.reconcile())._tag, "Success", "timer does not retry a failed tree");
+      assert.equal((await h.status()).status, "failed");
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("waits for a signoff, then for a login, then releases; none of the waits is a try", async () => {
     const h = harness();
     try {
