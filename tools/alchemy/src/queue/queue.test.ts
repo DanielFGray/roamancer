@@ -607,6 +607,27 @@ describe("queue socket", () => {
     }
   });
 
+  it("a request sent while the front end restarts waits for it and is queued once", async () => {
+    const { root, paths } = tempRoot();
+    // A restart keeps /run/alchemy, so the old socket file stays and refuses connections.
+    const stopped = spawnSync(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${JSON.stringify(paths.socket)}, () => process.exit(0))`,
+    ]);
+    assert.equal(stopped.status, 0);
+    const fake = fakeUnits();
+    const submitted = Effect.runPromise(request(paths.socket, stageSubmit));
+    await delay(1500);
+    const server = await runServe(paths, fake.layer);
+    try {
+      assert.deepEqual(await submitted, { _tag: "submitted", id: 1 });
+      assert.deepEqual(fake.starts, [1]);
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("gives two ids for duplicate submits and cancels only queued jobs", async () => {
     const { root, paths } = tempRoot();
     const fake = fakeUnits();

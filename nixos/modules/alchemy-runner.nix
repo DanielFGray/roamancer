@@ -109,6 +109,8 @@ in
         UMask = "0007";
         ExecStart = "${cfg.package}/bin/alchemy-runner queue serve";
         Restart = "on-failure";
+        # Effect's runtime exits 130 when SIGTERM interrupts it: a clean stop, not a failure.
+        SuccessExitStatus = 130;
         RuntimeDirectory = "alchemy";
         RuntimeDirectoryMode = "0755";
         # Keep /run/alchemy across restarts: it holds the minted OpenBao token.
@@ -138,6 +140,8 @@ in
         ExecStartPost = "-${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 http://127.0.0.1:8780";
         Restart = "on-failure";
         RestartSec = 30;
+        # Effect's runtime exits 130 when SIGTERM interrupts it: a clean stop, not a failure.
+        SuccessExitStatus = 130;
         WorkingDirectory = "/var/lib/alchemy";
       };
     };
