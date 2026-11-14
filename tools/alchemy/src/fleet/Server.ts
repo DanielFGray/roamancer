@@ -22,7 +22,11 @@ export const layer = (options: { readonly webRoot: Option.Option<string> }) =>
       HttpApiBuilder.layer(FleetApi).pipe(Layer.provide(handlers)),
       Option.match(options.webRoot, {
         onNone: () => Layer.empty,
-        onSome: (root) => HttpStaticServer.layer({ root, spa: true }),
+        // The ETag is the file's size and mtime. Nix sets every mtime to 1, and index.html
+        // keeps one length across builds, so a browser that revalidates gets 304 and keeps the
+        // old page, whose schema cannot decode the newer runner's snapshot. no-store stops
+        // the browser from keeping a copy to revalidate.
+        onSome: (root) => HttpStaticServer.layer({ root, spa: true, cacheControl: "no-store" }),
       }),
     ),
     // Each open page asks every few seconds; a log line per request would fill the journal.
