@@ -481,7 +481,8 @@ export class OpenBao extends Context.Service<
           ({ path, body }) => request("write access", path, "POST", path, body),
           { discard: true },
         );
-        // Revoke every login token first, so the one this call prints is the only one.
+        // Revoke every login token first, so the one this call prints is the only one. The list
+        // can name a token that ends before its lookup; that one is no live login token.
         const listed = yield* fetchJson(
           AccessorList,
           "list tokens",
@@ -498,8 +499,11 @@ export class OpenBao extends Context.Service<
                 "POST",
                 "auth/token/lookup-accessor",
                 { accessor },
-              );
-              if (isDeepStrictEqual([...found.data.policies].sort(), loginTokenPolicies)) {
+              ).pipe(Effect.option);
+              if (
+                Option.isSome(found) &&
+                isDeepStrictEqual([...found.value.data.policies].sort(), loginTokenPolicies)
+              ) {
                 yield* request(
                   "revoke login token",
                   accessor,

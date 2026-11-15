@@ -158,6 +158,7 @@ The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read
 - `alchemy-runner openbao-setup` and `secret list`, run against a dev OpenBao on port 8200 after `openbao-platform.sh`: setup with a child of root, revoke the child, then list secrets with the printed login token. A wrong login token gets the error that names setup. `openbao-platform.sh` ran twice with a stand-in JWKS server on port 4646; without one, OpenBao refuses the `jwks_url` write.
 - `tools/alchemy/src/DbQuery.test.ts`: with a runner token minted by the login token, the runner writes the database engine and a `<stage>.<database>.<login>` role, gets a real PostgreSQL login from it, and revokes the login.
 - `tools/alchemy/src/CredentialPath.test.ts`: a Valkey user or Garage key whose stored path is the old one plans an update.
+- `Workload.test.ts`, `DbQuery.test.ts`, `OpenBao.test.ts` and `GeneratedSecret.test.ts` pass on OpenBao 2.6.4, cynic's release, and on 2.7.1.
 - Each test failed when a policy path or the platform bound claim was widened, when setup kept the older login token, or when login skipped the read-back, so each one checks what it claims.
 
 ## Rules this changed

@@ -105,7 +105,8 @@ after that uses the login token. The design is `docs/design/narrow-job-token.md`
    ```
 
    Setup writes every fixed policy and role, revokes the older login token, and
-   prints a new one.
+   prints a new one. Pipe the root token in. A typed token makes `ops` run ssh with a
+   terminal, which puts the prompt into the output that `pass` stores.
 3. Revoke the root token through the tunnel: `BAO_TOKEN=<root token> bao token
    revoke -self`. Delete it from the password manager. A revoked token cannot be
    used again.
@@ -124,10 +125,12 @@ Make the new root token with three of the recovery keys:
 ```sh
 bao operator generate-root -init     # prints a nonce and an OTP
 bao operator generate-root           # three times, a different recovery key each time
-bao operator generate-root -decode=<encoded token> -otp=<OTP>
+root=$(bao operator generate-root -decode=<encoded token> -otp=<OTP>)
+printf '%s\n' "$root" | ops openbao-setup | pass insert -m infra/openbao-login
+BAO_TOKEN=$root bao token revoke -self; unset root
 ```
 
-Then do steps 2 and 3.
+The new root token stays in a shell variable and reaches no file.
 
 ## Recovery
 
