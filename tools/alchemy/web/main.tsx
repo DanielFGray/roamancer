@@ -7,7 +7,7 @@
  */
 import { type JSX, render } from "@solidjs/web";
 import { Effect, Schedule } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { type Accessor, createSignal, For, Show } from "solid-js";
 import { FleetApi } from "../src/fleet/Api.ts";
@@ -32,7 +32,7 @@ const [failure, setFailure] = createSignal<string | null>(null);
 
 const poll = Effect.gen(function* () {
   const client = yield* HttpApiClient.make(FleetApi, { baseUrl: location.origin });
-  yield* client.fleet.snapshot().pipe(
+  const readSnapshot = client.fleet.snapshot().pipe(
     Effect.match({
       onSuccess: (taken) => {
         setSnapshot(taken);
@@ -40,9 +40,29 @@ const poll = Effect.gen(function* () {
       },
       onFailure: (error) => setFailure(error.message),
     }),
+  );
+  yield* Effect.all([readSnapshot, reloadWhenReplaced], { concurrency: "unbounded" }).pipe(
     Effect.repeat(Schedule.spaced(pollEvery)),
   );
 }).pipe(Effect.provide(FetchHttpClient.layer));
+
+/**
+ * Reload once the fleet service serves a newer page. A rebuild replaces the page with the
+ * runner, and a tab opened before it keeps running the old bundle, whose Snapshot schema
+ * can reject the newer runner's snapshot. Vite names each built script by a hash of its
+ * content, so this page is current while the served index.html still loads this script.
+ * A failed read (the service restarting) changes nothing; the snapshot banner shows it.
+ */
+const reloadWhenReplaced = Effect.gen(function* () {
+  const index = new URL("/", location.origin);
+  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+  const html = yield* client.get(index).pipe(Effect.flatMap((response) => response.text));
+  const scripts = Array.from(
+    new DOMParser().parseFromString(html, "text/html").querySelectorAll("script[type=module][src]"),
+    (script) => new URL(script.getAttribute("src")!, index).href,
+  );
+  if (scripts.length > 0 && !scripts.includes(import.meta.url)) location.reload();
+}).pipe(Effect.ignore);
 
 const App = () => (
   <>
