@@ -1,6 +1,6 @@
 /**
  * A `bao server -dev` on a free local port for an integration test: in memory, unsealed,
- * with the root token `token`. `layer()` is a fresh OpenBao service that uses it.
+ * with the root token `token`. `layer()` is a fresh OpenBao service over that token, or another.
  */
 import * as assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -44,12 +44,13 @@ export const devOpenBao = (token: string) => {
     stop: () => {
       child?.kill("SIGTERM");
     },
-    layer: () =>
+    /** OpenBao over `as`, the root token unless a test passes another, such as the runner's. */
+    layer: (as: string = token) =>
       Layer.fresh(OpenBao.layer).pipe(
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(
           ConfigProvider.layer(
-            ConfigProvider.fromEnvRecord({ OPENBAO_ADDR: address, OPENBAO_TOKEN: token }),
+            ConfigProvider.fromEnvRecord({ OPENBAO_ADDR: address, OPENBAO_TOKEN: as }),
           ),
         ),
       ),

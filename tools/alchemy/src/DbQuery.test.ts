@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { postgresLoginRole } from "./Cartridge.ts";
+import { credentialRole } from "./Workload.ts";
 import { renderRow, runReadOnly } from "./DbQuery.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { loginCredentialPath } from "./PostgresDatabase.ts";
@@ -15,7 +15,9 @@ const PORT = 55420;
 const ADMIN = "db-query-test-admin";
 const container = postgresContainer("alchemy-ops-db-query-test", PORT, ADMIN);
 const bao = devOpenBao("db-query-test-root");
-const role = postgresLoginRole("app", "migration");
+const role = credentialRole("app", "app", "migration");
+// The runner deploys and queries with the token `ops login` mints, never with root.
+let runner = "";
 
 const clientLayer = (username: string, password: Redacted.Redacted<string>) =>
   PgClient.layerFrom(
@@ -50,7 +52,7 @@ const query = (statement: string) =>
         );
         return { username: login.username, outcome };
       }),
-    ).pipe(Effect.provide(bao.layer())),
+    ).pipe(Effect.provide(bao.layer(runner))),
   );
 
 const rowsOf = async (statement: string) => {
@@ -74,12 +76,25 @@ describe("ops db query", () => {
     await admin("CREATE TABLE notes (body text)");
     await admin("ALTER TABLE notes OWNER TO app_owner");
     await admin("INSERT INTO notes VALUES ('kept')");
-    const mounted = await fetch(`${bao.address()}/v1/sys/mounts/database`, {
-      method: "POST",
-      headers: { "X-Vault-Token": "db-query-test-root" },
-      body: JSON.stringify({ type: "database" }),
-    });
-    assert.equal(mounted.status, 204, await mounted.text());
+    // The mounts openbao-platform.sh enables with the root token.
+    for (const [path, type] of [
+      ["sys/mounts/database", "database"],
+      ["sys/auth/jwt-nomad", "jwt"],
+    ]) {
+      const mounted = await fetch(`${bao.address()}/v1/${path}`, {
+        method: "POST",
+        headers: { "X-Vault-Token": "db-query-test-root" },
+        body: JSON.stringify({ type }),
+      });
+      assert.equal(mounted.status, 204, await mounted.text());
+    }
+    runner = Redacted.value(
+      await Effect.runPromise(
+        Effect.flatMap(OpenBao, (openBao) => openBao.mintRunnerToken("5m")).pipe(
+          Effect.provide(bao.layer()),
+        ),
+      ),
+    );
     // The engine and role the PostgresDatabase provider writes for a deployed database.
     await Effect.runPromise(
       Effect.flatMap(OpenBao, (openBao) =>
@@ -104,7 +119,7 @@ describe("ops db query", () => {
             },
           ],
         ),
-      ).pipe(Effect.provide(bao.layer())),
+      ).pipe(Effect.provide(bao.layer(runner))),
     );
   });
 

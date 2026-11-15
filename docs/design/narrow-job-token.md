@@ -132,7 +132,8 @@ The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read
   - the platform role refuses an app stage
   - the runner token holds only `alchemy-runner` and `default`, and is denied policy, role, mount, audit and token-create writes
 - `testground/probe-workload-claims.sh`, against a running Nomad: a job's `alchemy.*` meta reaches its identity's `extra_claims`, and a job without it gets the template text. It passed against local Nomad 2.1.1 and 2.0.7 agents (2.0.7 is cynic's release and revision) with the Docker driver. The 2.0.7 agent first ran `nomad namespace apply` on the namespace file that cynic's NixOS configuration renders. The run on cynic itself, with Podman, is step 2 of the cutover.
-- The full cynic NixOS configuration of this branch evaluates on cynic (`nix eval` of `system.build.toplevel.drvPath`); nothing was built or switched.
+- The full cynic NixOS configuration of this branch evaluates on cynic (`nix eval` of `system.build.toplevel.drvPath`). Only the `nomad-cluster-apply` script and its namespace file were built there, to read them; nothing was switched.
+- `tools/alchemy/src/DbQuery.test.ts`: with a token from `mintRunnerToken`, the runner writes the database engine and a `<stage>.<database>.<login>` role, gets a real PostgreSQL login from it, and revokes the login.
 - `tools/alchemy/src/CredentialPath.test.ts`: a Valkey user or Garage key whose stored path is the old one plans an update.
 - Each test failed when a policy path or the platform bound claim was widened, so each one checks what it claims.
 

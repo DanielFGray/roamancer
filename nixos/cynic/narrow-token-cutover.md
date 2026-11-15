@@ -15,7 +15,7 @@ nixos/cynic/narrow-token-cutover.sh copy
 
 `copy` prints each `secret/` path it copied and the `platform/` path it wrote. It keeps a `platform/` entry that already exists, and says so, so a second run is safe. Check the list holds every server (`postgres`, `postgres-dev`, `valkey`, `garage`), each app and staged copy with Valkey or Garage, `platform-builds`, and OpenObserve.
 
-The new runner reads credentials only at `platform/`. A Valkey user or Garage key it does not find there, it makes again with a new password, which the running app does not have. So this copy must come before the rebuild.
+The new runner reads credentials only at `platform/`. It makes again, with a new value, each one it does not find there: a Valkey user's or Garage key's password, which the running app does not have, and a server's admin password, which the running server does not have. So this copy must come before the rebuild.
 
 ## 2. Rebuild
 
@@ -51,6 +51,18 @@ ops login
 ```
 
 Login writes the `app-workload`, `platform-workload` and `alchemy-runner` policies and the two JWT roles, then mints the token with `alchemy-runner` only.
+
+The token the old login minted still holds `root` until its 10 hours end. Login replaces it in the runner, so nothing uses it after this step. To end it at once, find its accessor and revoke it:
+
+```sh
+for a in $(bao list -format=json auth/token/accessors | jq -r '.[]'); do
+  bao token lookup -format=json -accessor "$a" | jq -r --arg a "$a" \
+    'select(.data.policies == ["root"] and .data.ttl > 0) | "\($a) \(.data.ttl)s left"'
+done
+bao token revoke -accessor <accessor>
+```
+
+The root token itself has no TTL, so the filter leaves it out.
 
 ## 6. Redeploy every stage
 
