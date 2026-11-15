@@ -54,12 +54,24 @@ export class AccessDrift extends S.TaggedError<AccessDrift>()("AccessDrift", {
   }
 }
 
+/**
+ * A failed OpenBao call. `status` is OpenBao's HTTP answer when it gave one; none means the
+ * call did not get an answer, or the answer did not decode. 403 is a path the token's policy
+ * does not grant, or a token that OpenBao no longer knows.
+ */
 export class OpenBaoError extends S.TaggedError<OpenBaoError>()("OpenBaoError", {
   operation: S.String,
   target: S.String,
+  status: S.optional(S.Number),
 }) {
   override get message() {
-    return `${this.operation}: ${this.target}`;
+    const answer =
+      this.status === undefined
+        ? ""
+        : this.status === 403
+          ? " (HTTP 403: permission denied)"
+          : ` (HTTP ${this.status})`;
+    return `${this.operation}: ${this.target}${answer}`;
   }
 }
 
@@ -263,12 +275,30 @@ export class OpenBao extends Context.Service<
           Effect.mapError(() => new OpenBaoError({ operation, target })),
           Effect.flatMap((response) =>
             HttpClientResponse.filterStatusOk(response).pipe(
-              Effect.mapError(() => new OpenBaoError({ operation, target })),
+              Effect.mapError(
+                () => new OpenBaoError({ operation, target, status: response.status }),
+              ),
             ),
           ),
         );
         return response;
       });
+
+      // One request whose JSON answer must match `schema`. A failed request keeps its status.
+      const fetchJson = <A>(
+        schema: S.Codec<A, unknown>,
+        operation: string,
+        method: "GET" | "POST",
+        path: string,
+        body?: WriteBody,
+      ) =>
+        request(operation, path, method, path, body).pipe(
+          Effect.flatMap((response) =>
+            HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+              Effect.mapError(() => new OpenBaoError({ operation, target: path })),
+            ),
+          ),
+        );
 
       // Reads a path that may not exist yet: OpenBao answers 404 for it, which becomes None.
       const getOptional = Effect.fn("OpenBao.getOptional")(function* (
@@ -299,7 +329,9 @@ export class OpenBao extends Context.Service<
           );
         }
         const ok = yield* HttpClientResponse.filterStatusOk(response).pipe(
-          Effect.mapError(() => new OpenBaoError({ operation, target: path })),
+          Effect.mapError(
+            () => new OpenBaoError({ operation, target: path, status: response.status }),
+          ),
         );
         return Option.some(ok);
       });
@@ -324,12 +356,7 @@ export class OpenBao extends Context.Service<
 
       const postgresLogin = Effect.fn("OpenBao.postgresLogin")(function* (path: string) {
         const lease = yield* Effect.acquireRelease(
-          request("mint PostgreSQL login", path, "GET", path).pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(PostgresLease)),
-            Effect.mapError(
-              () => new OpenBaoError({ operation: "mint PostgreSQL login", target: path }),
-            ),
-          ),
+          fetchJson(PostgresLease, "mint PostgreSQL login", "GET", path),
           // A failed revoke leaves the login until its TTL ends; the result is already out.
           (lease) =>
             request("revoke PostgreSQL login", path, "PUT", "sys/leases/revoke", {
@@ -454,19 +481,6 @@ export class OpenBao extends Context.Service<
           );
         }
       });
-
-      // One request whose JSON answer must match `schema`.
-      const fetchJson = <A>(
-        schema: S.Codec<A, unknown>,
-        operation: string,
-        method: "GET" | "POST",
-        path: string,
-        body?: WriteBody,
-      ) =>
-        request(operation, path, method, path, body).pipe(
-          Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
-          Effect.mapError(() => new OpenBaoError({ operation, target: path })),
-        );
 
       const accessWritesNow = fetchJson(
         MountAccessor,

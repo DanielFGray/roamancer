@@ -798,7 +798,7 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   }
 });
 
-const mapQueuedFailure = <
+export const mapQueuedFailure = <
   A,
   E extends {
     readonly _tag: string;
@@ -814,8 +814,11 @@ const mapQueuedFailure = <
       if (error._tag === "AlchemyFailed" && typeof error.code === "number") {
         return new QueueRun.JobExit({ code: error.code });
       }
-      if (error._tag === "OpenBaoError" || error._tag === "LoginRequired") {
-        return new LoginRequired();
+      // Only the token check at the job's start means the login ended; any later OpenBao
+      // failure, such as a denied path, keeps its own message.
+      if (error._tag === "LoginRequired") return new LoginRequired();
+      if (error._tag === "OpenBaoError") {
+        return new QueueRun.JobCommandError({ message: `OpenBao: ${error.message ?? ""}` });
       }
       return new QueueRun.JobCommandError({
         message: typeof error.message === "string" ? error.message : error._tag,

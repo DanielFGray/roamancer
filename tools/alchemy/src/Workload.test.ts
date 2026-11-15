@@ -160,6 +160,14 @@ describe("workload access against OpenBao", () => {
       }).then((response) => response.status);
     assert.equal(await read(own), 200);
     assert.equal(await read(neighbour), 403);
+    // The runner's client keeps that answer, so a job names the denied path, not a login.
+    const error = await run(
+      Effect.flip(
+        Effect.flatMap(OpenBao, (openBao) => openBao.readKvData("platform/data/stages/foo/valkey")),
+      ),
+      neighbour,
+    );
+    assert.equal(error.status, 403);
   });
 
   it("mints a runner token that deploys but cannot grant itself more", async () => {

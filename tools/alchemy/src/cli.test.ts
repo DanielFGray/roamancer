@@ -9,12 +9,14 @@ import {
   AlchemyFailed,
   alchemyArgv,
   loadNomadEnvironment,
+  mapQueuedFailure,
   parseEnvFile,
   planOrDeploy,
 } from "./cli.ts";
 import * as Deployments from "./Deployments.ts";
 import * as Package from "./Package.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { LoginRequired } from "./queue/Errors.ts";
 
 const tinyCartridge = JSON.stringify({
   apiVersion: "server-ansible/v2",
@@ -135,6 +137,29 @@ describe("loadNomadEnvironment", () => {
     assert.equal(values.NOMAD_TOKEN, "secret-token");
     assert.equal(values.NOMAD_ADDR, "http://127.0.0.1:4646");
     assert.equal(values.OPENBAO_ADDR, "http://127.0.0.1:8200");
+  });
+});
+
+describe("mapQueuedFailure", () => {
+  const failure = (error: { readonly _tag: string; readonly message?: string }) =>
+    Effect.runPromise(Effect.flip(mapQueuedFailure(Effect.fail(error))));
+
+  it("keeps a denied OpenBao path in the job's message, not 'run ops login'", async () => {
+    const denied = new OpenBaoError({
+      operation: "write database role",
+      target: "database/roles/foo.foo.api",
+      status: 403,
+    });
+    const mapped = await failure(denied);
+    assert.equal(mapped._tag, "JobCommandError");
+    assert.equal(
+      mapped.message,
+      "OpenBao: write database role: database/roles/foo.foo.api (HTTP 403: permission denied)",
+    );
+  });
+
+  it("asks for a login only when the token check failed", async () => {
+    assert.equal((await failure(new LoginRequired()))._tag, "LoginRequired");
   });
 });
 
