@@ -34,13 +34,13 @@ The RPC secret authenticates one Garage node to another. With one node, only the
 
 ### A server kind and an app need, like Valkey
 
-The platform data cartridge declares a `GarageServer` with its service, as it declares `PostgresServer` and `ValkeyServer`. Compose gives it an admin credential (`secret/data/garage/servers/<server>`), as it does for the other two servers.
+The platform data cartridge declares a `GarageServer` with its service, as it declares `PostgresServer` and `ValkeyServer`. Compose gives it an admin credential (`platform/data/servers/<server>`), as it does for the other two servers.
 
 An app cartridge declares `"objectStore": {}`. Expand turns it into one `Garage.Bucket` resource. Its provider uses the admin API to:
 
 1. Give the node a role in the layout and apply it, when the layout has no role yet. The role has the zone `dc1` and a capacity of 50 GB. With one node the capacity only has to be larger than zero; it does not limit what the node stores. A later reconcile finds the role and changes nothing.
 2. Create the bucket `<app>` when it is missing.
-3. Create the key `<app>` when OpenBao has no key for the app, and store its id and secret in OpenBao at `secret/data/garage/<app>`. Garage shows a secret key only once, when it creates the key, so OpenBao is the only copy. When OpenBao has a key that Garage does not, the provider creates a new key and replaces the stored value.
+3. Create the key `<app>` when OpenBao has no key for the app, and store its id and secret in OpenBao at `platform/data/stages/<app>/garage`. Garage shows a secret key only once, when it creates the key, so OpenBao is the only copy. When OpenBao has a key that Garage does not, the provider creates a new key and replaces the stored value.
 4. Allow the key to read and write that bucket and no other.
 
 A secret reference `{ "_tag": "ObjectStoreCredentials", ... }` renders the endpoint, region, bucket name, key id and secret key into environment names that the app chooses. Clients must use path-style addresses (`<endpoint>/<bucket>/<key>`), because the store has no host name for each bucket. The endpoint comes from the Nomad service of the S3 API, as the Valkey URL comes from the Valkey service.

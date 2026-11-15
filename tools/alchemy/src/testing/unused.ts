@@ -1,0 +1,59 @@
+/**
+ * Services whose every method kills the test. A test spreads one and overrides only the
+ * methods its subject may call, so a call outside that set fails loudly.
+ */
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { Nomad } from "../Nomad.ts";
+import { OpenBao } from "../OpenBao.ts";
+import { OperationJournal } from "../OperationJournal.ts";
+
+const unused =
+  (service: string, name: string) =>
+  (..._args: ReadonlyArray<unknown>) =>
+    Effect.die(`${service}.${name} is not part of this test`);
+
+export const unusedNomad = Nomad.of({
+  jobs: unused("Nomad", "jobs"),
+  job: unused("Nomad", "job"),
+  plan: unused("Nomad", "plan"),
+  register: unused("Nomad", "register"),
+  registerBatch: unused("Nomad", "registerBatch"),
+  deployments: unused("Nomad", "deployments"),
+  service: unused("Nomad", "service"),
+  allocation: unused("Nomad", "allocation"),
+  allocationChecks: unused("Nomad", "allocationChecks"),
+  stop: unused("Nomad", "stop"),
+  evaluate: unused("Nomad", "evaluate"),
+  allocations: unused("Nomad", "allocations"),
+  placedAllocations: unused("Nomad", "placedAllocations"),
+  evaluations: unused("Nomad", "evaluations"),
+  nodes: unused("Nomad", "nodes"),
+  nodeStats: unused("Nomad", "nodeStats"),
+  logs: unused("Nomad", "logs"),
+  followLogs: () => Stream.die("Nomad.followLogs is not part of this test"),
+});
+
+export const unusedOpenBao = OpenBao.of({
+  readKv: unused("OpenBao", "readKv"),
+  readValkeyCredentials: unused("OpenBao", "readValkeyCredentials"),
+  readAdminCredential: unused("OpenBao", "readAdminCredential"),
+  writeValkeyCredentials: unused("OpenBao", "writeValkeyCredentials"),
+  readPostgresConnectionUrl: unused("OpenBao", "readPostgresConnectionUrl"),
+  postgresLogin: unused("OpenBao", "postgresLogin"),
+  configurePostgres: unused("OpenBao", "configurePostgres"),
+  mintRunnerToken: unused("OpenBao", "mintRunnerToken"),
+  readKvData: unused("OpenBao", "readKvData"),
+  writeKvData: unused("OpenBao", "writeKvData"),
+  readKvKeys: unused("OpenBao", "readKvKeys"),
+  writeKvKey: unused("OpenBao", "writeKvKey"),
+  checkToken: unused("OpenBao", "checkToken"),
+  createToken: unused("OpenBao", "createToken"),
+});
+
+/** Runs each journaled action directly and records nothing. */
+export const passThroughJournal = OperationJournal.of({
+  run: (_operation, action) => action,
+  history: Effect.succeed([]),
+  hasPending: () => Effect.succeed(false),
+});

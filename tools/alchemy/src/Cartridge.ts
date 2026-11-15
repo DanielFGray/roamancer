@@ -21,12 +21,14 @@ import { DashboardDocument, OpenObserveDashboardProps } from "./OpenObserveDashb
 import { ExtensionName, postgresRoles, PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import { GarageBucketProps } from "./GarageBucket.ts";
-import {
-  adminCredentialPath,
-  generatedSecretPath,
-  GeneratedSecretProps,
-} from "./GeneratedSecret.ts";
+import { generatedSecretPath, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { Deployments } from "./Deployments.ts";
+import {
+  credentialRole,
+  isPlatformStage,
+  platformStagePrefix,
+  serverAdminPath,
+} from "./Workload.ts";
 
 export const AppName = S.String.check(
   S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
@@ -273,9 +275,10 @@ export const liveName = (name: string) => Option.getOrElse(baseName(name), () =>
 
 /**
  * A cartridge that comes from an app's own repository. Every identity it declares that
- * grants access (Nomad job, and through it the OpenBao role `alchemy-<job>`; database
- * and its roles; KV path; host volume) must lie in the app's namespace, so the `name`
- * alone decides what the app can reach and one app's cartridge cannot claim another's.
+ * grants access (Nomad job; database and its roles; KV path; host volume) must lie in the
+ * app's namespace, so the `name` alone decides what the app can reach and one app's
+ * cartridge cannot claim another's. Its jobs read OpenBao through the shared `app-workload`
+ * role, whose policy the stage name selects (Workload.ts).
  * Route hostnames cannot follow from the name and stay the operator's to review.
  * Platform cartridges declare shared identities (`postgres`, `traefik`) and are trusted
  * because they live in this repository.
@@ -336,6 +339,11 @@ const namespaceIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
     ...(job.readOnlyMounts ?? []).map((mount) => mount.volume),
   ]);
   return [
+    ...(isPlatformStage(app)
+      ? [
+          `App name '${app}' must not start with '${platformStagePrefix}': it names a platform stage`,
+        ]
+      : []),
     ...(cartridge.dashboards === undefined
       ? []
       : ["an app cartridge cannot declare `dashboards`: its files do not reach the host"]),
@@ -378,6 +386,7 @@ export type ExpandedResource =
       readonly dashboard: OpenObserveDashboardProps;
     };
 
+/** The Postgres role name of a dev database's fixed login (`ops dev db`, which has no OpenBao). */
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
   login === "api" ? `alchemy_${database}_api` : `alchemy_${database}_migration`;
 
@@ -412,7 +421,7 @@ const mapSecret = (
   if (secret._tag === "KvSecret") return secret;
   if (secret._tag === "PostgresCredentials") {
     const database = secret.database;
-    const role = postgresLoginRole(database, secret.login);
+    const role = credentialRole(cartridge.name, database, secret.login);
     const result: ExpandedSecretReference = {
       _tag: "PostgresCredentials",
       role,
@@ -475,6 +484,7 @@ const toRenderedJob = (
         };
   const rendered: ExpandedJob = {
     name: job.name,
+    workload: { app: liveName(cartridge.name), stage: cartridge.name },
     image: job.image,
     hostPort: job.hostPort,
     containerPort: job.containerPort,
@@ -513,7 +523,7 @@ export const postgresAdmin = (entry: Pick<PostgresEntry, "server">) => {
     adminUsername: "postgres",
     adminCredential: {
       _tag: "KvSecret" as const,
-      path: adminCredentialPath("postgres", server),
+      path: serverAdminPath(server),
       key: "password",
       env: "POSTGRES_PASSWORD",
     },
@@ -541,8 +551,8 @@ export const expand = (
       visitorRole: roles.visitor,
       copyFrom: entry.copyFrom,
       connectionName: `alchemy_${database}`,
-      credentialRole: postgresLoginRole(database, "api"),
-      migrationCredentialRole: postgresLoginRole(database, "migration"),
+      credentialRole: credentialRole(cartridge.name, database, "api"),
+      migrationCredentialRole: credentialRole(cartridge.name, database, "migration"),
       defaultTtl: "1h",
       maxTtl: "24h",
     };
@@ -644,9 +654,18 @@ export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
     folders.map((folder) => `${root}/platform/${folder}/cartridge.json`),
     (path) => fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
   );
-  const cartridges = yield* Effect.forEach(paths, (path) => decodeFile(path, Cartridge));
+  const cartridges = yield* Effect.forEach(paths, (path) => decodeFile(path, PlatformCartridge));
   return Option.fromNullishOr(cartridges.find((cartridge) => cartridge.name === name));
 });
+
+/** A cartridge in this repository. Its name marks its jobs as platform jobs (Workload.ts). */
+export const PlatformCartridge = Cartridge.check(
+  S.makeFilter((cartridge) =>
+    isPlatformStage(cartridge.name)
+      ? undefined
+      : `Platform cartridge '${cartridge.name}' must start with '${platformStagePrefix}'`,
+  ),
+);
 
 /**
  * Each OpenBao KV path the cartridge reads, with the keys it reads there: the secrets of its

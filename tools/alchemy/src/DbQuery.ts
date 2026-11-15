@@ -25,6 +25,7 @@ import { OpenBao } from "./OpenBao.ts";
 import * as Package from "./Package.ts";
 import { loginCredentialPath, serverLocation } from "./PostgresDatabase.ts";
 import type { DbQuerySubmit } from "./queue/Schema.ts";
+import { credentialRole } from "./Workload.ts";
 
 /** A statement or a lock wait longer than these is cancelled; the job runs against live data. */
 const statementTimeout = "1min";
@@ -39,7 +40,7 @@ export const dbQueryJob = Effect.fn("DbQuery.job")(function* (submit: DbQuerySub
   const entries = yield* stageDatabases(submit.stage);
   const entry = yield* chooseDatabase(submit.stage, entries, submit.database);
   const location = yield* serverLocation(Cartridge.postgresAdmin(entry).server, yield* Nomad);
-  const role = Cartridge.postgresLoginRole(entry.database, "migration");
+  const role = credentialRole(submit.stage, entry.database, "migration");
   const login = yield* (yield* OpenBao).postgresLogin(loginCredentialPath(role)).pipe(
     Effect.mapError(
       () =>

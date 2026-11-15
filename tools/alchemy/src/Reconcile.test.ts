@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, type FileSystem, Layer, Option, Stream } from "effect";
+import { Effect, type FileSystem, Layer, Option } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
 import { Nomad, type AllocationSummary } from "./Nomad.ts";
@@ -13,6 +13,7 @@ import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } fr
 import { liveRef } from "./Signoff.ts";
 import { Registry } from "./Registry.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
+import { unusedNomad } from "./testing/unused.ts";
 
 const digest = `sha256:${"d".repeat(64)}`;
 
@@ -120,27 +121,6 @@ describe("reading main", () => {
   });
 });
 
-/** Methods a reconcile never calls fail the test loudly instead of returning a stand-in. */
-const unused =
-  <Args extends ReadonlyArray<unknown>>(name: string) =>
-  (..._args: Args) =>
-    Effect.die(`Nomad.${name} is not part of reconcile`);
-
-const unusedNomad = {
-  jobs: unused("jobs"),
-  job: unused("job"),
-  plan: unused("plan"),
-  register: unused("register"),
-  deployments: unused("deployments"),
-  service: unused("service"),
-  allocation: unused("allocation"),
-  allocationChecks: unused("allocationChecks"),
-  evaluate: unused("evaluate"),
-  placedAllocations: unused("placedAllocations"),
-  nodes: unused("nodes"),
-  nodeStats: unused("nodeStats"),
-};
-
 /** A harness for `reconcileStage` over a real queue store and fakes for Nomad, Garage and the registry. */
 const harness = () => {
   const repo = origin();
@@ -163,7 +143,6 @@ const harness = () => {
   };
   const nomad = Nomad.of({
     ...unusedNomad,
-    followLogs: () => Stream.die("Nomad.followLogs is not part of reconcile"),
     registerBatch: () =>
       Effect.sync(() => (calls.registered += 1)).pipe(
         Effect.as({ EvalID: "e", JobModifyIndex: 1 }),

@@ -166,7 +166,7 @@ describe("staged cartridge", () => {
     const database = resources.find((resource) => resource._tag === "PostgresDatabase");
     assert.ok(database);
     assert.equal(database.database.name, "giglist_staged");
-    assert.equal(database.database.credentialRole, "alchemy_giglist_staged_api");
+    assert.equal(database.database.credentialRole, "giglist-staged.giglist_staged.api");
     // The staged database is a copy of the live one but carries its own roles, so the copy's
     // services never name a role of the live instance.
     assert.equal(database.database.ownerRole, "giglist_staged_owner");

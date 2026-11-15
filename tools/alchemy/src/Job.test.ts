@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as S from "effect/Schema";
-import { Job, Route, toJobSpec, secretPolicyPaths } from "./Job.ts";
+import { Job, Route, toJobSpec } from "./Job.ts";
+
+// An app stage: its jobs read OpenBao through the `app-workload` role.
+const workload = { app: "proof-app", stage: "proof-app" };
 
 describe("Nomad workload rendering", () => {
   it("decodes public routes by default and accepts a hostless tailnet route", () => {
@@ -31,6 +34,7 @@ describe("Nomad workload rendering", () => {
   });
   it("places a job on one named node, on every node, or anywhere", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "edge",
       image: "registry.cluster:5000/edge@sha256:0",
       hostPort: 80,
@@ -62,6 +66,7 @@ describe("Nomad workload rendering", () => {
   });
   it("routes a host and its API paths through Traefik tags, checked on the service's health path", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "giglist-api",
       image: "registry.cluster:5000/giglist@sha256:0",
       hostPort: "dynamic",
@@ -101,6 +106,7 @@ describe("Nomad workload rendering", () => {
   });
   it("does not send tailnet routes to public Traefik", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "preview",
       image: "image",
       hostPort: "dynamic",
@@ -120,6 +126,7 @@ describe("Nomad workload rendering", () => {
   });
   it("gives every task the node's OTLP collector address, which the job's own environment overrides", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "app",
       image: "registry.cluster:5000/app@sha256:0",
       hostPort: "dynamic",
@@ -140,6 +147,7 @@ describe("Nomad workload rendering", () => {
   });
   it("exposes the default workload identity without port translation for a host-network task", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "ingress",
       image: "docker.io/library/traefik:v3.7.13",
       hostPort: 18080,
@@ -175,6 +183,7 @@ describe("Nomad workload rendering", () => {
   });
   it("renders a dynamic service port and runtime-only secret references", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",
@@ -202,7 +211,7 @@ describe("Nomad workload rendering", () => {
         {
           _tag: "ValkeyCredentials",
           access: "proof_cache",
-          credentialPath: "secret/data/valkey/proof_cache",
+          credentialPath: "platform/data/stages/proof-app/valkey",
           usernameEnv: "VALKEY_USER",
           passwordEnv: "VALKEY_PASSWORD",
         },
@@ -225,20 +234,21 @@ describe("Nomad workload rendering", () => {
       OnUpdate: "require_healthy",
     });
     assert.equal(task.Config.network_mode, "bridge");
-    assert.deepEqual(task.Vault, { Role: "alchemy-proof-app", Env: false, DisableFile: true });
+    assert.deepEqual(task.Vault, { Role: "app-workload", Env: false, DisableFile: true });
     assert.match(task.Templates[0].EmbeddedTmpl, /nomadService "proof-postgres"/);
     assert.match(task.Templates[1].EmbeddedTmpl, /secret\/data\/proof-app/);
     assert.match(task.Templates[1].EmbeddedTmpl, /APP_SECRET=.*\.Data\.data "database_password"/);
     assert.match(task.Templates[1].EmbeddedTmpl, /database\/creds\/alchemy-proof-app-database/);
     assert.match(task.Templates[1].EmbeddedTmpl, /PGUSER=.*\.Data\.username/);
     assert.match(task.Templates[1].EmbeddedTmpl, /PGPASSWORD=.*\.Data\.password/);
-    assert.match(task.Templates[1].EmbeddedTmpl, /secret\/data\/valkey\/proof_cache/);
+    assert.match(task.Templates[1].EmbeddedTmpl, /platform\/data\/stages\/proof-app\/valkey/);
     assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_USER=.*\.Data\.data\.username/);
     assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_PASSWORD=.*\.Data\.data\.password/);
   });
 
   it("assembles a PostgreSQL URL from the dynamic credential and the server address", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",
@@ -273,6 +283,7 @@ describe("Nomad workload rendering", () => {
 
   it("assembles a Valkey URL from the ACL credential and the server address", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",
@@ -286,7 +297,7 @@ describe("Nomad workload rendering", () => {
         {
           _tag: "ValkeyCredentials",
           access: "proof_cache",
-          credentialPath: "secret/data/valkey/proof_cache",
+          credentialPath: "platform/data/stages/proof-app/valkey",
           usernameEnv: "VALKEY_USER",
           passwordEnv: "VALKEY_PASSWORD",
           url: { env: "VALKEY_URL", server: "shared-valkey" },
@@ -307,6 +318,7 @@ describe("Nomad workload rendering", () => {
 
   it("registers a named port as its own Nomad service on a dynamic host port", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "garage",
       image: "registry.example.test/platform-garage:2",
       hostPort: "dynamic",
@@ -337,6 +349,7 @@ describe("Nomad workload rendering", () => {
 
   it("refuses an image reference with command output around it", () => {
     const job = {
+      workload,
       name: "garage",
       hostPort: "dynamic",
       containerPort: 3900,
@@ -361,6 +374,7 @@ describe("Nomad workload rendering", () => {
     assert.throws(
       () =>
         S.decodeUnknownSync(Job)({
+          workload,
           name: "garage",
           image: "img",
           hostPort: 3900,
@@ -378,6 +392,7 @@ describe("Nomad workload rendering", () => {
 
   it("renders an object store key with its bucket and region from OpenBao, and the S3 endpoint from Nomad", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "shop",
       image: "img",
       hostPort: "dynamic",
@@ -391,7 +406,7 @@ describe("Nomad workload rendering", () => {
         {
           _tag: "ObjectStoreCredentials",
           access: "shop",
-          credentialPath: "secret/data/garage/shop",
+          credentialPath: "platform/data/stages/shop/garage",
           server: "garage",
           endpointEnv: "S3_ENDPOINT",
           regionEnv: "S3_REGION",
@@ -405,7 +420,7 @@ describe("Nomad workload rendering", () => {
     const template = toJobSpec(job, "ProofStack/shop").TaskGroups[0].Tasks[0].Templates[0]
       .EmbeddedTmpl;
 
-    assert.match(template, /^\{\{- with secret "secret\/data\/garage\/shop" -\}\}/);
+    assert.match(template, /^\{\{- with secret "platform\/data\/stages\/shop\/garage" -\}\}/);
     assert.match(
       template,
       /\{\{- range nomadService "garage" \}\}\nS3_ENDPOINT=\{\{ printf "http:\/\/%s:%d" \.Address \.Port \| toJSON \}\}/,
@@ -423,6 +438,7 @@ describe("Nomad workload rendering", () => {
 
   it("renders no URL line for credentials without a url", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",
@@ -452,6 +468,7 @@ describe("Nomad workload rendering", () => {
 
   it("allows a client task without a local service health check", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "database-client",
       image: "docker.io/library/postgres:16-alpine",
       hostPort: "dynamic",
@@ -466,8 +483,9 @@ describe("Nomad workload rendering", () => {
     assert.equal(toJobSpec(job, "ProofStack/client").TaskGroups[0].Services[0].Checks, undefined);
   });
 
-  it("derives policy paths from both main and migrate secrets", () => {
+  it("names the stage in job meta and picks the role from it, for every task", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",
@@ -501,14 +519,31 @@ describe("Nomad workload rendering", () => {
       },
     });
 
-    assert.deepEqual(secretPolicyPaths(job), [
-      "database/creds/alchemy-proof-app-api",
-      "database/creds/alchemy-proof-app-migration",
-    ]);
+    const roles = (spec: ReturnType<typeof toJobSpec>) =>
+      spec.TaskGroups[0].Tasks.map((task) => task.Vault?.Role);
+    const app = toJobSpec(job, "o");
+    assert.equal(app.Meta["alchemy.app"], "proof-app");
+    assert.equal(app.Meta["alchemy.stage"], "proof-app");
+    assert.deepEqual(roles(app), ["app-workload", "app-workload"]);
+
+    // A staged copy reads the live app's KV but its own stage's paths.
+    const staged = toJobSpec(
+      { ...job, workload: { app: "proof-app", stage: "proof-app-staged" } },
+      "o",
+    );
+    assert.equal(staged.Meta["alchemy.app"], "proof-app");
+    assert.equal(staged.Meta["alchemy.stage"], "proof-app-staged");
+
+    const platform = toJobSpec(
+      { ...job, workload: { app: "platform-data", stage: "platform-data" } },
+      "o",
+    );
+    assert.deepEqual(roles(platform), ["platform-workload", "platform-workload"]);
   });
 
   it("renders a migrate prestart task with only its own secrets", () => {
     const job = S.decodeUnknownSync(Job)({
+      workload,
       name: "proof-app",
       image: "registry.example.test/proof-app:trial",
       hostPort: "dynamic",

@@ -1,8 +1,9 @@
 import * as Alchemy from "alchemy";
 import * as Provider from "alchemy/Provider";
+import { isResolved } from "alchemy/Diff";
 import { Effect, Option, Redacted, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { adminCredentialPath } from "./GeneratedSecret.ts";
+import { serverAdminPath, stageCredentialPath } from "./Workload.ts";
 import { portServiceName, ResourceName } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
@@ -18,8 +19,8 @@ export const garageRegion = "garage";
 /** The named port of a Garage job that serves the admin API (docs/design/object-store.md). */
 export const garageAdminPort = "admin";
 
-/** Where a key's id and secret live, with the bucket and region a task needs beside them. */
-export const objectStoreCredentialPath = (key: string) => `secret/data/garage/${key}`;
+/** Where a key's id and secret live, with the bucket and region a task needs beside them. A key is named after its stage. */
+export const objectStoreCredentialPath = (key: string) => stageCredentialPath(key, "garage");
 
 // S3 bucket names: 3 to 63 lowercase letters, digits and hyphens.
 const BucketName = S.String.check(S.isPattern(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/));
@@ -90,7 +91,7 @@ export const GarageBucketProvider = () =>
         ).pipe(
           Effect.mapError(() => new GarageError({ operation: "find service", target: service })),
         );
-        const token = yield* openBao.readAdminCredential(adminCredentialPath("garage", server));
+        const token = yield* openBao.readAdminCredential(serverAdminPath(server));
         const adminToken = yield* Option.match(token, {
           onNone: () =>
             Effect.fail(new GarageError({ operation: "read admin token", target: server })),
@@ -108,6 +109,16 @@ export const GarageBucketProvider = () =>
       return GarageBucket.Provider.of({
         list: () => Effect.succeed([]),
         stables: ["id"],
+        // The credential path comes from code, not props. When the code moves it, a deploy
+        // with unchanged props must still write the new path and give it to the jobs.
+        diff: ({ news, output }) =>
+          Effect.succeed(
+            isResolved(news) &&
+              output !== undefined &&
+              output.credentialPath !== objectStoreCredentialPath(news.key)
+              ? { action: "update" as const }
+              : undefined,
+          ),
         reconcile: Effect.fn(function* ({ news, fqn }) {
           return yield* journal.run(
             {

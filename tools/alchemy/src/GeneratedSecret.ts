@@ -31,10 +31,6 @@ export interface GeneratedSecret extends Alchemy.Resource<
 
 export const GeneratedSecret = Alchemy.Resource<GeneratedSecret>("Generated.Secret");
 
-/** Where a server keeps its admin password, under the key `password`. */
-export const adminCredentialPath = (engine: "postgres" | "valkey" | "garage", server: string) =>
-  `secret/data/${engine}/servers/${server}`;
-
 /** The size of a server's admin password. */
 export const adminPasswordBytes = 32;
 

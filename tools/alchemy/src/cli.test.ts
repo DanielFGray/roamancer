@@ -268,7 +268,7 @@ const record = (options: {
         readAdminCredential: unused,
         readPostgresConnectionUrl: unused,
         configurePostgres: unused,
-        configureWorkloadRole: unused,
+        mintRunnerToken: unused,
       }),
     );
     const error = yield* options.program(env).pipe(

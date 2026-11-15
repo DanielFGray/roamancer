@@ -1,5 +1,6 @@
 import * as Alchemy from "alchemy";
 import * as Provider from "alchemy/Provider";
+import { isResolved } from "alchemy/Diff";
 import { createClient } from "@redis/client";
 import * as Arr from "effect/Array";
 import * as Crypto from "effect/Crypto";
@@ -8,7 +9,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as S from "effect/Schema";
-import { adminCredentialPath } from "./GeneratedSecret.ts";
+import { serverAdminPath, stageCredentialPath } from "./Workload.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { OperationJournal } from "./OperationJournal.ts";
@@ -53,12 +54,15 @@ export class ValkeyAccessError extends S.TaggedError<ValkeyAccessError>()("Valke
   }
 }
 
+/** A stage's key prefix is its name (Cartridge.valkeyKeyPrefix), so its credential sits under that stage. */
+const credentialPath = (props: ValkeyAccessProps) => stageCredentialPath(props.keyPrefix, "valkey");
+
 const attributes = (id: string, props: ValkeyAccessProps) => ({
   id,
   server: props.server,
   username: props.resourceName,
   keyPrefix: props.keyPrefix,
-  credentialPath: `secret/data/valkey/${props.resourceName}`,
+  credentialPath: credentialPath(props),
 });
 
 const runClient = Effect.fn("ValkeyAccess.runClient")(function* (
@@ -144,7 +148,7 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
     ),
   );
   const storedRootPassword = yield* input.openBao.readAdminCredential(
-    adminCredentialPath("valkey", input.news.server),
+    serverAdminPath(input.news.server),
   );
   const rootPassword = yield* Option.match(storedRootPassword, {
     onNone: () =>
@@ -153,15 +157,15 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
       ),
     onSome: Effect.succeed,
   });
-  const credentialPath = `secret/data/valkey/${input.news.resourceName}`;
-  const existing = yield* input.openBao.readValkeyCredentials(credentialPath);
+  const path = credentialPath(input.news);
+  const existing = yield* input.openBao.readValkeyCredentials(path);
   const credentials = yield* Option.match(existing, {
     onSome: Effect.succeed,
     onNone: () =>
       Effect.gen(function* () {
         const password = Redacted.make(Hex.encode(yield* input.crypto.randomBytes(32)));
         const value = { username: input.news.resourceName, password };
-        yield* input.openBao.writeValkeyCredentials(credentialPath, {
+        yield* input.openBao.writeValkeyCredentials(path, {
           username: value.username,
           password: Redacted.value(value.password),
         });
@@ -171,7 +175,7 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
   if (credentials.username !== input.news.resourceName) {
     return yield* new ValkeyAccessError({
       operation: "validate stored username",
-      target: credentialPath,
+      target: path,
     });
   }
   yield* runClient(
@@ -223,6 +227,16 @@ export const ValkeyAccessProvider = () =>
       return ValkeyAccess.Provider.of({
         list: () => Effect.succeed([]),
         stables: ["id"],
+        // The credential path comes from code, not props. When the code moves it, a deploy
+        // with unchanged props must still write the new path and give it to the jobs.
+        diff: ({ news, output }) =>
+          Effect.succeed(
+            isResolved(news) &&
+              output !== undefined &&
+              output.credentialPath !== credentialPath(news)
+              ? { action: "update" as const }
+              : undefined,
+          ),
         reconcile: Effect.fn(function* ({ news, fqn }) {
           return yield* journal.run(
             {
@@ -255,7 +269,7 @@ export const ValkeyAccessProvider = () =>
                 onSome: Effect.succeed,
               });
               const storedRootPassword = yield* openBao.readAdminCredential(
-                adminCredentialPath("valkey", olds.server),
+                serverAdminPath(olds.server),
               );
               const rootPassword = yield* Option.match(storedRootPassword, {
                 onNone: () =>

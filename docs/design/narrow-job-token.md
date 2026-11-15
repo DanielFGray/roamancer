@@ -1,104 +1,114 @@
 # Narrow job token
 
-Status: proposed. Nothing here is built yet.
+Status: built on branch `feat/narrow-job-token`; not live. It reaches cynic through `ops rebuild` and the cutover in `nixos/cynic/narrow-token-cutover.md`.
 
 ## Problem
 
-`ops login` mints the runner's 10-hour job token as a child of the root token with no policy list (`OpenBao.createToken`), so the job token holds the `root` policy. Every app deploy then writes two things with that token: an ACL policy `alchemy-<job>` (`sys/policies/acl/*`) and a JWT role on `jwt-nomad` that binds the policy to the Nomad job (`OpenBao.configureWorkloadRole`). An OpenBao ACL cannot limit what a policy it lets a token write will grant. So any token that can write per-job policies can grant a Nomad job root, and through it get root back. A narrower policy list alone does not close this.
+`ops login` minted the runner's 10-hour job token as a child of the root token with no policy list, so the job token held the `root` policy. Every app deploy then wrote two things with that token: an ACL policy `alchemy-<job>` (`sys/policies/acl/*`) and a JWT role on `jwt-nomad` that bound the policy to the Nomad job. An OpenBao ACL cannot limit what a policy it lets a token write will grant. So any token that can write per-job policies can grant a Nomad job root, and through it get root back. A narrower policy list alone does not close this.
 
-A second gap is live today. App paths and platform paths share one KV mount, and `AppName` reserves only `default`. An app cartridge named `postgres`, `valkey` or `garage` may declare a `KvSecret` under `secret/data/<that name>/`, which holds server admin passwords, other apps' Valkey and Garage credentials, and the runner's build-bucket key (`secret/data/garage/platform-builds`).
+A second gap: app paths and platform paths shared one KV mount, and `AppName` reserved only `default`. An app cartridge named `postgres`, `valkey`, `garage` or `platform` could declare a `KvSecret` under `secret/data/<that name>/`, which held server admin passwords, other apps' Valkey and Garage credentials, the runner's build-bucket key and OpenObserve's root password.
 
 The goal: the job token can deploy apps and platform stages, but it cannot write ACL policies, token roles or auth roles, or use any `sudo` capability. Those are the escalation paths in `docs/research/deployer-self-update-gates.md`. An app's name reaches only that app's paths.
 
+## Terms
+
+- A **stage** is one deployed cartridge: an app (`<app>`), its staged copy (`<app>-staged`), or a platform cartridge (`platform-<name>`).
+- A job's **workload** is the pair the runner stamps on it: `app`, the live app whose KV it reads (`liveName(stage)`), and `stage`.
+
 ## Design
+
+The code is `tools/alchemy/src/Workload.ts`.
 
 ### Two KV mounts: apps and platform
 
-- `secret/` (exists) holds what belongs to an app: the keys the operator sets at `secret/data/<app>` and the generated keys at `secret/data/<app>/generated`. App cartridges keep their paths, so no app repository changes.
-- `platform/` (new, KV v2) holds what the runner owns:
-  - `platform/data/servers/<engine>/<server>`: server admin passwords (today `secret/data/<engine>/servers/<server>`)
-  - `platform/data/instances/<instance>/valkey` and `.../garage`: each instance's Valkey user and Garage key (today `secret/data/valkey/<user>` and `secret/data/garage/<key>`)
-  - `platform/data/services/<name>`: platform service secrets, such as OpenObserve's root password and the build-bucket key (today `secret/data/platform/openobserve`, `secret/data/garage/platform-builds`)
+- `secret/` holds what belongs to an app: the keys the operator sets at `secret/data/<app>` and the generated keys at `secret/data/<app>/generated`. App cartridges keep their paths, so no app repository changes.
+- `platform/` (KV v2) holds what the runner owns:
+  - `platform/data/servers/<server>`: each server's admin password.
+  - `platform/data/stages/<stage>/valkey` and `.../garage`: each stage's Valkey user and Garage key.
+  - `platform/data/stages/<platform stage>/<name>`: a platform stage's own secrets, such as `platform/data/stages/platform-observability/openobserve`.
 
-An app policy names only `secret/data/<app>` and `platform/data/instances/<instance>/`, so no app name reaches a server or another instance.
+`openbao-platform.sh` enables `platform/` beside the other mounts.
 
-### One templated policy for every app job
+### Names keep apps and platform stages apart
 
-`AppCartridge` already makes every path an app's jobs read a function of the cartridge's name. So the policy for app jobs needs no per-deploy write. One fixed, templated policy replaces the per-job policies:
+- `AppCartridge` refuses an app name that starts with `platform-`, and `findPlatform` refuses a platform cartridge whose name does not. So the `stage` claim alone tells an app job from a platform job.
+- A `/` or a `.` ends each name in a policy path, and names hold only `[a-z0-9-]`, so stage `foo` never matches `foo-bar` or `foo-staged`.
+
+### Two fixed, templated workload policies
 
 ```hcl
 # app-workload. <a> stands for identity.entity.aliases.<jwt-nomad accessor>.metadata
-path "secret/data/{{<a>.app}}"                    { capabilities = ["read"] }
-path "secret/data/{{<a>.app}}/*"                  { capabilities = ["read"] }
-path "platform/data/instances/{{<a>.instance}}/*" { capabilities = ["read"] }
-path "database/creds/{{<a>.instance}}.*"          { capabilities = ["read"] }
+path "secret/data/{{<a>.app}}"                 { capabilities = ["read"] }
+path "secret/data/{{<a>.app}}/*"               { capabilities = ["read"] }
+path "platform/data/stages/{{<a>.stage}}/*"    { capabilities = ["read"] }
+path "database/creds/{{<a>.stage}}.*"          { capabilities = ["read"] }
+
+# platform-workload
+path "platform/data/stages/{{<a>.stage}}/*"    { capabilities = ["read"] }
+path "database/creds/{{<a>.stage}}.*"          { capabilities = ["read"] }
+path "platform/data/servers/{{<a>.job}}"       { capabilities = ["read"] }
 ```
 
-- `app` is the live app name (`liveName`). `instance` is the cartridge name: `<app>` or `<app>-staged`.
-- A `/` or a `.` ends each name, and `AppName` allows only `[a-z0-9-]`, so app `foo` never matches app `foo-bar` or `foo-staged`.
-- One JWT role, `app-workload`, binds the policy. Its `claim_mappings` copy `/extra_claims/app` and `/extra_claims/instance` into the alias metadata. OpenBao 2.6.4 reads a claim name that starts with `/` as a JSON pointer (`builtin/credential/jwt/claims.go`, `getClaim`), and its policy templates read alias metadata (`website/content/docs/concepts/policies.mdx`).
+- A server's job is named after the server, so a platform job reads only the admin password of the server it runs.
+- One JWT role per policy binds it. Each role's `claim_mappings` copy `/extra_claims/app`, `/extra_claims/stage` and `/nomad_job_id` into the alias metadata. OpenBao reads a claim name that starts with `/` as a JSON pointer, and updates alias metadata on each login.
+- The `platform-workload` role also has the glob bound claim `/extra_claims/stage = platform-*`. A job rendered with the wrong role fails its login.
 
-This widens one thing. Today a job reads only the KV paths its cartridge lists. Under the template, each app job reads every key under its app's KV prefix, and a staged copy reads every production KV key of its app. Those keys are the operator's and the generated ones for that app, so no other app's or platform's secret comes into reach.
+This widens one thing. Before, a job read only the KV paths its cartridge listed. Now each app job reads every key under its app's KV prefix, and a staged copy reads every production KV key of its app. Those keys are the operator's and the generated ones for that app, so no other app's or platform's secret comes into reach.
 
-### Nomad puts the app in the token
+### Nomad puts the workload in the token
 
-Nomad 2.0.7 adds extra claims to each workload identity from the namespace's `required_extra_claims` (`nomad/structs/workload_id.go`, `NewIdentityClaimsBuilder`). A value can read job meta (`${job.meta.<key>}`). The `default` namespace sets:
+Nomad adds the namespace's `required_extra_claims` to every workload identity (`nomad/structs/workload_id.go`, `NewIdentityClaimsBuilder`). A value can read job meta. `nomad-cluster-apply` (`nixos/cynic/nomad-acl.nix`) applies to the `default` namespace:
 
 ```hcl
 required_extra_claims = {
-  app      = "${job.meta.app}"
-  instance = "${job.meta.instance}"
+  app   = "${job.meta.alchemy.app}"
+  stage = "${job.meta.alchemy.stage}"
 }
 ```
 
-The runner sets `meta.app` and `meta.instance` on every app job it renders, and sets the task's `vault.role` to `app-workload`. Only the controller token submits jobs, and only the runner holds it, so a job cannot choose its own claims. `nomad-acl.nix` applies the namespace config with the bootstrap token, as it applies the Nomad ACL policies today.
-
-A job without the meta key gets the literal text `${job.meta.app}` as the claim (`resolveDynamicToken` returns the token unchanged). That names no path that exists, and `AppName` cannot produce it, so platform and build jobs in `default` gain nothing from the claim.
+`toJobSpec` sets `alchemy.app` and `alchemy.stage` in every job's meta and the task's `vault.role` to the role the stage selects. Only the controller token submits jobs, and only the runner holds it, so a job cannot choose its own claims. A job without the meta gets the literal text `${job.meta.alchemy.app}` as the claim, which names no path that exists.
 
 ### Database credential roles get OpenBao-only names
 
-The OpenBao role a login comes from becomes `<instance>.<database>.<login>`. Today the runner uses `postgresLoginRole` (`alchemy_<database>_<login>`) for both the OpenBao role and Postgres role names: `devdb/Declaration.ts` creates Postgres logins with it. So the OpenBao role gets a name function of its own, and `postgresLoginRole` keeps its Postgres meaning. The creation statements quote `{{name}}`, the login OpenBao generates, so the OpenBao role name never reaches SQL (`databaseCreationStatements`).
+The OpenBao role a login comes from is `<stage>.<database>.<login>` (`credentialRole`). `postgresLoginRole` keeps its Postgres meaning for `ops dev db`. The creation statements quote `{{name}}`, the login OpenBao generates, so the OpenBao role name never reaches SQL.
 
-### Platform jobs keep per-job roles, written at login
+### Login writes the fixed set, then mints a narrow token
 
-Platform cartridges (`tools/alchemy/platform/*`) read shared paths, so a template keyed on an app name does not fit them. They keep one policy and one JWT role per job, built by the same `configureWorkloadRole`. `ops login` writes them from the installed runner's platform cartridges while it holds the root token. Those cartridges change only through `ops rebuild`, so this adds no new way to change them.
+`alchemy-runner login` does this with the root token, in one call (`OpenBao.mintRunnerToken`):
 
-A platform plan reads its jobs' policies (read on `sys/policies/acl/alchemy-*` grants nothing) and fails with "run ops login" when one differs from what the installed cartridge needs. So a rebuild that changes a platform job's secrets takes effect at the next login and never runs with a stale policy.
-
-### Login applies the fixed set, then mints a narrow token
-
-`alchemy-runner login` does this with the root token, in order:
-
-1. Read the `jwt-nomad` accessor (`sys/auth`), and write the `app-workload` policy and JWT role.
-2. Write the platform jobs' policies and JWT roles.
-3. Write the `alchemy-runner` policy (below).
+1. Read the `jwt-nomad` accessor from `sys/auth`.
+2. Write the `app-workload`, `platform-workload` and `alchemy-runner` policies.
+3. Write the `app-workload` and `platform-workload` JWT roles.
 4. Mint the 10-hour job token with `policies = ["alchemy-runner"]`.
 
-Each step writes a fixed value in full, so a second login gives the same result. The mounts and JWT auth config that the open "declare OpenBao platform mounts" task asks for fit here too.
+Each step writes a fixed value in full, so a second login gives the same result. A rebuild that changes the policy text takes effect at the next login. A deploy writes no policy and no role.
+
+### A moved credential path reaches existing state
+
+A Valkey user's and a Garage key's credential path come from code (`stageCredentialPath`), not from their props. Alchemy keeps a resource's stored output when its props do not change, so a deploy would give each job the old path. Each provider's `diff` therefore asks for an update when the stored path is not the one the code names now. The update writes the credential at the new path and gives that path to the jobs. A PostgreSQL database needs no such check: its credential role is a prop.
 
 ### The job token's policy
 
 ```hcl
 # alchemy-runner
-path "secret/data/*"              { capabilities = ["create", "read", "update"] }
-path "secret/metadata/*"          { capabilities = ["read"] }
-path "platform/data/*"            { capabilities = ["create", "read", "update"] }
-path "platform/metadata/*"        { capabilities = ["read"] }
-path "database/config/*"          { capabilities = ["create", "read", "update"] }
-path "database/roles/*"           { capabilities = ["create", "read", "update"] }
-path "database/creds/*"           { capabilities = ["read"] }
-path "sys/leases/revoke"          { capabilities = ["update"] }
-path "sys/policies/acl/alchemy-*" { capabilities = ["read"] }
+path "secret/data/*"       { capabilities = ["create", "read", "update"] }
+path "secret/metadata/*"   { capabilities = ["read"] }
+path "platform/data/*"     { capabilities = ["create", "read", "update"] }
+path "platform/metadata/*" { capabilities = ["read"] }
+path "database/config/*"   { capabilities = ["create", "read", "update"] }
+path "database/roles/*"    { capabilities = ["create", "read", "update"] }
+path "database/creds/*"    { capabilities = ["read"] }
+path "sys/leases/revoke"   { capabilities = ["update"] }
 ```
 
 The runner's OpenBao client sends only GET, POST and PUT, so no `delete` is granted. `auth/token/lookup-self` comes from the `default` policy.
 
 ## What each holder can reach
 
-| Reach | ssh key, through a cartridge, today | ssh key, after | Narrowed job token | Job token today (root) |
+| Reach | ssh key, through a cartridge, before | ssh key, after | Narrowed job token | Job token before (root) |
 |---|---|---|---|---|
 | One app's KV secrets | Yes: name a cartridge after the app | Yes | Yes | Yes |
-| Server admin passwords and other instances' credentials | **Yes**: name a cartridge `postgres`, `valkey` or `garage` | No | Yes | Yes |
+| Server admin passwords and other stages' credentials | **Yes**: name a cartridge `postgres`, `valkey`, `garage` or `platform` | No | Yes | Yes |
 | SQL as each Postgres server's admin | Yes, with the admin password | No | Yes (`database/roles` creation statements) | Yes |
 | Write ACL policies, token roles, auth roles or mounts | No | No | **No** | Yes |
 | Mint tokens that outlive the login | No | No | **No** | Yes |
@@ -108,31 +118,26 @@ The narrowed token still controls every data store the platform runs. So this de
 
 The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read does not reach it.
 
-## Cutover cost
+## Cutover
 
-- Copy each runner-owned entry from `secret/` to `platform/` once, with the root token, then delete the old entry. A one-time cutover step, not code that stays in the runner.
-- Every app redeploys: its jobs get the new meta and role, and its database logins come from the renamed OpenBao roles.
-- Remove each old `alchemy-<job>` policy and JWT role and each `alchemy_*` OpenBao database role. The client has no delete; the cutover step does it with the root token.
+`nixos/cynic/narrow-token-cutover.md` holds the steps. In short, with the root token: enable `platform/` and copy each runner-owned entry from `secret/` to it before the rebuild, because the new runner makes a missing Valkey or Garage credential again with a new password. Rebuild, copy again, log in, and redeploy every stage. Then delete the old entries, the old `alchemy-<job>` policies and JWT roles, and the `alchemy_*` OpenBao database roles. Until the old entries are gone, an app named `postgres`, `valkey`, `garage` or `platform` can still read them.
 
-## Proof on testground
+## Proof
 
-1. With the narrowed token, these are denied: writes to `sys/policies/acl/x`, `auth/jwt-nomad/role/x` and `auth/token/roles/x`, and `auth/token/create`.
-2. One platform stage plans and deploys.
-3. One app deploys and reads its KV secret, a database login and its Valkey credential.
-4. Its staged copy reads the live app's generated secret and its own database login, and is denied the live app's database login and Valkey credential.
-5. An app named `foo` is denied the secrets of an app named `foo-bar`. An app named `postgres` is denied the Postgres admin password.
-6. A platform cartridge whose job secrets changed fails its plan with "run ops login", and passes after a login.
+- `tools/alchemy/src/Workload.test.ts`, against `bao server -dev`: runs `mintRunnerToken` twice, as two logins would, signs workload identities with the claims Nomad would set, and checks the reach of each:
+  - an app reads its own KV and stage paths, and nothing of `foo-bar`, `foo-staged` or any server
+  - a staged copy reads the live app's KV and only its own credentials
+  - an app named `postgres` cannot read the Postgres admin password
+  - a platform server job reads only its own admin password
+  - the platform role refuses an app stage
+  - the runner token holds only `alchemy-runner` and `default`, and is denied policy, role, mount, audit and token-create writes
+- `testground/probe-workload-claims.sh`, against a running Nomad: a job's `alchemy.*` meta reaches its identity's `extra_claims`, and a job without it gets the template text. It passed against local Nomad 2.1.1 and 2.0.7 agents (2.0.7 is cynic's release and revision) with the Docker driver. The 2.0.7 agent first ran `nomad namespace apply` on the namespace file that cynic's NixOS configuration renders. The run on cynic itself, with Podman, is step 2 of the cutover.
+- The full cynic NixOS configuration of this branch evaluates on cynic (`nix eval` of `system.build.toplevel.drvPath`); nothing was built or switched.
+- `tools/alchemy/src/CredentialPath.test.ts`: a Valkey user or Garage key whose stored path is the old one plans an update.
+- Each test failed when a policy path or the platform bound claim was widened, so each one checks what it claims.
 
-## Checks before building
+## Rules this changed
 
-- That OpenBao accepts `.` in a database role name.
-- That OpenBao updates alias metadata on every login, so a job whose meta changed cannot keep an old claim.
-
-## Rules this changes
-
-- `AppCartridge` comment (`tools/alchemy/src/Cartridge.ts`): "the OpenBao role `alchemy-<job>`" becomes the shared `app-workload` role.
-- `nixos/cynic/nomad.nix:90`: "Alchemy writes each job's JWT role and policy" becomes: login writes the fixed roles, and app jobs share one.
-- `docs/design/host-owned-staged-runner.md`, the login paragraph: login also applies the fixed set and mints the token with the `alchemy-runner` policy.
-- `docs/design/object-store.md:37,43` and `tools/alchemy/README.md:227`: Garage paths move to `platform/data/servers/garage/<server>` and `platform/data/instances/<instance>/garage`.
-- `tools/alchemy/README.md:302`: OpenObserve's password moves to `platform/data/services/openobserve`.
-- The open deploy-token question recommends "a narrow policy with an `app-` prefix now, a platform/app split later". This design takes neither: no per-deploy policy writes remain to narrow.
+- The `AppCartridge` comment (`tools/alchemy/src/Cartridge.ts`), `nixos/cynic/nomad.nix` at the `vault` block, `nixos/cynic/openbao-platform.sh`, the login paragraph in `docs/design/host-owned-staged-runner.md`, `docs/design/object-store.md`, and `tools/alchemy/README.md` now describe the fixed roles and the `platform/` paths.
+- The open deploy-token question recommended "a narrow policy with an `app-` prefix now, a platform/app split later". This design takes neither: no per-deploy policy writes remain to narrow.
+- Still in conflict: `nixos/cynic/openbao-operations.md` says to use the root token only to create the platform's policies and JWT roles, and then to revoke it. Login uses the root token each day, and the job token is its child, so revoking the root token ends the job token.

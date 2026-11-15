@@ -78,7 +78,9 @@ describe("platform observability cartridge", () => {
   });
 
   it("lists the dashboard token among the keys `ops secret set` accepts", async () => {
-    const keys = kvKeys(await observability()).get("secret/data/platform/openobserve");
+    const keys = kvKeys(await observability()).get(
+      "platform/data/stages/platform-observability/openobserve",
+    );
     assert.deepEqual(keys, ["root_password", "automation_token"]);
   });
 });
@@ -103,7 +105,7 @@ describe("platform ingress cartridge", () => {
 });
 
 describe("platform builds cartridge", () => {
-  it("declares the builds bucket and a key named platform-builds, which the runner reads at secret/data/garage/platform-builds", async () => {
+  it("declares the builds bucket and a key named platform-builds, which the runner reads at platform/data/stages/platform-builds/garage", async () => {
     const cartridge = await Effect.runPromise(
       decodeFile(
         fileURLToPath(new URL("../platform/builds/cartridge.json", import.meta.url)),

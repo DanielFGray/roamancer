@@ -6,6 +6,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { fileURLToPath } from "node:url";
 import {
   AppCartridge,
+  PlatformCartridge,
   expand,
   resolve,
   kvKeys,
@@ -182,6 +183,18 @@ describe("cartridge v2", () => {
     it("rejects an app name that a derived instance of another app would take", () => {
       assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "shop-dev" })), {
         message: /App name 'shop-dev' must not contain the segment 'dev'/,
+      });
+    });
+
+    it("rejects an app name that would select a platform stage's paths", () => {
+      assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "platform-shop" })), {
+        message: /App name 'platform-shop' must not start with 'platform-'/,
+      });
+    });
+
+    it("rejects a platform cartridge whose name does not mark it as one", () => {
+      assert.throws(() => S.decodeUnknownSync(PlatformCartridge)(app({ name: "shop" })), {
+        message: /Platform cartridge 'shop' must start with 'platform-'/,
       });
     });
 
@@ -781,7 +794,7 @@ describe("cartridge v2", () => {
     assert.ok(service);
     const pg = service.service.secrets?.find((s) => s._tag === "PostgresCredentials");
     const vk = service.service.secrets?.find((s) => s._tag === "ValkeyCredentials");
-    assert.equal(pg?.role, "alchemy_app_needs_api");
+    assert.equal(pg?.role, "app-needs.app_needs.api");
     assert.equal(vk?.access, "app_needs");
   });
 
@@ -817,9 +830,11 @@ describe("cartridge v2", () => {
   });
 
   const committed = [
-    ["../platform/observability/cartridge.json", Cartridge],
-    ["../platform/ingress/cartridge.json", Cartridge],
-    ["../platform/data/cartridge.json", Cartridge],
+    ["../platform/observability/cartridge.json", PlatformCartridge],
+    ["../platform/ingress/cartridge.json", PlatformCartridge],
+    ["../platform/data/cartridge.json", PlatformCartridge],
+    ["../platform/dev-data/cartridge.json", PlatformCartridge],
+    ["../platform/builds/cartridge.json", PlatformCartridge],
     ["../examples/app-needs/cartridge.json", AppCartridge],
     ["../examples/apps/giglist/cartridge.json", AppCartridge],
     ["../examples/apps/noneuclid/cartridge.json", AppCartridge],

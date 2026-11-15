@@ -1657,23 +1657,22 @@ describe("secret set on the socket", () => {
     const { root, paths } = tempRoot();
     const writer = recordingWriter();
     const server = await runServe(paths, fakeUnits().layer, writer.layer);
-    const set = () =>
+    const set = (path = "secret/data/shop") =>
       Effect.runPromise(
-        request(paths.socket, {
-          _tag: "setSecret",
-          path: "secret/data/shop",
-          key: "api_key",
-          value: "v 1",
-        }),
+        request(paths.socket, { _tag: "setSecret", path, key: "api_key", value: "v 1" }),
       );
+    // A platform stage's own secrets sit on the runner-owned mount.
+    const platformPath = "platform/data/stages/platform-observability/openobserve";
     try {
       assert.deepEqual(await set(), { _tag: "error", message: "run ops login" });
       assert.deepEqual(writer.writes, []);
 
       await Effect.runPromise(request(paths.socket, { _tag: "token", value: "minted-token" }));
       assert.deepEqual(await set(), { _tag: "secretSet" });
+      assert.deepEqual(await set(platformPath), { _tag: "secretSet" });
       assert.deepEqual(writer.writes, [
         { token: "minted-token", path: "secret/data/shop", key: "api_key", value: "v 1" },
+        { token: "minted-token", path: platformPath, key: "api_key", value: "v 1" },
       ]);
       // The value is written at once, never queued.
       assert.deepEqual(await Effect.runPromise(request(paths.socket, { _tag: "list" })), {

@@ -7,12 +7,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as S from "effect/Schema";
-import { Job, secretPolicyPaths, toScheduling, workloadRole } from "./Job.ts";
+import { Job, toScheduling } from "./Job.ts";
 import { settle } from "./Deployment.ts";
 import { Nomad } from "./Nomad.ts";
 import type { JobSnapshot } from "./Nomad.ts";
 import { OperationJournal } from "./OperationJournal.ts";
-import { OpenBao } from "./OpenBao.ts";
 import * as RunningJob from "./RunningJob.ts";
 import * as TaskLog from "./TaskLog.ts";
 
@@ -50,7 +49,6 @@ export const NomadJobProvider = () =>
     Effect.gen(function* () {
       const nomad = yield* Nomad;
       const journal = yield* OperationJournal;
-      const openBao = yield* OpenBao;
       return NomadJob.Provider.of({
         list: Effect.fn(function* () {
           const jobs = yield* nomad.jobs();
@@ -84,14 +82,6 @@ export const NomadJobProvider = () =>
             : { action: "update" as const };
         }),
         reconcile: Effect.fn(function* ({ news, fqn }) {
-          const secretPaths = secretPolicyPaths(news);
-          yield* secretPaths.length === 0
-            ? Effect.void
-            : openBao.configureWorkloadRole({
-                name: workloadRole(news.name),
-                job: news.name,
-                secretPaths,
-              });
           return yield* journal.run(
             {
               resourceId: fqn,

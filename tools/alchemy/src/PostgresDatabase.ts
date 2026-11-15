@@ -35,7 +35,11 @@ import { dependencyRegistrationRetry, firstServiceLocation } from "./ServiceRegi
 const DatabaseIdentifier = S.String.check(S.isPattern(/^[a-z][a-z0-9_]{0,62}$/));
 const ResourceName = S.String.check(S.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/));
 const EngineName = S.String.check(S.isPattern(/^alchemy_[a-z][a-z0-9_]{0,54}$/));
-const CredentialRoleName = S.String.check(S.isPattern(/^alchemy_[a-z][a-z0-9_]{0,54}$/));
+// `<stage>.<database>.<login>` (Workload.credentialRole). OpenBao alone sees it; Postgres sees the
+// login OpenBao generates.
+const CredentialRoleName = S.String.check(
+  S.isPattern(/^[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_]{0,39}\.(?:api|migration)$/),
+);
 export const ExtensionName = S.String.check(S.isPattern(/^[a-z][a-z0-9_-]{0,62}$/));
 
 export const PostgresDatabaseProps = S.Struct({

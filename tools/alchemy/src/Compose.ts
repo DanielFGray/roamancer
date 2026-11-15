@@ -8,12 +8,9 @@ import { Job, ExpandedJob, ExpandedSecretReference, SecretReference, tailnetPath
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
-import {
-  adminCredentialPath,
-  adminPasswordBytes,
-  GeneratedSecretProps,
-} from "./GeneratedSecret.ts";
+import { adminPasswordBytes, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
+import { serverAdminPath } from "./Workload.ts";
 import type { DashboardAttributes, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 
 type NomadJobOutput = {
@@ -201,7 +198,7 @@ export const compose = <R>(
             const adminCredential = yield* constructors.GeneratedSecret(
               `${service.name}-admin-credential`,
               {
-                path: adminCredentialPath(config.engine, service.name),
+                path: serverAdminPath(service.name),
                 keys: [{ key: "password", bytes: adminPasswordBytes }],
               },
             );
@@ -300,11 +297,11 @@ export const compose = <R>(
       ),
   );
 
-/** Each server kind's admin credential engine and the variable its job reads it from. */
+/** The variable each server kind's job reads its admin credential from. */
 const serverAdmin = {
-  PostgresServer: { engine: "postgres", env: "POSTGRES_PASSWORD", kind: "PostgresServer" },
-  ValkeyServer: { engine: "valkey", env: "VALKEY_ADMIN_PASSWORD", kind: "ValkeyServer" },
-  GarageServer: { engine: "garage", env: "GARAGE_ADMIN_TOKEN", kind: "GarageServer" },
+  PostgresServer: { env: "POSTGRES_PASSWORD", kind: "PostgresServer" },
+  ValkeyServer: { env: "VALKEY_ADMIN_PASSWORD", kind: "ValkeyServer" },
+  GarageServer: { env: "GARAGE_ADMIN_TOKEN", kind: "GarageServer" },
 } as const;
 
 const initialState = (): DeployedState => ({

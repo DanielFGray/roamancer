@@ -1,7 +1,7 @@
 /**
  * The `builds` bucket in Garage, as the runner uses it: it uploads an exported tree, makes a
  * short-lived URL that the Nomad client fetches the tree from, and deletes the tree after the
- * build. Only the runner holds the bucket's key (OpenBao `secret/data/garage/platform-builds`, written
+ * build. Only the runner holds the bucket's key (OpenBao `platform/data/stages/platform-builds/garage`, written
  * by the `platform-builds` cartridge), so a build job never sees a credential.
  */
 import { Context, Effect, FileSystem, Layer, Option, Schema as S } from "effect";

@@ -57,7 +57,7 @@ const makeConstructors = () => {
       valkeyAccessCalls.push({ id, props });
       return declare(id, {
         id: `${id}-va`,
-        credentialPath: `secret/data/valkey/${props.resourceName}`,
+        credentialPath: `platform/data/stages/${props.keyPrefix}/valkey`,
       });
     },
     TailscaleServe: (id: string, props: TailscaleServeProps) => {
@@ -77,7 +77,7 @@ const makeConstructors = () => {
       return declare(id, {
         id: `${id}-gb`,
         server: props.server,
-        credentialPath: `secret/data/garage/${props.key}`,
+        credentialPath: `platform/data/stages/${props.key}/garage`,
       });
     },
     OpenObserveDashboard: (id: string, props: OpenObserveDashboardProps) => {
@@ -167,7 +167,7 @@ describe("Compose", () => {
       > => s._tag === "PostgresCredentials",
     );
     assert.ok(pgSecret);
-    assert.equal(pgSecret.credentialPath, "db/creds/alchemy_app_needs_api");
+    assert.equal(pgSecret.credentialPath, "db/creds/app-needs.app_needs.api");
     if (pgSecret.url !== undefined) {
       assert.equal(pgSecret.url.server, "postgres");
       assert.equal(pgSecret.url.database, "app_needs");
@@ -182,7 +182,7 @@ describe("Compose", () => {
       > => s._tag === "ValkeyCredentials",
     );
     assert.ok(vkSecret);
-    assert.equal(vkSecret.credentialPath, "secret/data/valkey/app_needs");
+    assert.equal(vkSecret.credentialPath, "platform/data/stages/app-needs/valkey");
     if (vkSecret.url !== undefined) {
       assert.equal(vkSecret.url.server, "valkey");
     }
@@ -209,7 +209,7 @@ describe("Compose", () => {
         {
           _tag: "ObjectStoreCredentials",
           access: "app-needs",
-          credentialPath: "secret/data/garage/app-needs",
+          credentialPath: "platform/data/stages/app-needs/garage",
           server: "garage",
           bucketEnv: "S3_BUCKET",
         },
@@ -309,12 +309,12 @@ describe("Compose", () => {
       ),
     );
     assert.equal(
-      credentialPathByRole.get("alchemy_app_needs_api"),
-      "db/creds/alchemy_app_needs_api",
+      credentialPathByRole.get("app-needs.app_needs.api"),
+      "db/creds/app-needs.app_needs.api",
     );
     assert.equal(
-      credentialPathByRole.get("alchemy_app_needs_migration"),
-      "db/creds/alchemy_app_needs_migration",
+      credentialPathByRole.get("app-needs.app_needs.migration"),
+      "db/creds/app-needs.app_needs.migration",
     );
   });
 
@@ -377,7 +377,7 @@ describe("Compose", () => {
       > => s._tag === "PostgresCredentials",
     );
     assert.ok(mainSecret);
-    assert.equal(mainSecret.credentialPath, "db/creds/alchemy_app_needs_api");
+    assert.equal(mainSecret.credentialPath, "db/creds/app-needs.app_needs.api");
 
     const migrateSecret = (appJob.props.migrate?.secrets ?? []).find(
       (
@@ -388,7 +388,7 @@ describe("Compose", () => {
       > => s._tag === "PostgresCredentials",
     );
     assert.ok(migrateSecret);
-    assert.equal(migrateSecret.credentialPath, "db/creds/alchemy_app_needs_migration");
+    assert.equal(migrateSecret.credentialPath, "db/creds/app-needs.app_needs.migration");
   });
 
   it("gives platform/data server jobs one admin KvSecret each", async () => {
@@ -399,9 +399,9 @@ describe("Compose", () => {
 
     // Each image reads its admin credential from this variable.
     for (const [job, env, path] of [
-      ["postgres", "POSTGRES_PASSWORD", "secret/data/postgres/servers/postgres"],
-      ["valkey", "VALKEY_ADMIN_PASSWORD", "secret/data/valkey/servers/valkey"],
-      ["garage", "GARAGE_ADMIN_TOKEN", "secret/data/garage/servers/garage"],
+      ["postgres", "POSTGRES_PASSWORD", "platform/data/servers/postgres"],
+      ["valkey", "VALKEY_ADMIN_PASSWORD", "platform/data/servers/valkey"],
+      ["garage", "GARAGE_ADMIN_TOKEN", "platform/data/servers/garage"],
     ]) {
       // Deployed state holds each password resource under this id, so the id must not change.
       assert.deepEqual(
@@ -437,7 +437,10 @@ describe("Compose", () => {
     const dashboard = {
       server: "openobserve",
       username: "automation.default@sa.internal",
-      token: { path: "secret/data/platform/openobserve", key: "automation_token" },
+      token: {
+        path: "platform/data/stages/platform-observability/openobserve",
+        key: "automation_token",
+      },
       dashboard: { version: 8 as const, title: "Services", description: "", tabs: [] },
     };
     const { constructors, dashboardCalls } = makeConstructors();

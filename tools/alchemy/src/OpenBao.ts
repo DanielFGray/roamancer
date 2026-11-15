@@ -1,6 +1,15 @@
 import { Config, Context, Effect, Layer, Option, Redacted, Schema as S, Scope } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { loginRolePolicy } from "./PostgresProvisioning.ts";
+import {
+  appRole,
+  platformRole,
+  runnerPolicy,
+  runnerPolicyName,
+  workloadAuthMount,
+  workloadPolicies,
+  workloadRoleBody,
+} from "./Workload.ts";
 
 const KvValue = S.Struct({
   data: S.Struct({
@@ -29,6 +38,8 @@ const ValkeyCredentials = S.Struct({
   password: S.String,
 });
 const AdminCredential = S.Struct({ password: S.String });
+// `GET sys/auth`: each auth mount, keyed by its path with a trailing slash.
+const AuthMounts = S.Struct({ data: S.Record(S.String, S.Struct({ accessor: S.String })) });
 
 export class OpenBaoError extends S.TaggedError<OpenBaoError>()("OpenBaoError", {
   operation: S.String,
@@ -94,12 +105,6 @@ export const databaseRevocationStatements = (role: Pick<DatabaseRole, "ownerRole
     `DROP ROLE IF EXISTS "{{name}}";`,
   ].join(" ");
 
-type WorkloadRole = {
-  readonly name: string;
-  readonly job: string;
-  readonly secretPaths: ReadonlyArray<string>;
-};
-
 type WriteBody =
   | {
       readonly plugin_name: "postgresql-database-plugin";
@@ -121,20 +126,8 @@ type WriteBody =
   | { readonly data: Readonly<Record<string, string>> }
   // A KV v2 write that fails unless the secret is still at version `cas` (0: not yet written).
   | { readonly options: { readonly cas: number }; readonly data: Readonly<Record<string, string>> }
-  | { readonly ttl: string }
-  | {
-      readonly role_type: "jwt";
-      readonly bound_audiences: ReadonlyArray<string>;
-      readonly bound_claims: {
-        readonly nomad_namespace: string;
-        readonly nomad_job_id: string;
-      };
-      readonly user_claim: string;
-      readonly user_claim_json_pointer: boolean;
-      readonly token_policies: ReadonlyArray<string>;
-      readonly token_type: "service";
-      readonly token_period: string;
-    };
+  | { readonly ttl: string; readonly policies?: ReadonlyArray<string> }
+  | ReturnType<typeof workloadRoleBody>;
 
 export class OpenBao extends Context.Service<
   OpenBao,
@@ -175,7 +168,15 @@ export class OpenBao extends Context.Service<
       connection: DatabaseConnection,
       roles: ReadonlyArray<DatabaseRole>,
     ) => Effect.Effect<void, OpenBaoError>;
-    readonly configureWorkloadRole: (role: WorkloadRole) => Effect.Effect<void, OpenBaoError>;
+    /**
+     * Write the fixed workload policies and JWT roles and the runner policy (Workload.ts), then
+     * mint a child that expires after `ttl` and holds only the runner policy and `default`. The
+     * configured token must be root: a token that can write these can grant itself anything.
+     * Each write is a fixed value in full, so a second call gives the same result.
+     */
+    readonly mintRunnerToken: (
+      ttl: string,
+    ) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
     /** Every key and value stored at a KV v2 path; None when nothing is stored there. */
     readonly readKvData: (
       path: string,
@@ -197,7 +198,7 @@ export class OpenBao extends Context.Service<
     ) => Effect.Effect<void, OpenBaoError>;
     /** Succeeds while the configured token is valid. */
     readonly checkToken: () => Effect.Effect<void, OpenBaoError>;
-    /** A child of the configured token that expires after `ttl` (for example "10h"). */
+    /** A child of the configured token that expires after `ttl` (for example "5m") and holds its policies. */
     readonly createToken: (ttl: string) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
   }
 >()("alchemy/OpenBao") {
@@ -433,37 +434,38 @@ export class OpenBao extends Context.Service<
         }
       });
 
-      const configureWorkloadRole = Effect.fn("OpenBao.configureWorkloadRole")(function* (
-        role: WorkloadRole,
-      ) {
-        const policy = role.secretPaths
-          .map((path) => `path "${path}" { capabilities = ["read"] }`)
-          .join("\n");
-        yield* request(
-          "configure workload policy",
-          role.name,
-          "PUT",
-          `sys/policies/acl/${encodeURIComponent(role.name)}`,
-          { policy },
+      const configureWorkloadAccess = Effect.fn("OpenBao.configureWorkloadAccess")(function* () {
+        const response = yield* request("read auth mounts", "sys/auth", "GET", "sys/auth");
+        const mounts = yield* HttpClientResponse.schemaBodyJson(AuthMounts)(response).pipe(
+          Effect.mapError(
+            () => new OpenBaoError({ operation: "decode auth mounts", target: "sys/auth" }),
+          ),
         );
-        yield* request(
-          "configure workload identity",
-          role.name,
-          "POST",
-          `auth/jwt-nomad/role/${encodeURIComponent(role.name)}`,
-          {
-            role_type: "jwt",
-            bound_audiences: ["vault.io"],
-            bound_claims: {
-              nomad_namespace: "default",
-              nomad_job_id: role.job,
-            },
-            user_claim: "/nomad_job_id",
-            user_claim_json_pointer: true,
-            token_policies: [role.name],
-            token_type: "service",
-            token_period: "1h",
-          },
+        const jwt = mounts.data[`${workloadAuthMount}/`];
+        if (jwt === undefined) {
+          return yield* new OpenBaoError({
+            operation: "find auth mount",
+            target: workloadAuthMount,
+          });
+        }
+        const policies = { ...workloadPolicies(jwt.accessor), [runnerPolicyName]: runnerPolicy };
+        yield* Effect.forEach(
+          Object.entries(policies),
+          ([name, policy]) =>
+            request("write policy", name, "PUT", `sys/policies/acl/${name}`, { policy }),
+          { discard: true },
+        );
+        yield* Effect.forEach(
+          [appRole, platformRole] as const,
+          (role) =>
+            request(
+              "write workload role",
+              role,
+              "POST",
+              `auth/${workloadAuthMount}/role/${role}`,
+              workloadRoleBody(role),
+            ),
+          { discard: true },
         );
       });
 
@@ -531,13 +533,20 @@ export class OpenBao extends Context.Service<
         yield* request("check token", "auth/token/lookup-self", "GET", "auth/token/lookup-self");
       });
 
-      const createToken = Effect.fn("OpenBao.createToken")(function* (ttl: string) {
+      const childToken = Effect.fn("OpenBao.childToken")(function* (body: WriteBody) {
         const target = "auth/token/create";
-        const response = yield* request("create token", target, "POST", target, { ttl });
+        const response = yield* request("create token", target, "POST", target, body);
         const created = yield* HttpClientResponse.schemaBodyJson(CreatedToken)(response).pipe(
           Effect.mapError(() => new OpenBaoError({ operation: "decode token", target })),
         );
         return Redacted.make(created.auth.client_token);
+      });
+
+      const createToken = (ttl: string) => childToken({ ttl });
+
+      const mintRunnerToken = Effect.fn("OpenBao.mintRunnerToken")(function* (ttl: string) {
+        yield* configureWorkloadAccess();
+        return yield* childToken({ ttl, policies: [runnerPolicyName] });
       });
 
       return OpenBao.of({
@@ -554,7 +563,7 @@ export class OpenBao extends Context.Service<
         readPostgresConnectionUrl,
         postgresLogin,
         configurePostgres,
-        configureWorkloadRole,
+        mintRunnerToken,
       });
     }),
   );

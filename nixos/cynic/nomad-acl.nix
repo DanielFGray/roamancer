@@ -98,6 +98,20 @@ let
     }
   '';
 
+  # Nomad copies these job meta keys into every workload identity in the namespace,
+  # and OpenBao's two fixed workload policies read them as claims
+  # (tools/alchemy/src/Workload.ts, requiredExtraClaims). Only the controller token
+  # submits jobs, so a job cannot choose its own claims. A job without the meta key
+  # gets the literal text, which names no OpenBao path.
+  defaultNamespace = ''
+    name = "default"
+    description = "Default shared namespace"
+    required_extra_claims = {
+      app   = "''${job.meta.alchemy.app}"
+      stage = "''${job.meta.alchemy.stage}"
+    }
+  '';
+
   # Bootstrapping the ACL system is an operator action, never an automatic
   # initializer. The script refuses to run when the ACL system is already
   # bootstrapped, so a second run cannot lose the management token.
@@ -138,8 +152,9 @@ let
   '';
 
   # Applies the cluster state Nomad keeps in Raft rather than in its config files: the
-  # ACL policies, and the scheduler algorithm (the server config's
-  # default_scheduler_config is read only when a cluster is first created).
+  # ACL policies, the default namespace's required claims, and the scheduler algorithm
+  # (the server config's default_scheduler_config is read only when a cluster is first
+  # created).
   applyCluster = pkgs.writeShellScriptBin "nomad-cluster-apply" ''
     set -euo pipefail
     bootstrap=${credentialDir}/bootstrap.token
@@ -161,6 +176,7 @@ let
     # The ingress job reads single services, which needs read-job.
     nomad acl policy apply -namespace default -job traefik -group service -task server \
       traefik ${pkgs.writeText "traefik-policy.hcl" traefikPolicy}
+    nomad namespace apply ${pkgs.writeText "default-namespace.hcl" defaultNamespace}
     # spread places each allocation on the least-loaded node. A job with a host volume
     # still lands on the node that declares that volume. Memory oversubscription lets a
     # build reserve little (memory) and burst up to memory_max; jobs without a maximum

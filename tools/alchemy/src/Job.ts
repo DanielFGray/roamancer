@@ -1,10 +1,14 @@
 import { Effect, Schema as S } from "effect";
 import * as Match from "effect/Match";
+import { Workload, workloadMeta, workloadRole } from "./Workload.ts";
 
 export const ResourceName = S.String.check(S.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/));
 const EnvironmentVariable = S.String.check(S.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/));
+// The app-owned `secret/` mount or the runner-owned `platform/` mount (Workload.ts).
 export const SecretPath = S.String.check(
-  S.isPattern(/^secret\/data\/[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/),
+  S.isPattern(
+    /^(?:secret|platform)\/data\/[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/,
+  ),
 );
 const DatabaseCredentialPath = S.String.check(S.isPattern(/^database\/creds\/[A-Za-z0-9_.-]+$/));
 export const SecretKey = S.String.check(S.isPattern(/^[A-Za-z0-9_-]+$/));
@@ -156,21 +160,6 @@ export const CartridgeSecretReference = S.Union([
   GeneratedSecretDeclaration,
 ]);
 export type CartridgeSecretReference = typeof CartridgeSecretReference.Type;
-
-export const workloadRole = (jobName: string) => `alchemy-${jobName}`;
-
-export const secretPolicyPath = (secret: SecretReference) =>
-  Match.value(secret).pipe(
-    Match.when({ _tag: "KvSecret" }, (value) => value.path),
-    Match.when({ _tag: "PostgresCredentials" }, (value) => value.credentialPath),
-    Match.when({ _tag: "ValkeyCredentials" }, (value) => value.credentialPath),
-    Match.when({ _tag: "ObjectStoreCredentials" }, (value) => value.credentialPath),
-    Match.exhaustive,
-  );
-
-/** The OpenBao paths a job reads, across its service task and its migration task, for its one workload role. */
-export const secretPolicyPaths = (job: Job) =>
-  [...(job.secrets ?? []), ...(job.migrate?.secrets ?? [])].map(secretPolicyPath);
 
 const Port = S.Number.check(S.isInt(), S.isGreaterThan(0), S.isLessThanOrEqualTo(65_535));
 
@@ -329,6 +318,7 @@ const hostNetworkPorts = S.makeFilter(
 
 export const ExpandedJob = S.Struct({
   ...JobBaseFields,
+  workload: Workload,
   environment: S.Array(EnvironmentValue),
   secrets: S.optionalKey(S.Array(ExpandedSecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(ExpandedSecretReference)))),
@@ -337,6 +327,7 @@ export type ExpandedJob = typeof ExpandedJob.Type;
 
 export const Job = S.Struct({
   ...JobBaseFields,
+  workload: Workload,
   environment: S.Array(S.Struct({ name: EnvironmentVariable, value: S.String })),
   secrets: S.optionalKey(S.Array(SecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(SecretReference)))),
@@ -552,7 +543,11 @@ export const toJobSpec = (job: Job, owner: string) => {
     Name: job.name,
     ...toScheduling(job.placement),
     Datacenters: ["dc1"],
-    Meta: { "alchemy.owner": owner, "alchemy.provider": "Nomad.Job" },
+    Meta: {
+      "alchemy.owner": owner,
+      "alchemy.provider": "Nomad.Job",
+      ...workloadMeta(job.workload),
+    },
     TaskGroups: [
       {
         Name: "service",
@@ -664,7 +659,7 @@ const toTask = (
   Vault:
     task.secrets.length === 0
       ? undefined
-      : { Role: workloadRole(job.name), Env: false, DisableFile: true },
+      : { Role: workloadRole(job.workload), Env: false, DisableFile: true },
   Templates: task.templates.concat(
     task.secrets.length === 0 ? [] : [toSecretTemplate(task.secrets)],
   ),

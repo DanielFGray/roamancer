@@ -323,8 +323,15 @@ const login = Command.make(
   "login",
   {},
   Effect.fn(function* () {
-    // Only the 10-hour child leaves this process: one login covers a working day.
-    const token = yield* mintToken(yield* readRootToken, "10h");
+    // Only the 10-hour child leaves this process: one login covers a working day. The root
+    // token first writes the fixed policies, so the child holds the runner policy alone.
+    const root = yield* readRootToken;
+    const token = yield* Effect.flatMap(OpenBao, (bao) => bao.mintRunnerToken("10h")).pipe(
+      Effect.provide(openBaoWith(root)),
+      Effect.mapError(
+        (error) => new CliError({ message: `Could not mint the runner token: ${error.message}` }),
+      ),
+    );
     const stored = yield* queueRequest(QueuePaths.production.socket, {
       _tag: "token",
       value: Redacted.value(token),
@@ -334,7 +341,7 @@ const login = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Mint a 10-hour OpenBao token from the root token and send it to the runner socket",
+    "Write the fixed OpenBao workload policies, then mint a 10-hour runner token from the root token and send it to the runner socket",
   ),
 );
 

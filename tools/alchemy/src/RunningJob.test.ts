@@ -9,6 +9,7 @@ import { verify } from "./RunningJob.ts";
 
 const planned = S.decodeUnknownSync(Job)({
   name: "postgres-dev",
+  workload: { app: "platform-dev-data", stage: "platform-dev-data" },
   image:
     "registry.cluster:5000/postgres@sha256:93e68fec29e3a1a7c16cbd5c4926a89f467d3220eb813ae3bbc8b96cd5cdabe1",
   hostPort: "dynamic",

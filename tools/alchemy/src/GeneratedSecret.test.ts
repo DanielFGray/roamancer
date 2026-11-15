@@ -6,44 +6,26 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { GeneratedSecret, GeneratedSecretProvider } from "./GeneratedSecret.ts";
-import { OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { OpenBao } from "./OpenBao.ts";
 import { OperationJournal } from "./OperationJournal.ts";
+import { passThroughJournal, unusedOpenBao } from "./testing/unused.ts";
 
 describe("Generated.Secret", () => {
   it("writes only the keys the path lacks, as hex text of the declared size", async () => {
     const writes: Array<{ path: string; key: string; value: string }> = [];
-    const unused = () => Effect.fail(new OpenBaoError({ operation: "unused", target: "test" }));
     const openBao = Layer.succeed(
       OpenBao,
       OpenBao.of({
+        ...unusedOpenBao,
         readKvKeys: (path) =>
           Effect.succeed(Option.some(path === "secret/data/rfchat/generated" ? ["kept"] : [])),
         writeKvKey: (path, key, value) =>
           Effect.sync(() => {
             writes.push({ path, key, value: Redacted.value(value) });
           }),
-        readKv: unused,
-        readKvData: unused,
-        writeKvData: unused,
-        readValkeyCredentials: unused,
-        writeValkeyCredentials: unused,
-        readAdminCredential: unused,
-        readPostgresConnectionUrl: unused,
-        configurePostgres: unused,
-        configureWorkloadRole: unused,
-        checkToken: unused,
-        createToken: unused,
-        postgresLogin: unused,
       }),
     );
-    const journal = Layer.succeed(
-      OperationJournal,
-      OperationJournal.of({
-        run: (_operation, action) => action,
-        history: Effect.succeed([]),
-        hasPending: () => Effect.succeed(false),
-      }),
-    );
+    const journal = Layer.succeed(OperationJournal, passThroughJournal);
     const props = {
       path: "secret/data/rfchat/generated",
       keys: [

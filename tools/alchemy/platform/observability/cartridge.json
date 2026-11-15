@@ -35,7 +35,7 @@
       "secrets": [
         {
           "_tag": "KvSecret",
-          "path": "secret/data/platform/openobserve",
+          "path": "platform/data/stages/platform-observability/openobserve",
           "key": "root_password",
           "env": "ZO_ROOT_USER_PASSWORD"
         }
@@ -85,7 +85,7 @@
       "secrets": [
         {
           "_tag": "KvSecret",
-          "path": "secret/data/platform/openobserve",
+          "path": "platform/data/stages/platform-observability/openobserve",
           "key": "root_password",
           "env": "OPENOBSERVE_PASSWORD"
         }
@@ -96,7 +96,7 @@
     "server": "openobserve",
     "username": "automation.default@sa.internal",
     "token": {
-      "path": "secret/data/platform/openobserve",
+      "path": "platform/data/stages/platform-observability/openobserve",
       "key": "automation_token"
     },
     "files": [

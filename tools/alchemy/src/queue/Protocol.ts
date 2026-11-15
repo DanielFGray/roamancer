@@ -5,6 +5,7 @@
 import { Schema as S } from "effect";
 import { JobState } from "./Kinds.ts";
 import { BuildMemoryMB } from "../BuildLimits.ts";
+import { SecretKey, SecretPath } from "../Job.ts";
 import { Job, JobSubmit, maxBuildBytes } from "./Schema.ts";
 
 /** A submit is a job payload under the `submit` tag; the front end stores it as sent. */
@@ -62,8 +63,8 @@ export type Signoff = typeof Signoff.Type;
  * the front end writes it at once and stores nothing, so the value never reaches the queue.
  */
 export const SetSecret = S.TaggedStruct("setSecret", {
-  path: S.String.check(S.isPattern(/^secret\/data\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/)),
-  key: S.String.check(S.isPattern(/^[A-Za-z0-9._-]+$/)),
+  path: SecretPath,
+  key: SecretKey,
   value: S.NonEmptyString,
 });
 export type SetSecret = typeof SetSecret.Type;
