@@ -110,9 +110,12 @@ in
 
     # Cap every build on the node together and yield CPU to production containers under
     # the nomad user. user-<uid>.slice holds the lingering user manager and its Podman.
+    # The largest build cap a cartridge may set (BuildMemoryMB in
+    # tools/alchemy/src/BuildLimits.ts) stays 512 MB below MemoryMax. postgres.garden's build
+    # peaked at 3075 MB of anonymous memory (2026-11-15).
     systemd.slices = lib.mkIf cfg.builder.enable {
       "user-${toString config.users.users.builder.uid}".sliceConfig = {
-        MemoryMax = "2560M";
+        MemoryMax = "4096M";
         CPUWeight = 20;
       };
     };
