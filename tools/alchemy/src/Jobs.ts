@@ -1,5 +1,5 @@
 /*
- * `ops` commands that run on the control host. Each one but `login` and `logs` is a job in
+ * `ops` commands that run on the control host. Each one but `openbao-setup`, `login` and `logs` is a job in
  * the host's queue (src/Remote.ts). A deploy is two jobs: a plan, shown here, then a deploy
  * that names that plan, so the host refuses it when anything changed the stage since.
  */
@@ -242,6 +242,18 @@ const reconcile = Command.make(
   ),
 );
 
+const openBaoSetup = Command.make(
+  "openbao-setup",
+  {},
+  Effect.fn(function* () {
+    yield* (yield* Remote).direct(["openbao-setup"]);
+  }),
+).pipe(
+  Command.withDescription(
+    "With the root token, typed or piped on stdin: write the fixed OpenBao policies and roles, and print a new login token",
+  ),
+);
+
 const login = Command.make(
   "login",
   {},
@@ -250,7 +262,7 @@ const login = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Mint a 10-hour OpenBao token for jobs from the root token, typed or piped on stdin",
+    "Mint a 10-hour OpenBao token for jobs with the login token, typed or piped on stdin",
   ),
 );
 
@@ -282,6 +294,7 @@ export const commands = [
   dash,
   placeQueued,
   reconcile,
+  openBaoSetup,
   login,
   logs,
 ];

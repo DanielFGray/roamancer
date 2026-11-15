@@ -2,7 +2,7 @@
 
 Move cynic to the design in `docs/design/narrow-job-token.md`: fixed workload roles, runner-owned values on the `platform/` mount, and a job token that holds only the `alchemy-runner` policy. Every step before step 7 leaves the old roles and KV entries in place, so a rebuild back to the old runner still works until then.
 
-Run `ops` commands on the workstation. Run `bao` commands on the workstation through the tunnel in `openbao-operations.md` ("Connect"), with the root token in `BAO_TOKEN`. Push no app branch from step 1 to step 6: a deploy in that window runs whichever runner is live against a half-moved store.
+Run `ops` commands on the workstation. Run `bao` commands on the workstation through the tunnel in `openbao-operations.md` ("Connect"), with the root token in `BAO_TOKEN` until step 9 revokes it. Push no app branch from step 1 to step 6: a deploy in that window runs whichever runner is live against a half-moved store.
 
 ## 1. Add the platform mount and copy the runner's values
 
@@ -44,25 +44,18 @@ ssh cynic 'sudo sh -c ". /var/lib/nomad-acl/controller.env; export NOMAD_TOKEN; 
 
 Expect two `PASS` lines. The probe purges its jobs.
 
-## 5. Log in
+## 5. Set up access and log in
+
+Run setup in your own terminal, not through an agent: it prints the login token once.
 
 ```sh
-ops login
+pass show infra/openbao-token | ops openbao-setup | pass insert -m infra/openbao-login
+pass show infra/openbao-login | ops login
 ```
 
-Login writes the `app-workload`, `platform-workload` and `alchemy-runner` policies and the two JWT roles, then mints the token with `alchemy-runner` only.
+Setup writes the `app-workload`, `platform-workload`, `alchemy-runner` and `alchemy-login` policies, the two JWT roles and the `alchemy-runner` token role, and prints the login token. Login checks that OpenBao holds each of them as the runner names them, then mints the runner token with `alchemy-runner` only.
 
-The token the old login minted still holds `root` until its 10 hours end. Login replaces it in the runner, so nothing uses it after this step. To end it at once, find its accessor and revoke it:
-
-```sh
-for a in $(bao list -format=json auth/token/accessors | jq -r '.[]'); do
-  bao token lookup -format=json -accessor "$a" | jq -r --arg a "$a" \
-    'select(.data.policies == ["root"] and .data.ttl > 0) | "\($a) \(.data.ttl)s left"'
-done
-bao token revoke -accessor <accessor>
-```
-
-The root token itself has no TTL, so the filter leaves it out.
+The token the old login minted still holds `root` until its 10 hours end. Login replaces it in the runner, so nothing uses it after this step. Step 9 ends it: it is a child of the root token.
 
 ## 6. Redeploy every stage
 
@@ -90,10 +83,19 @@ Until this step, an app named `postgres`, `valkey`, `garage` or `platform` could
 nixos/cynic/narrow-token-cutover.sh remove-old
 ```
 
-It deletes each old KV entry whose `platform/` copy exists, every `alchemy-*` policy except `alchemy-runner`, every JWT role except the two fixed ones, and each `alchemy_*` database role without a lease. Run it again later for a role it kept: a lease ends when the job that held it stops.
+It deletes each old KV entry whose `platform/` copy exists, every `alchemy-*` policy except `alchemy-runner` and `alchemy-login`, every JWT role except the two fixed ones, and each `alchemy_*` database role without a lease. Run it again later for a role it kept: a lease ends when the job that held it stops.
 
 ## 8. Verify
 
 - `ops dash` shows every job healthy.
-- `bao policy list` shows `alchemy-runner`, `app-workload`, `platform-workload`, `default` and `root`, and no `alchemy-<job>`.
+- `bao policy list` shows `alchemy-login`, `alchemy-runner`, `app-workload`, `platform-workload`, `default` and `root`, and no `alchemy-<job>`.
 - `bao kv list -mount=secret` shows only app names.
+- `bao list database/roles` shows no `alchemy_*` role. While one remains, keep the root token: `remove-old` needs it.
+
+## 9. Revoke the root token
+
+```sh
+bao token revoke -self
+```
+
+Then delete the root token from the password manager. This also ends every token minted as its child, such as the old login's. From now on, `nixos/cynic/openbao-operations.md` ("Root token and login token") says when to make a new root token.

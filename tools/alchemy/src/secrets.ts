@@ -2,7 +2,7 @@
  * Workstation-side secret commands, run where the cartridge lives: an app's repository, or a
  * platform folder in this checkout. The cartridge is read and checked here; `alchemy-runner
  * secret` on the control host talks to OpenBao. Only KV paths and key names cross ssh as
- * arguments. `list` and `check` take the root token, typed or piped. `set` uses the `ops login`
+ * arguments. `list` and `check` take the login token, typed or piped. `set` uses the `ops login`
  * token, and its value is typed at the host's prompt or piped through ssh's stdin.
  */
 import * as path from "node:path";
@@ -47,7 +47,7 @@ const list = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Show which referenced secrets are set; never prints values. Takes the root token, typed or piped",
+    "Show which referenced secrets are set; never prints values. Takes the login token, typed or piped",
   ),
 );
 
@@ -63,7 +63,7 @@ const check = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Fail when a secret the cartridge references is not set. Takes the root token, typed or piped",
+    "Fail when a secret the cartridge references is not set. Takes the login token, typed or piped",
   ),
 );
 

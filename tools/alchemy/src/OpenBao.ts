@@ -1,14 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
 import { Config, Context, Effect, Layer, Option, Redacted, Schema as S, Scope } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { loginRolePolicy } from "./PostgresProvisioning.ts";
 import {
-  appRole,
-  platformRole,
-  runnerPolicy,
-  runnerPolicyName,
-  workloadAuthMount,
-  workloadPolicies,
-  workloadRoleBody,
+  accessWrites,
+  loginPolicyName,
+  loginTokenPeriod,
+  runnerTokenCreatePath,
+  workloadMountPath,
+  type AccessWrite,
 } from "./Workload.ts";
 
 const KvValue = S.Struct({
@@ -38,8 +38,21 @@ const ValkeyCredentials = S.Struct({
   password: S.String,
 });
 const AdminCredential = S.Struct({ password: S.String });
-// `GET sys/auth`: each auth mount, keyed by its path with a trailing slash.
-const AuthMounts = S.Struct({ data: S.Record(S.String, S.Struct({ accessor: S.String })) });
+const MountAccessor = S.Struct({ accessor: S.String });
+// A policy or role as OpenBao reads it back; login compares the fields setup wrote.
+const StoredEntry = S.Struct({ data: S.Record(S.String, S.Unknown) });
+const AccessorList = S.Struct({ data: S.Struct({ keys: S.Array(S.String) }) });
+const TokenPolicies = S.Struct({ data: S.Struct({ policies: S.Array(S.String) }) });
+const loginTokenPolicies = [loginPolicyName, "default"].sort();
+
+/** OpenBao holds a policy or role other than the one this runner's code names. */
+export class AccessDrift extends S.TaggedError<AccessDrift>()("AccessDrift", {
+  path: S.String,
+}) {
+  override get message() {
+    return `OpenBao's ${this.path} differs from this runner's. Run \`ops openbao-setup\` with a root token.`;
+  }
+}
 
 export class OpenBaoError extends S.TaggedError<OpenBaoError>()("OpenBaoError", {
   operation: S.String,
@@ -126,8 +139,14 @@ type WriteBody =
   | { readonly data: Readonly<Record<string, string>> }
   // A KV v2 write that fails unless the secret is still at version `cas` (0: not yet written).
   | { readonly options: { readonly cas: number }; readonly data: Readonly<Record<string, string>> }
-  | { readonly ttl: string; readonly policies?: ReadonlyArray<string> }
-  | ReturnType<typeof workloadRoleBody>;
+  | AccessWrite["body"]
+  | { readonly ttl: string }
+  | { readonly accessor: string }
+  | {
+      readonly policies: ReadonlyArray<string>;
+      readonly period: string;
+      readonly display_name: string;
+    };
 
 export class OpenBao extends Context.Service<
   OpenBao,
@@ -169,14 +188,18 @@ export class OpenBao extends Context.Service<
       roles: ReadonlyArray<DatabaseRole>,
     ) => Effect.Effect<void, OpenBaoError>;
     /**
-     * Write the fixed workload policies and JWT roles and the runner policy (Workload.ts), then
-     * mint a child that expires after `ttl` and holds only the runner policy and `default`. The
-     * configured token must be root: a token that can write these can grant itself anything.
-     * Each write is a fixed value in full, so a second call gives the same result.
+     * Write each of `accessWrites` (Workload.ts) in full, revoke every login token, and mint a
+     * new one. The configured token must be root: a token that can write these can grant itself
+     * anything. Only this call ever shows the new login token.
+     */
+    readonly configureAccess: () => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
+    /**
+     * With the login token: renew it, check that OpenBao still holds each of `accessWrites`, and
+     * mint a runner token that expires after `ttl` and holds only `alchemy-runner` and `default`.
      */
     readonly mintRunnerToken: (
       ttl: string,
-    ) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
+    ) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError | AccessDrift>;
     /** Every key and value stored at a KV v2 path; None when nothing is stored there. */
     readonly readKvData: (
       path: string,
@@ -198,8 +221,6 @@ export class OpenBao extends Context.Service<
     ) => Effect.Effect<void, OpenBaoError>;
     /** Succeeds while the configured token is valid. */
     readonly checkToken: () => Effect.Effect<void, OpenBaoError>;
-    /** A child of the configured token that expires after `ttl` (for example "5m") and holds its policies. */
-    readonly createToken: (ttl: string) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
   }
 >()("alchemy/OpenBao") {
   static readonly layer = Layer.effect(
@@ -434,39 +455,96 @@ export class OpenBao extends Context.Service<
         }
       });
 
-      const configureWorkloadAccess = Effect.fn("OpenBao.configureWorkloadAccess")(function* () {
-        const response = yield* request("read auth mounts", "sys/auth", "GET", "sys/auth");
-        const mounts = yield* HttpClientResponse.schemaBodyJson(AuthMounts)(response).pipe(
-          Effect.mapError(
-            () => new OpenBaoError({ operation: "decode auth mounts", target: "sys/auth" }),
-          ),
+      // One request whose JSON answer must match `schema`.
+      const fetchJson = <A>(
+        schema: S.Codec<A, unknown>,
+        operation: string,
+        method: "GET" | "POST",
+        path: string,
+        body?: WriteBody,
+      ) =>
+        request(operation, path, method, path, body).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+          Effect.mapError(() => new OpenBaoError({ operation, target: path })),
         );
-        const jwt = mounts.data[`${workloadAuthMount}/`];
-        if (jwt === undefined) {
-          return yield* new OpenBaoError({
-            operation: "find auth mount",
-            target: workloadAuthMount,
-          });
+
+      const accessWritesNow = fetchJson(
+        MountAccessor,
+        "read auth mount",
+        "GET",
+        workloadMountPath,
+      ).pipe(Effect.map((mount) => accessWrites(mount.accessor)));
+
+      const configureAccess = Effect.fn("OpenBao.configureAccess")(function* () {
+        yield* Effect.forEach(
+          yield* accessWritesNow,
+          ({ path, body }) => request("write access", path, "POST", path, body),
+          { discard: true },
+        );
+        // Revoke every login token first, so the one this call prints is the only one.
+        const listed = yield* fetchJson(
+          AccessorList,
+          "list tokens",
+          "GET",
+          "auth/token/accessors?list=true",
+        );
+        yield* Effect.forEach(
+          listed.data.keys,
+          (accessor) =>
+            Effect.gen(function* () {
+              const found = yield* fetchJson(
+                TokenPolicies,
+                "look up token",
+                "POST",
+                "auth/token/lookup-accessor",
+                { accessor },
+              );
+              if (isDeepStrictEqual([...found.data.policies].sort(), loginTokenPolicies)) {
+                yield* request(
+                  "revoke login token",
+                  accessor,
+                  "POST",
+                  "auth/token/revoke-accessor",
+                  {
+                    accessor,
+                  },
+                );
+              }
+            }),
+          { discard: true },
+        );
+        const created = yield* fetchJson(
+          CreatedToken,
+          "create login token",
+          "POST",
+          "auth/token/create-orphan",
+          { policies: [loginPolicyName], period: loginTokenPeriod, display_name: loginPolicyName },
+        );
+        return Redacted.make(created.auth.client_token);
+      });
+
+      const mintRunnerToken = Effect.fn("OpenBao.mintRunnerToken")(function* (ttl: string) {
+        yield* request(
+          "renew login token",
+          "auth/token/renew-self",
+          "POST",
+          "auth/token/renew-self",
+        );
+        for (const { path, body } of yield* accessWritesNow) {
+          const stored = yield* fetchJson(StoredEntry, "read access", "GET", path);
+          const same = Object.entries(body).every(([key, value]) =>
+            isDeepStrictEqual(stored.data[key], value),
+          );
+          if (!same) return yield* new AccessDrift({ path });
         }
-        const policies = { ...workloadPolicies(jwt.accessor), [runnerPolicyName]: runnerPolicy };
-        yield* Effect.forEach(
-          Object.entries(policies),
-          ([name, policy]) =>
-            request("write policy", name, "PUT", `sys/policies/acl/${name}`, { policy }),
-          { discard: true },
+        const created = yield* fetchJson(
+          CreatedToken,
+          "mint runner token",
+          "POST",
+          runnerTokenCreatePath,
+          { ttl },
         );
-        yield* Effect.forEach(
-          [appRole, platformRole] as const,
-          (role) =>
-            request(
-              "write workload role",
-              role,
-              "POST",
-              `auth/${workloadAuthMount}/role/${role}`,
-              workloadRoleBody(role),
-            ),
-          { discard: true },
-        );
+        return Redacted.make(created.auth.client_token);
       });
 
       const readKvEntry = Effect.fn("OpenBao.readKvEntry")(function* (path: string) {
@@ -533,29 +611,13 @@ export class OpenBao extends Context.Service<
         yield* request("check token", "auth/token/lookup-self", "GET", "auth/token/lookup-self");
       });
 
-      const childToken = Effect.fn("OpenBao.childToken")(function* (body: WriteBody) {
-        const target = "auth/token/create";
-        const response = yield* request("create token", target, "POST", target, body);
-        const created = yield* HttpClientResponse.schemaBodyJson(CreatedToken)(response).pipe(
-          Effect.mapError(() => new OpenBaoError({ operation: "decode token", target })),
-        );
-        return Redacted.make(created.auth.client_token);
-      });
-
-      const createToken = (ttl: string) => childToken({ ttl });
-
-      const mintRunnerToken = Effect.fn("OpenBao.mintRunnerToken")(function* (ttl: string) {
-        yield* configureWorkloadAccess();
-        return yield* childToken({ ttl, policies: [runnerPolicyName] });
-      });
-
       return OpenBao.of({
         readKvData,
         writeKvData,
         readKvKeys,
         writeKvKey,
         checkToken,
-        createToken,
+        configureAccess,
         readKv,
         readValkeyCredentials,
         writeValkeyCredentials,

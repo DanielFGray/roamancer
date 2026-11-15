@@ -21,7 +21,8 @@ seal key never reach cynic's disk.
 | --- | --- | --- |
 | Seal key (32 bytes, base64, key id `cynic-1`) | password manager; on cynic only as the TPM-encrypted `/var/lib/openbao-seal/seal-key.cred` | the repo, cynic's disk in plaintext, shell history, agent transcripts |
 | Recovery keys (5 shares, threshold 3) | password manager, one entry | the repo, cynic's disk, shell history |
-| Root token | password manager, until the platform roles exist; then revoke | the repo, cynic's disk |
+| Root token | password manager, until `ops openbao-setup` has run; then revoke | the repo, cynic's disk |
+| Login token (`ops login`) | password manager, such as `infra/openbao-login` | the repo, cynic's disk, agent transcripts |
 | Nomad and job tokens | OpenBao itself | the repo, Alchemy state |
 
 Write the init output to the password manager directly. Do not redirect it to a
@@ -89,17 +90,44 @@ bao operator unseal -migrate   # three times, a different key each time
 `bao status` then shows `Seal Type: static` and `Sealed: false`. The old unseal keys are
 now recovery keys.
 
-## Root token
+## Root token and login token
 
-Use the root token only to create the platform's policies and JWT roles, as the
-PostgreSQL proof did. Then revoke it:
+Use the root token only to set up the platform's access. Then revoke it. Each day
+after that uses the login token. The design is `docs/design/narrow-job-token.md`.
+
+1. Enable the mounts, with the root token in a file: `BAO_TOKEN_FILE=<file>
+   nixos/cynic/openbao-platform.sh`.
+2. Set up access and store the login token. Run this in your own terminal, not
+   through an agent: it prints the login token once.
+
+   ```sh
+   pass show infra/openbao-token | ops openbao-setup | pass insert -m infra/openbao-login
+   ```
+
+   Setup writes every fixed policy and role, revokes the older login token, and
+   prints a new one.
+3. Revoke the root token through the tunnel: `BAO_TOKEN=<root token> bao token
+   revoke -self`. Delete it from the password manager. A revoked token cannot be
+   used again.
+4. Log in each working day: `pass show infra/openbao-login | ops login`. Each login
+   renews the login token for 720 hours.
+
+Run setup again, with a new root token, when one of these happens:
+
+- `ops login` says that a policy or role in OpenBao differs from the runner's. A
+  rebuild changed the policy text; until setup runs, OpenBao keeps the old text.
+- `ops login` cannot use the login token: no login in 720 hours, a newer setup, or a
+  lost token.
+
+Make the new root token with three of the recovery keys:
 
 ```sh
-bao token revoke -self
+bao operator generate-root -init     # prints a nonce and an OTP
+bao operator generate-root           # three times, a different recovery key each time
+bao operator generate-root -decode=<encoded token> -otp=<OTP>
 ```
 
-Keep the root token in the password manager after revocation only if you still
-need a recovery path. Generate new tokens for each job and service from OpenBao.
+Then do steps 2 and 3.
 
 ## Recovery
 

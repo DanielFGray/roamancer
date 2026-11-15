@@ -88,7 +88,7 @@ in
 
     # Jobs log in to OpenBao (openbao.nix) with their workload identity through
     # the jwt-nomad auth mount. Every job uses one of two fixed roles, app-workload or
-    # platform-workload, which `alchemy-runner login` writes (docs/design/narrow-job-token.md).
+    # platform-workload, which `ops openbao-setup` writes (docs/design/narrow-job-token.md).
     vault {
       enabled = true
       address = "http://127.0.0.1:8200"

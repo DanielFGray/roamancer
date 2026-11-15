@@ -1,4 +1,3 @@
-has "$mounts" platform || bao secrets enable -path=platform -version=2 kv
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -9,13 +8,14 @@ set -euo pipefail
 #   platform/   KV v2. What the runner owns: server admin passwords and each stage's
 #               Valkey and Garage credentials (tools/alchemy/src/Workload.ts).
 #   database/   The PostgreSQL engine. Alchemy writes each server's connection and roles.
-#   jwt-nomad/  Nomad workload identities log in here. `alchemy-runner login` writes the
-#               two fixed roles; the auth method has no default role, so a job that names
-#               no role gets nothing.
+#   jwt-nomad/  Nomad workload identities log in here. `ops openbao-setup` writes the two
+#               fixed roles; the auth method has no default role, so a job that names no
+#               role gets nothing.
 #
 # Usage: BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN_FILE=... openbao-platform.sh
-# Run it through the SSH tunnel in openbao-operations.md. The token needs root-level
-# rights over sys/mounts and sys/auth, so use a short-lived child of the root token.
+# Run it through the SSH tunnel in openbao-operations.md, before `ops openbao-setup`.
+# The token needs root-level rights over sys/mounts and sys/auth, so use the root token
+# or a short-lived child of it.
 
 export BAO_TOKEN="$(cat "${BAO_TOKEN_FILE:?file holding an OpenBao token}")"
 : "${BAO_ADDR:?OpenBao address, such as http://127.0.0.1:8200}"

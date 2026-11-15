@@ -1,6 +1,6 @@
 /**
  * How the front end writes a secret for `alchemy-runner secret set`: with the `ops login`
- * token, the one jobs use. That token is a child of the root token, so while it lasts,
+ * token, the one jobs use. While that token lasts,
  * whoever can reach the submit socket can set secrets, as they can already deploy.
  */
 import { Context, Effect, type Redacted } from "effect";

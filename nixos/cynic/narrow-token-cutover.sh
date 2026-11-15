@@ -66,7 +66,7 @@ remove_old() {
     bao kv metadata delete -mount=secret "$old" >/dev/null
     echo "deleted secret/$old"
   done
-  bao policy list | awk '/^alchemy-/ && $0 != "alchemy-runner"' | while read -r policy; do
+  bao policy list | awk '/^alchemy-/ && $0 != "alchemy-runner" && $0 != "alchemy-login"' | while read -r policy; do
     bao policy delete "$policy" >/dev/null
     echo "deleted policy $policy"
   done

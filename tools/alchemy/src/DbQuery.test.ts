@@ -88,10 +88,16 @@ describe("ops db query", () => {
       });
       assert.equal(mounted.status, 204, await mounted.text());
     }
+    // Setup with the root token, then login with the login token it prints, as the operator does.
+    const loginToken = await Effect.runPromise(
+      Effect.flatMap(OpenBao, (openBao) => openBao.configureAccess()).pipe(
+        Effect.provide(bao.layer()),
+      ),
+    );
     runner = Redacted.value(
       await Effect.runPromise(
         Effect.flatMap(OpenBao, (openBao) => openBao.mintRunnerToken("5m")).pipe(
-          Effect.provide(bao.layer()),
+          Effect.provide(bao.layer(Redacted.value(loginToken))),
         ),
       ),
     );

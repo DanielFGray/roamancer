@@ -48,7 +48,7 @@ export const unusedOpenBao = OpenBao.of({
   readKvKeys: unused("OpenBao", "readKvKeys"),
   writeKvKey: unused("OpenBao", "writeKvKey"),
   checkToken: unused("OpenBao", "checkToken"),
-  createToken: unused("OpenBao", "createToken"),
+  configureAccess: unused("OpenBao", "configureAccess"),
 });
 
 /** Runs each journaled action directly and records nothing. */

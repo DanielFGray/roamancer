@@ -1,14 +1,14 @@
 /**
  * The OpenBao half of the workload identity chain, against `bao server -dev`: the policies and
- * roles login writes, the reach of each workload token, and what the runner token cannot do.
- * The test signs each workload JWT itself, with the claims Nomad would put in it; the Nomad
- * half (job meta to extra claims) is testground/probe-workload-claims.sh.
+ * roles setup writes, the login token, the reach of each workload token, and what the runner
+ * token cannot do. The test signs each workload JWT itself, with the claims Nomad would put in
+ * it; the Nomad half (job meta to extra claims) is testground/probe-workload-claims.sh.
  */
 import { after, before, describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { Effect, Redacted } from "effect";
-import { OpenBao } from "./OpenBao.ts";
+import { AccessDrift, OpenBao } from "./OpenBao.ts";
 import { devOpenBao } from "./testing/devOpenBao.ts";
 import { appRole, platformRole, workloadAuthMount } from "./Workload.ts";
 
@@ -16,7 +16,10 @@ const root = "workload-root";
 const bao = devOpenBao(root);
 // Stands in for Nomad's workload-identity signing key.
 const keys = generateKeyPairSync("ed25519");
+const setup = Effect.flatMap(OpenBao, (openBao) => openBao.configureAccess());
 const mintRunner = Effect.flatMap(OpenBao, (openBao) => openBao.mintRunnerToken("5m"));
+let firstLogin = "";
+let loginToken = "";
 let runner = "";
 
 describe("workload access against OpenBao", () => {
@@ -28,12 +31,63 @@ describe("workload access against OpenBao", () => {
       jwt_supported_algs: ["EdDSA"],
     });
     await api("POST", "sys/mounts/platform", root, { type: "kv", options: { version: "2" } });
-    // Login mints the runner token this way. A second login writes the same fixed values, so
-    // login can run every day.
-    await run(mintRunner);
-    runner = Redacted.value(await run(mintRunner));
+    // The operator runs setup with a root token and then revokes that token, so setup here
+    // runs with a child of root that the test revokes. A second setup gives the same policies
+    // and roles and replaces the login token.
+    const setupToken = await childOfRoot();
+    firstLogin = Redacted.value(await run(setup, setupToken));
+    loginToken = Redacted.value(await run(setup, setupToken));
+    await api("POST", "auth/token/revoke", root, { token: setupToken });
+    runner = Redacted.value(await run(mintRunner, loginToken));
   });
   after(bao.stop);
+
+  it("keeps the login token when the setup token is revoked, and renews it at each login", async () => {
+    const self = (await api("GET", "auth/token/lookup-self", loginToken)) as {
+      data: { policies: ReadonlyArray<string>; ttl: number; period: number; orphan: boolean };
+    };
+    assert.deepEqual([...self.data.policies].sort(), ["alchemy-login", "default"]);
+    assert.equal(self.data.orphan, true);
+    assert.equal(self.data.period, 720 * 3600);
+    assert.ok(self.data.ttl > 720 * 3600 - 60, `ttl ${self.data.ttl}`);
+  });
+
+  it("revokes the older login token at each setup", async () => {
+    const response = await fetch(`${bao.address()}/v1/auth/token/lookup-self`, {
+      headers: { "X-Vault-Token": firstLogin },
+    });
+    assert.equal(response.status, 403);
+  });
+
+  it("lets the login token mint runner tokens and nothing else", async () => {
+    const refused = async (method: string, path: string, body: unknown) => {
+      const response = await fetch(`${bao.address()}/v1/${path}`, {
+        method,
+        headers: { "X-Vault-Token": loginToken },
+        body: JSON.stringify(body),
+      });
+      assert.ok(response.status === 400 || response.status === 403, `${path}: ${response.status}`);
+    };
+    await refused("POST", "auth/token/create/alchemy-runner", { policies: ["root"] });
+    await refused("POST", "auth/token/create", { ttl: "1h" });
+    await refused("POST", "auth/token/create-orphan", { ttl: "1h" });
+    await refused("PUT", "sys/policies/acl/alchemy-runner", { policy: 'path "*" {}' });
+    await refused("POST", "auth/token/roles/alchemy-runner", { allowed_policies: ["root"] });
+    await refused("POST", `auth/${workloadAuthMount}/role/app-workload`, { token_policies: [] });
+    await refused("GET", "secret/data/foo", undefined);
+  });
+
+  it("refuses to mint a runner token once a policy differs from the runner's", async () => {
+    const policy = "sys/policies/acl/app-workload";
+    const stored = (await api("GET", policy, root)) as { data: { policy: string } };
+    await api("PUT", policy, root, { policy: `${stored.data.policy}\npath "secret/*" {}` });
+    try {
+      const error = await run(Effect.flip(mintRunner), loginToken);
+      assert.deepEqual(error, new AccessDrift({ path: policy }));
+    } finally {
+      await api("PUT", policy, root, { policy: stored.data.policy });
+    }
+  });
 
   it("lets an app job read its own app's KV and its stage's paths, and nothing of another app", async () => {
     const token = await login(appRole, { job: "foo", app: "foo", stage: "foo" });
@@ -110,9 +164,12 @@ describe("workload access against OpenBao", () => {
 
   it("mints a runner token that deploys but cannot grant itself more", async () => {
     const self = (await api("GET", "auth/token/lookup-self", runner)) as {
-      data: { policies: ReadonlyArray<string> };
+      data: { policies: ReadonlyArray<string>; ttl: number; orphan: boolean; renewable: boolean };
     };
     assert.deepEqual([...self.data.policies].sort(), ["alchemy-runner", "default"]);
+    assert.ok(self.data.ttl <= 300, `ttl ${self.data.ttl}`);
+    assert.equal(self.data.orphan, true);
+    assert.equal(self.data.renewable, false);
 
     const capabilities = await capabilitiesOf(runner, [
       "secret/data/foo",
@@ -154,8 +211,15 @@ describe("workload access against OpenBao", () => {
   });
 });
 
-const run = <A, E>(effect: Effect.Effect<A, E, OpenBao>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(bao.layer())));
+const run = <A, E>(effect: Effect.Effect<A, E, OpenBao>, token: string) =>
+  Effect.runPromise(effect.pipe(Effect.provide(bao.layer(token))));
+
+const childOfRoot = async () => {
+  const body = (await api("POST", "auth/token/create", root, { ttl: "10m" })) as {
+    auth: { client_token: string };
+  };
+  return body.auth.client_token;
+};
 
 const api = async (method: string, path: string, token: string, body?: unknown) => {
   const response = await fetch(`${bao.address()}/v1/${path}`, {

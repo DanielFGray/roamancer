@@ -260,7 +260,7 @@ const record = (options: {
         writeKvKey: unused,
         readKvData: unused,
         writeKvData: unused,
-        createToken: () => Effect.succeed(Redacted.make("x")),
+        configureAccess: unused,
         postgresLogin: unused,
         readKv: unused,
         readValkeyCredentials: unused,
@@ -268,7 +268,7 @@ const record = (options: {
         readAdminCredential: unused,
         readPostgresConnectionUrl: unused,
         configurePostgres: unused,
-        mintRunnerToken: unused,
+        mintRunnerToken: () => Effect.succeed(Redacted.make("x")),
       }),
     );
     const error = yield* options.program(env).pipe(

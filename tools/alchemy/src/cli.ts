@@ -42,7 +42,8 @@ import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
 import { Nomad } from "./Nomad.ts";
-import { OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { AccessDrift, OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { loginTokenPeriod } from "./Workload.ts";
 import * as TaskLog from "./TaskLog.ts";
 import { request as queueRequest } from "./queue/Client.ts";
 import { LoginRequired } from "./queue/Errors.ts";
@@ -173,6 +174,7 @@ const makeCli = () =>
       repository,
       build,
       version,
+      openBaoSetup,
       login,
       secret,
       logs,
@@ -319,19 +321,35 @@ const version = Command.make(
   }),
 ).pipe(Command.withDescription("Print the server-ansible commit this runner was built from"));
 
+const openBaoSetup = Command.make(
+  "openbao-setup",
+  {},
+  Effect.fn(function* () {
+    // Only the login token leaves this process, on stdout: the operator's terminal or pipe.
+    const root = yield* readToken("root");
+    const loginToken = yield* Effect.flatMap(OpenBao, (bao) => bao.configureAccess()).pipe(
+      Effect.provide(openBaoWith(root)),
+      Effect.mapError(
+        (error) => new CliError({ message: `Could not set up OpenBao access: ${error.message}` }),
+      ),
+    );
+    yield* Console.error(
+      `The OpenBao login token follows, and is shown only now. Store it, then revoke the root token. It ends ${loginTokenPeriod} after its last use.`,
+    );
+    yield* Console.log(Redacted.value(loginToken));
+  }),
+).pipe(
+  Command.withDescription(
+    "With the root token: write the fixed OpenBao policies and roles, revoke the old login token, and print a new one",
+  ),
+);
+
 const login = Command.make(
   "login",
   {},
   Effect.fn(function* () {
-    // Only the 10-hour child leaves this process: one login covers a working day. The root
-    // token first writes the fixed policies, so the child holds the runner policy alone.
-    const root = yield* readRootToken;
-    const token = yield* Effect.flatMap(OpenBao, (bao) => bao.mintRunnerToken("10h")).pipe(
-      Effect.provide(openBaoWith(root)),
-      Effect.mapError(
-        (error) => new CliError({ message: `Could not mint the runner token: ${error.message}` }),
-      ),
-    );
+    // Only the 10-hour runner token leaves this process: one login covers a working day.
+    const token = yield* runnerToken(yield* readToken("login"), "10h");
     const stored = yield* queueRequest(QueuePaths.production.socket, {
       _tag: "token",
       value: Redacted.value(token),
@@ -341,7 +359,7 @@ const login = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Write the fixed OpenBao workload policies, then mint a 10-hour runner token from the root token and send it to the runner socket",
+    "Mint a 10-hour runner token with the OpenBao login token and send it to the runner socket",
   ),
 );
 
@@ -355,7 +373,7 @@ const secretList = Command.make(
   { references },
   Effect.fn(function* ({ references }) {
     const referenced = yield* decodeReferences(references);
-    const stored = yield* withRootToken(storedKeys(referenced));
+    const stored = yield* withLoginToken(storedKeys(referenced));
     yield* Console.log(
       [...referenced]
         .map(([kvPath, keys]) => {
@@ -378,7 +396,7 @@ const secretCheck = Command.make(
     references,
   },
   Effect.fn(function* ({ name, references }) {
-    yield* withRootToken(requireSecrets(name, yield* decodeReferences(references)));
+    yield* withLoginToken(requireSecrets(name, yield* decodeReferences(references)));
   }),
 ).pipe(Command.withDescription("Fail when a referenced secret is not set"));
 
@@ -414,9 +432,7 @@ const secretSet = Command.make(
 );
 
 const secret = Command.make("secret").pipe(
-  Command.withDescription(
-    "List and check KV secrets with the root token, and set them with the ops login token",
-  ),
+  Command.withDescription("List, check and set KV secrets with the OpenBao login token"),
   Command.withSubcommands([secretList, secretCheck, secretSet]),
 );
 
@@ -517,44 +533,49 @@ const fleet = Command.make("fleet").pipe(
 );
 
 /**
- * The root token from the terminal's prompt, or from a piped stdin, such as
- * `pass show infra/openbao-token | ops login`. Only the first line counts: `pass` puts the
+ * An OpenBao token from the terminal's prompt, or from a piped stdin, such as
+ * `pass show infra/openbao-login | ops login`. Only the first line counts: `pass` puts the
  * secret there and metadata below it.
  */
-const readRootToken = Effect.gen(function* () {
+const readToken = Effect.fn("readToken")(function* (name: "root" | "login") {
   const stdio = yield* Stdio.Stdio;
   if (yield* stdio.stdinIsTerminal) {
-    return yield* Prompt.run(Prompt.Password({ message: "OpenBao root token" }));
+    return yield* Prompt.run(Prompt.Password({ message: `OpenBao ${name} token` }));
   }
   const text = yield* Stream.mkString(Stream.decodeText(stdio.stdin));
   const line = (text.split("\n")[0] ?? "").trim();
   if (line === "") {
     return yield* new CliError({
-      message:
-        "No OpenBao root token on stdin. Pipe the token in, or run the command in a terminal.",
+      message: `No OpenBao ${name} token on stdin. Pipe the token in, or run the command in a terminal.`,
     });
   }
   return Redacted.make(line);
 });
 
-/** A child of `parent` that expires after `ttl`. */
-const mintToken = (parent: Redacted.Redacted<string>, ttl: string) =>
-  Effect.flatMap(OpenBao, (bao) => bao.createToken(ttl)).pipe(
-    Effect.provide(openBaoWith(parent)),
+/** A runner token that expires after `ttl`, minted with the login token. */
+const runnerToken = (loginToken: Redacted.Redacted<string>, ttl: string) =>
+  Effect.flatMap(OpenBao, (bao) => bao.mintRunnerToken(ttl)).pipe(
+    Effect.provide(openBaoWith(loginToken)),
     Effect.mapError(
-      () => new CliError({ message: "Could not mint an OpenBao token from the root token." }),
+      (error) =>
+        new CliError({
+          message:
+            error instanceof AccessDrift
+              ? error.message
+              : `Could not mint a runner token with the login token (${error.message}). A login token ends ${loginTokenPeriod} after its last use, and when \`ops openbao-setup\` runs again. Then run \`ops openbao-setup\` with a root token (nixos/cynic/openbao-operations.md).`,
+        }),
     ),
   );
 
 /**
- * Run `use` against OpenBao with a 5-minute child of the root token the operator types or
- * pipes in. Neither token leaves this process or reaches a file.
+ * Run `use` against OpenBao with a 5-minute runner token, minted with the login token the
+ * operator types or pipes in. Neither token leaves this process or reaches a file.
  */
-const withRootToken = <A, E, R>(use: Effect.Effect<A, E | OpenBaoError, R>) =>
+const withLoginToken = <A, E, R>(use: Effect.Effect<A, E | OpenBaoError, R>) =>
   Effect.gen(function* () {
-    const child = yield* mintToken(yield* readRootToken, "5m");
+    const token = yield* runnerToken(yield* readToken("login"), "5m");
     return yield* use.pipe(
-      Effect.provide(openBaoWith(child)),
+      Effect.provide(openBaoWith(token)),
       Effect.catchIf(
         (error): error is OpenBaoError | Config.ConfigError =>
           error instanceof OpenBaoError || error instanceof Config.ConfigError,

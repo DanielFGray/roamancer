@@ -72,16 +72,30 @@ required_extra_claims = {
 
 The OpenBao role a login comes from is `<stage>.<database>.<login>` (`credentialRole`). `postgresLoginRole` keeps its Postgres meaning for `ops dev db`. The creation statements quote `{{name}}`, the login OpenBao generates, so the OpenBao role name never reaches SQL.
 
-### Login writes the fixed set, then mints a narrow token
+### Setup writes the fixed set once; login mints a narrow token
 
-`alchemy-runner login` does this with the root token, in one call (`OpenBao.mintRunnerToken`):
+Three tokens take part:
 
-1. Read the `jwt-nomad` accessor from `sys/auth`.
-2. Write the `app-workload`, `platform-workload` and `alchemy-runner` policies.
-3. Write the `app-workload` and `platform-workload` JWT roles.
-4. Mint the 10-hour job token with `policies = ["alchemy-runner"]`.
+- The **root token** runs `ops openbao-setup` and is then revoked (`nixos/cynic/openbao-operations.md`).
+- The **login token** is what the operator keeps and pipes to `ops login`. Its policy, `alchemy-login`, grants `update` on `auth/token/create/alchemy-runner` and `read` on each path setup writes, and nothing else.
+- The **runner token** is the 10-hour token jobs use. It holds `alchemy-runner` and `default`.
 
-Each step writes a fixed value in full, so a second login gives the same result. A rebuild that changes the policy text takes effect at the next login. A deploy writes no policy and no role.
+`ops openbao-setup` (`OpenBao.configureAccess`) does this with the root token:
+
+1. Read the `jwt-nomad` accessor from `sys/mounts/auth/jwt-nomad`.
+2. Write each of `accessWrites` (`Workload.ts`) in full: the `app-workload`, `platform-workload`, `alchemy-runner` and `alchemy-login` policies, the two JWT roles, and the `alchemy-runner` token role (`allowed_policies = ["alchemy-runner"]`, `orphan`, not renewable, at most 10 hours).
+3. Revoke every token that holds exactly `alchemy-login` and `default`, so only the new login token works.
+4. Mint the login token with `auth/token/create-orphan`: periodic, 720 hours.
+
+`ops login` (`OpenBao.mintRunnerToken`) does this with the login token:
+
+1. Renew the login token for another 720 hours.
+2. Read back each of `accessWrites` and compare the fields setup wrote. If one differs, fail and name the path and the fix (`ops openbao-setup`).
+3. Mint the runner token through the token role.
+
+The login token cannot write a policy or a role, so a rebuild that changes the policy text reaches OpenBao only through a new setup. Step 2 makes that gap visible at the next login, not at a deploy's first 403. The login token is an orphan, and so is each runner token, so revoking the root token ends neither. A deploy writes no policy and no role.
+
+The login token ends after 720 hours without a login. OpenBao caps a period at the token mount's max TTL, 768 hours by default. A longer gap, a lost token or a new setup each need a new root token from three recovery keys (`bao operator generate-root`).
 
 ### A moved credential path reaches existing state
 
@@ -114,31 +128,40 @@ The runner's OpenBao client sends only GET, POST and PUT, so no `delete` is gran
 | Mint tokens that outlive the login | No | No | **No** | Yes |
 | Audit devices, `sys/raw`, seal config | No | No | **No** | Yes |
 
+The login token reaches less than the runner token: it can only mint runner tokens. Whoever holds it can deploy until it ends, as whoever holds the root token could before.
+
 The narrowed token still controls every data store the platform runs. So this design removes no sudo step: the runner's code, which holds this token, still deserves the gate it has. What the token loses is the OpenBao control layer: it cannot make itself permanent, grant itself more, or turn off the audit log. An exfiltrated job token dies at its TTL. A Postgres login made through a creation statement does not; that limit stands.
 
 The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read does not reach it.
 
 ## Cutover
 
-`nixos/cynic/narrow-token-cutover.md` holds the steps. In short, with the root token: enable `platform/` and copy each runner-owned entry from `secret/` to it before the rebuild, because the new runner makes a missing Valkey or Garage credential again with a new password. Rebuild, copy again, log in, and redeploy every stage. Then delete the old entries, the old `alchemy-<job>` policies and JWT roles, and the `alchemy_*` OpenBao database roles. Until the old entries are gone, an app named `postgres`, `valkey`, `garage` or `platform` can still read them.
+`nixos/cynic/narrow-token-cutover.md` holds the steps. In short, with the root token: enable `platform/` and copy each runner-owned entry from `secret/` to it before the rebuild, because the new runner makes a missing Valkey or Garage credential again with a new password. Rebuild, copy again, run setup, log in with the login token, and redeploy every stage. Then delete the old entries, the old `alchemy-<job>` policies and JWT roles, and the `alchemy_*` OpenBao database roles, and revoke the root token last, because the cutover script needs it. Until the old entries are gone, an app named `postgres`, `valkey`, `garage` or `platform` can still read them.
 
 ## Proof
 
-- `tools/alchemy/src/Workload.test.ts`, against `bao server -dev`: runs `mintRunnerToken` twice, as two logins would, signs workload identities with the claims Nomad would set, and checks the reach of each:
+- `tools/alchemy/src/Workload.test.ts`, against `bao server -dev`: runs setup twice with a child of root, revokes that child, and mints the runner token with the login token. It checks:
+  - the login token survives the revoked setup token, holds `alchemy-login` and `default`, and has a 720-hour period
+  - a second setup revokes the first login token
+  - the login token is refused a `root` policy through the role, `auth/token/create`, `create-orphan`, policy and role writes, and KV reads
+  - login fails with `AccessDrift` when a policy in OpenBao differs from the runner's
+
+  It then signs workload identities with the claims Nomad would set, and checks the reach of each:
   - an app reads its own KV and stage paths, and nothing of `foo-bar`, `foo-staged` or any server
   - a staged copy reads the live app's KV and only its own credentials
   - an app named `postgres` cannot read the Postgres admin password
   - a platform server job reads only its own admin password
   - the platform role refuses an app stage
-  - the runner token holds only `alchemy-runner` and `default`, and is denied policy, role, mount, audit and token-create writes
+  - the runner token holds only `alchemy-runner` and `default`, is an orphan and not renewable, and is denied policy, role, mount, audit and token-create writes
 - `testground/probe-workload-claims.sh`, against a running Nomad: a job's `alchemy.*` meta reaches its identity's `extra_claims`, and a job without it gets the template text. It passed against local Nomad 2.1.1 and 2.0.7 agents (2.0.7 is cynic's release and revision) with the Docker driver. The 2.0.7 agent first ran `nomad namespace apply` on the namespace file that cynic's NixOS configuration renders. The run on cynic itself, with Podman, is step 2 of the cutover.
 - The full cynic NixOS configuration of this branch evaluates on cynic (`nix eval` of `system.build.toplevel.drvPath`). Only the `nomad-cluster-apply` script and its namespace file were built there, to read them; nothing was switched.
-- `tools/alchemy/src/DbQuery.test.ts`: with a token from `mintRunnerToken`, the runner writes the database engine and a `<stage>.<database>.<login>` role, gets a real PostgreSQL login from it, and revokes the login.
+- `alchemy-runner openbao-setup` and `secret list`, run against a dev OpenBao on port 8200 after `openbao-platform.sh`: setup with a child of root, revoke the child, then list secrets with the printed login token. A wrong login token gets the error that names setup. `openbao-platform.sh` ran twice with a stand-in JWKS server on port 4646; without one, OpenBao refuses the `jwks_url` write.
+- `tools/alchemy/src/DbQuery.test.ts`: with a runner token minted by the login token, the runner writes the database engine and a `<stage>.<database>.<login>` role, gets a real PostgreSQL login from it, and revokes the login.
 - `tools/alchemy/src/CredentialPath.test.ts`: a Valkey user or Garage key whose stored path is the old one plans an update.
-- Each test failed when a policy path or the platform bound claim was widened, so each one checks what it claims.
+- Each test failed when a policy path or the platform bound claim was widened, when setup kept the older login token, or when login skipped the read-back, so each one checks what it claims.
 
 ## Rules this changed
 
-- The `AppCartridge` comment (`tools/alchemy/src/Cartridge.ts`), `nixos/cynic/nomad.nix` at the `vault` block, `nixos/cynic/openbao-platform.sh`, the login paragraph in `docs/design/host-owned-staged-runner.md`, `docs/design/object-store.md`, and `tools/alchemy/README.md` now describe the fixed roles and the `platform/` paths.
+- The `AppCartridge` comment (`tools/alchemy/src/Cartridge.ts`), `nixos/cynic/nomad.nix` at the `vault` block, `nixos/cynic/openbao-platform.sh`, the login paragraph in `docs/design/host-owned-staged-runner.md`, `docs/design/object-store.md`, and `tools/alchemy/README.md` now describe the fixed roles, the login token and the `platform/` paths.
 - The open deploy-token question recommended "a narrow policy with an `app-` prefix now, a platform/app split later". This design takes neither: no per-deploy policy writes remain to narrow.
-- Still in conflict: `nixos/cynic/openbao-operations.md` says to use the root token only to create the platform's policies and JWT roles, and then to revoke it. Login uses the root token each day, and the job token is its child, so revoking the root token ends the job token.
+- `nixos/cynic/openbao-operations.md` said to use the root token only to create the platform's policies and JWT roles, then revoke it, while login used the root token each day. Its rule wins: setup is now the only use of the root token, and the "Root token and login token" section there says when to make a new one.
