@@ -139,7 +139,7 @@ describe("runBuild", () => {
     assert.deepEqual(run.recorded, []);
   });
 
-  it("names a failed cache-folder task in the events it prints", async () => {
+  it("prints a failed cache-folder task's events without reading the unstarted build's log", async () => {
     const run = await build({
       printed: "",
       registryHas: true,
@@ -147,9 +147,7 @@ describe("runBuild", () => {
       cacheFailed: true,
     });
     assert.ok(run.error instanceof BuildFailed);
-    assert.deepEqual(run.errors, [
-      "cache-folder Driver Failure: no such file or directory\nTerminated: Exit Code: 125",
-    ]);
+    assert.deepEqual(run.errors, ["cache-folder Driver Failure: no such file or directory"]);
   });
 
   it("refuses a repository outside the cluster registry before it uploads anything", async () => {
@@ -201,7 +199,10 @@ const build = async (options: {
         State: "dead",
         Failed: options.status === "failed",
         Restarts: 0,
-        Events: [{ Type: "Terminated", DisplayMessage: "Exit Code: 125", Time: 0 }],
+        StartedAt: options.cacheFailed ? null : "2026-11-09T19:20:30Z",
+        Events: options.cacheFailed
+          ? []
+          : [{ Type: "Terminated", DisplayMessage: "Exit Code: 125", Time: 0 }],
       },
       ...(options.cacheFailed
         ? {
@@ -225,8 +226,11 @@ const build = async (options: {
     registerBatch: () => Effect.succeed({ EvalID: "e", JobModifyIndex: 1 }),
     allocations: () => Effect.succeed(options.unplaced ? [] : [allocation]),
     evaluations: () => Effect.succeed([evaluation]),
+    // Nomad has no log for a task that never started.
     logs: (_id: string, _task: string, stream: string) =>
-      Effect.succeed(stream === "stdout" ? options.printed : ""),
+      options.cacheFailed
+        ? Effect.fail(new NomadError({ op: "logs", cause: "task not started" }))
+        : Effect.succeed(stream === "stdout" ? options.printed : ""),
     stop: (name: string) =>
       options.stopFails
         ? Effect.fail(new NomadError({ op: "stop", cause: "no such job" }))

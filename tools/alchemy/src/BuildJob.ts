@@ -122,8 +122,8 @@ export const buildJobSpec = (input: {
               socket: "builder",
               // A volumes string cannot hold the colon of certs.d/<registry>:<port>, so the
               // folder goes to a fixed path that --cert-dir names. The build sees only its own
-              // app's cache. Overlay storage needs a host folder: its upper layer cannot sit on
-              // the container's own overlay root.
+              // app's cache. Overlay storage was measured working in a host folder; Linux does not
+              // support an overlay upper layer on the container's own overlay root.
               volumes: [
                 `${input.registryCaDir}:/run/registry-ca:ro`,
                 `${cache}:/var/lib/containers`,
@@ -141,7 +141,7 @@ export const buildJobSpec = (input: {
             Artifacts: [{ GetterSource: input.artifactUrl, RelativeDest: "local/tree" }],
           },
           {
-            // Podman refuses a bind mount whose folder is missing, and the build task must see
+            // The build task's bind mount needs the folder to exist, and the build task must see
             // only its app's folder, so this fixed script makes it first. It runs no code from
             // the tree. Touching the folder marks it in use for builder-cache-prune.
             Name: cacheTask,
@@ -260,11 +260,16 @@ const waitForDigest = Effect.fn("waitForDigest")(function* (nomadJob: string) {
     return yield* new BuildFailed({ message: `${nomadJob} did not end within ${buildLimit}` });
   }
   const allocation = ended.value.value;
-  const output = buildOutput(yield* nomad.logs(allocation.ID, buildTask, "stdout", logBytes));
+  // A failure before the build task starts, such as a failed tree download or cache-folder
+  // task, leaves it no log to read, and only Nomad's task events name it. A complete
+  // allocation ran every task.
+  const ran =
+    allocation.ClientStatus === "complete" || allocation.TaskStates?.[buildTask]?.StartedAt != null;
+  const output = buildOutput(
+    ran ? yield* nomad.logs(allocation.ID, buildTask, "stdout", logBytes) : "",
+  );
   if (allocation.ClientStatus !== "complete") {
-    // A failure before the task starts, such as a failed tree download, writes no output, and
-    // only Nomad's task events name it. The runner stops the job, so this is their one record.
-    // A failed cache-folder task stops the build task before it starts; its events say why.
+    // The runner stops the job, so the events printed here are their one record.
     const eventsOf = (task: string, prefix: string) =>
       (allocation.TaskStates?.[task]?.Events ?? []).map(
         (event) => `${prefix}${event.Type}: ${event.DisplayMessage}`,
