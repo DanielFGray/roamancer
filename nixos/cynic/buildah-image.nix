@@ -1,7 +1,8 @@
 # Platform image for Nomad batch builds: Buildah nested in the builder user's rootless
-# Podman. Measured working with --isolation chroot and --storage-driver vfs
-# (docs/design/continuous-deployment.md, 2026-11-08). The image holds no site facts: a
-# job mounts the node's registry CA folder and passes it to buildah with --cert-dir.
+# Podman, with --isolation chroot. The build job names --storage-driver overlay on each call
+# and keeps the storage in a host folder (docs/design/continuous-deployment.md, "Build"). The
+# image holds no site facts: a job mounts the node's registry CA folder and passes it to
+# buildah with --cert-dir.
 { pkgs }:
 let
   registriesConf = pkgs.writeText "registries.conf" ''
@@ -9,7 +10,8 @@ let
     short-name-mode = "permissive"
   '';
 
-  # vfs needs no kernel overlay; chroot isolation is set on each buildah invocation.
+  # The default for a buildah call that names no driver. vfs works on any storage folder,
+  # including the container's own overlay root; the build job names overlay instead.
   storageConf = pkgs.writeText "storage.conf" ''
     [storage]
     driver = "vfs"
