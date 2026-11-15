@@ -110,9 +110,12 @@ in
 
     # Cap every build on the node together and yield CPU to production containers under
     # the nomad user. user-<uid>.slice holds the lingering user manager and its Podman.
+    # The largest build cap a cartridge may set (BuildMemoryMB in
+    # tools/alchemy/src/BuildLimits.ts) stays 512 MB below MemoryMax. postgres.garden's build
+    # peaked at 3075 MB of anonymous memory (2026-11-15).
     systemd.slices = lib.mkIf cfg.builder.enable {
       "user-${toString config.users.users.builder.uid}".sliceConfig = {
-        MemoryMax = "2560M";
+        MemoryMax = "4096M";
         CPUWeight = 20;
       };
     };
@@ -154,6 +157,40 @@ in
       };
     };
     systemd.timers.nomad-podman-prune = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        RandomizedDelaySec = "1h";
+        Persistent = true;
+      };
+    };
+
+    # Each build keeps its app's Buildah storage in /var/lib/builder/cache/<app>
+    # (tools/alchemy/src/BuildJob.ts), and its first task touches that folder. Drop a cache
+    # unused for 30 days, then the least recently used until all of them fit in a fifth of the
+    # disk, which also holds production data. A cache touched in the last hour may belong to a
+    # running build (placement and build limits total 35 minutes), so it stays. A build that
+    # starts between this check and the delete fails, and the next try starts cold. The
+    # files belong to the builder's sub-UIDs, so this runs as root.
+    systemd.services.builder-cache-prune = lib.mkIf cfg.builder.enable {
+      description = "Bound the Buildah caches of Nomad builds";
+      path = [ pkgs.coreutils pkgs.findutils ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        set -eu
+        cache=${config.users.users.builder.home}/cache
+        [ -d "$cache" ] || exit 0
+        idle() { find "$cache" -mindepth 1 -maxdepth 1 -type d -mmin +60 "$@"; }
+        idle -mtime +30 -exec rm -rf {} +
+        limit=$(( $(df --output=size -BM "$cache" | tail -1 | tr -dc 0-9) / 5 ))
+        while [ "$(du -s -BM "$cache" | cut -f1 | tr -dc 0-9)" -gt "$limit" ]; do
+          oldest=$(idle -printf '%T@ %p\n' | sort -n | head -1 | cut -d' ' -f2-)
+          [ -n "$oldest" ] || break
+          rm -rf "$oldest"
+        done
+      '';
+    };
+    systemd.timers.builder-cache-prune = lib.mkIf cfg.builder.enable {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "daily";

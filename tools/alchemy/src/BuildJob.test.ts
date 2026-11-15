@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { Context, Effect, Fiber, Layer } from "effect";
 import { TestClock, TestConsole } from "effect/testing";
-import { BuildFailed, buildJobSpec, buildahImage, runBuild } from "./BuildJob.ts";
+import { BuildFailed, buildJobSpec, buildahImage, cacheFolder, runBuild } from "./BuildJob.ts";
 import { BuildStore } from "./BuildStore.ts";
 import { Nomad, NomadError, type AllocationSummary, type Evaluation } from "./Nomad.ts";
 import { Store } from "./queue/Store.ts";
@@ -64,18 +64,37 @@ describe("buildJobSpec", () => {
     assert.deepEqual(spec.TaskGroups[0].RestartPolicy.Attempts, 0);
   });
 
-  it("builds with chroot isolation and vfs storage, pushes the tag, and prints the digest", () => {
+  it("builds with chroot isolation and overlay storage, pushes the tag, and prints the digest", () => {
     const script = task.Config.args[1];
     assert.match(
       script,
-      /buildah bud --isolation chroot --storage-driver vfs --cert-dir \/run\/registry-ca/,
+      /buildah bud --layers --pull=newer --isolation chroot --storage-driver overlay --cert-dir \/run\/registry-ca/,
     );
     assert.match(
       script,
-      new RegExp(`buildah push .*--digestfile /tmp/digest ${request.repository}:${request.key}`),
+      new RegExp(
+        `buildah push --storage-driver overlay .*--digestfile /tmp/digest ${request.repository}:${request.key}`,
+      ),
     );
     assert.match(script, /&& cat \/tmp\/digest$/);
-    assert.deepEqual(task.Config.volumes, ["/var/lib/registry-ca:/run/registry-ca:ro"]);
+  });
+
+  it("keeps Buildah's storage in the app's own cache folder, which a fixed first task makes", () => {
+    assert.deepEqual(task.Config.volumes, [
+      "/var/lib/registry-ca:/run/registry-ca:ro",
+      "/var/lib/builder/cache/shop:/var/lib/containers",
+    ]);
+    const first = spec.TaskGroups[0].Tasks[1];
+    assert.deepEqual(first.Lifecycle, { Hook: "prestart", Sidecar: false });
+    assert.equal(first.Config.socket, "builder");
+    assert.deepEqual(first.Config.args, [
+      "-ec",
+      "mkdir -p /builder/cache/shop && touch /builder/cache/shop",
+    ]);
+  });
+
+  it("names a nested repository's cache folder so that it cannot sit inside another app's", () => {
+    assert.equal(cacheFolder("registry.cluster:5000/shop/api"), "shop+api");
   });
 });
 
@@ -120,6 +139,17 @@ describe("runBuild", () => {
     assert.deepEqual(run.recorded, []);
   });
 
+  it("prints a failed cache-folder task's events without reading the unstarted build's log", async () => {
+    const run = await build({
+      printed: "",
+      registryHas: true,
+      status: "failed",
+      cacheFailed: true,
+    });
+    assert.ok(run.error instanceof BuildFailed);
+    assert.deepEqual(run.errors, ["cache-folder Driver Failure: no such file or directory"]);
+  });
+
   it("refuses a repository outside the cluster registry before it uploads anything", async () => {
     const run = await build({
       printed: `${digest}\n`,
@@ -155,6 +185,7 @@ const build = async (options: {
   readonly repository?: string;
   readonly unplaced?: boolean;
   readonly stopFails?: boolean;
+  readonly cacheFailed?: boolean;
 }) => {
   const uploaded: Array<string> = [];
   const removed: Array<string> = [];
@@ -168,8 +199,23 @@ const build = async (options: {
         State: "dead",
         Failed: options.status === "failed",
         Restarts: 0,
-        Events: [{ Type: "Terminated", DisplayMessage: "Exit Code: 125", Time: 0 }],
+        StartedAt: options.cacheFailed ? null : "2026-11-09T19:20:30Z",
+        Events: options.cacheFailed
+          ? []
+          : [{ Type: "Terminated", DisplayMessage: "Exit Code: 125", Time: 0 }],
       },
+      ...(options.cacheFailed
+        ? {
+            "cache-folder": {
+              State: "dead",
+              Failed: true,
+              Restarts: 0,
+              Events: [
+                { Type: "Driver Failure", DisplayMessage: "no such file or directory", Time: 0 },
+              ],
+            },
+          }
+        : {}),
     },
   } as unknown as AllocationSummary;
   const evaluation = {
@@ -180,8 +226,11 @@ const build = async (options: {
     registerBatch: () => Effect.succeed({ EvalID: "e", JobModifyIndex: 1 }),
     allocations: () => Effect.succeed(options.unplaced ? [] : [allocation]),
     evaluations: () => Effect.succeed([evaluation]),
+    // Nomad has no log for a task that never started.
     logs: (_id: string, _task: string, stream: string) =>
-      Effect.succeed(stream === "stdout" ? options.printed : ""),
+      options.cacheFailed
+        ? Effect.fail(new NomadError({ op: "logs", cause: "task not started" }))
+        : Effect.succeed(stream === "stdout" ? options.printed : ""),
     stop: (name: string) =>
       options.stopFails
         ? Effect.fail(new NomadError({ op: "stop", cause: "no such job" }))

@@ -10,7 +10,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -122,12 +123,8 @@ const runServe = async (
     Effect.provide(BunServices.layer),
   );
   const fiber = Effect.runFork(program as Effect.Effect<void, unknown>);
-  // Startup time varies, so wait until the socket answers instead of sleeping.
-  await Effect.runPromise(
-    request(paths.socket, { _tag: "list" }).pipe(
-      Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 200 }),
-    ),
-  );
+  // Startup time varies; the client dials until the socket answers.
+  await Effect.runPromise(request(paths.socket, { _tag: "list" }));
   return {
     stop: () => Effect.runPromise(Fiber.interrupt(fiber)),
   };
@@ -607,9 +604,26 @@ describe("queue socket", () => {
     }
   });
 
-  it("a request sent while the front end restarts waits for it and is queued once", async () => {
+  it("a request sent while a cleanly stopped front end restarts waits for it", async () => {
     const { root, paths } = tempRoot();
-    // A restart keeps /run/alchemy, so the old socket file stays and refuses connections.
+    const fake = fakeUnits();
+    await (await runServe(paths, fake.layer)).stop();
+    assert.equal(existsSync(paths.socket), false, "a clean stop removes the socket file");
+    const submitted = Effect.runPromise(request(paths.socket, stageSubmit));
+    await delay(1500);
+    const server = await runServe(paths, fake.layer);
+    try {
+      assert.deepEqual(await submitted, { _tag: "submitted", id: 1 });
+      assert.deepEqual(fake.starts, [1]);
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a request sent while a crashed front end restarts waits for it and is queued once", async () => {
+    const { root, paths } = tempRoot();
+    // A crash leaves the socket file, which refuses connections until the next bind.
     const stopped = spawnSync(process.execPath, [
       "-e",
       `require("node:net").createServer().listen(${JSON.stringify(paths.socket)}, () => process.exit(0))`,
@@ -827,6 +841,9 @@ describe("queue stop hook", () => {
 
   it("failed next from finished is not swallowed", async () => {
     const { root, paths } = tempRoot();
+    // A front end that hangs up without an answer; a missing one would be dialled for 30 s.
+    const hangUp = createServer((connection) => connection.destroy()).listen(paths.socket);
+    await once(hangUp, "listening");
     try {
       await withStore(
         paths,
@@ -847,6 +864,7 @@ describe("queue stop hook", () => {
         }),
       );
     } finally {
+      hangUp.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

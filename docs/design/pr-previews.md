@@ -38,7 +38,7 @@ The host marks a plan stale when any deploy, destroy or rollback finishes after 
 
 ### Images keyed by tree
 
-The builder tags each image with its tree hash and pushes it once. After each push, the runner records the pushed digest for the tree. Before it builds, reconcile reads that record and uses the recorded image if one exists. It never trusts the registry's tag, because the registry takes pushes from every node without credentials.
+The builder tags each image with its tree hash and pushes it once. The key names the tree an image was built from; the image can also hold steps reused from its app's build cache (`continuous-deployment.md`, "Build"). After each push, the runner records the pushed digest for the tree. Before it builds, reconcile reads that record and uses the recorded image if one exists. It never trusts the registry's tag, because the registry takes pushes from every node without credentials.
 
 When the platform deletes an image, it deletes the image's record too. It deletes an image only when no ref points at it and it is not:
 

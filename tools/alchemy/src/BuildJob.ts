@@ -33,10 +33,27 @@ const artifactSeconds = 600;
 const placementLimit = "5 minutes";
 const buildLimit = "30 minutes";
 
-/** The job's one task; its log holds the build's output. */
+/** The build task; its log holds the build's output. */
 const buildTask = "buildah";
 /** How much of the end of the task's log the runner reads: the digest, or the last of Buildah's progress. */
 const logBytes = 16_000;
+
+/** The task that makes the app's cache folder before the build task starts. */
+const cacheTask = "cache-folder";
+
+/**
+ * The builder user's home on each worker (nixos/modules/nomad-node.nix). It exists before any
+ * build, so a build needs no host change to keep its cache under it.
+ */
+const builderHome = "/var/lib/builder";
+
+/**
+ * The folder under `<builderHome>/cache` that holds one repository's Buildah storage between
+ * builds. A repository name may hold `/`, which would nest one app's cache inside another's;
+ * `+` cannot occur in a name, so the mapping is one to one.
+ */
+export const cacheFolder = (repository: string) =>
+  repository.slice(repository.indexOf("/") + 1).replaceAll("/", "+");
 
 export class BuildFailed extends S.TaggedError<BuildFailed>()("BuildFailed", {
   message: S.String,
@@ -71,10 +88,16 @@ export const buildJobSpec = (input: {
   readonly registryCaDir: string;
 }) => {
   const tagged = `${input.repository}:${input.key}`;
+  const folder = cacheFolder(input.repository);
+  const cache = `${builderHome}/cache/${folder}`;
   // buildah writes its progress to stdout; stderr carries it so stdout holds only the digest.
+  // The image's storage.conf names vfs, so each call names overlay. --layers keeps each step's
+  // result in the app's cache for the next build. The default pull policy (missing) would
+  // never refresh a FROM tag the cache holds; newer pulls a newer one and uses the cached one
+  // when the registry cannot be reached.
   const script = [
-    `buildah bud --isolation chroot --storage-driver vfs --cert-dir /run/registry-ca -f /local/tree/Dockerfile -t ${tagged} /local/tree >&2`,
-    `buildah push --storage-driver vfs --cert-dir /run/registry-ca --digestfile /tmp/digest ${tagged} >&2`,
+    `buildah bud --layers --pull=newer --isolation chroot --storage-driver overlay --cert-dir /run/registry-ca -f /local/tree/Dockerfile -t ${tagged} /local/tree >&2`,
+    `buildah push --storage-driver overlay --cert-dir /run/registry-ca --digestfile /tmp/digest ${tagged} >&2`,
     "cat /tmp/digest",
   ].join(" && ");
   return {
@@ -98,8 +121,13 @@ export const buildJobSpec = (input: {
               image: buildahImage,
               socket: "builder",
               // A volumes string cannot hold the colon of certs.d/<registry>:<port>, so the
-              // folder goes to a fixed path that --cert-dir names.
-              volumes: [`${input.registryCaDir}:/run/registry-ca:ro`],
+              // folder goes to a fixed path that --cert-dir names. The build sees only its own
+              // app's cache. Overlay storage was measured working in a host folder; Linux does not
+              // support an overlay upper layer on the container's own overlay root.
+              volumes: [
+                `${input.registryCaDir}:/run/registry-ca:ro`,
+                `${cache}:/var/lib/containers`,
+              ],
               command: "/bin/sh",
               args: ["-ec", script],
             },
@@ -111,6 +139,22 @@ export const buildJobSpec = (input: {
             // The Nomad client fetches the tree, so the task holds no credential. No Identity
             // block: the task gets no workload identity file or variable.
             Artifacts: [{ GetterSource: input.artifactUrl, RelativeDest: "local/tree" }],
+          },
+          {
+            // The build task's bind mount needs the folder to exist, and the build task must see
+            // only its app's folder, so this fixed script makes it first. It runs no code from
+            // the tree. Touching the folder marks it in use for builder-cache-prune.
+            Name: cacheTask,
+            Driver: "podman",
+            Lifecycle: { Hook: "prestart", Sidecar: false },
+            Config: {
+              image: buildahImage,
+              socket: "builder",
+              volumes: [`${builderHome}:/builder`],
+              command: "/bin/sh",
+              args: ["-ec", `mkdir -p /builder/cache/${folder} && touch /builder/cache/${folder}`],
+            },
+            Resources: { CPU: 100, MemoryMB: 32 },
           },
         ],
       },
@@ -216,13 +260,21 @@ const waitForDigest = Effect.fn("waitForDigest")(function* (nomadJob: string) {
     return yield* new BuildFailed({ message: `${nomadJob} did not end within ${buildLimit}` });
   }
   const allocation = ended.value.value;
-  const output = buildOutput(yield* nomad.logs(allocation.ID, buildTask, "stdout", logBytes));
+  // A failure before the build task starts, such as a failed tree download or cache-folder
+  // task, leaves it no log to read, and only Nomad's task events name it. A complete
+  // allocation ran every task.
+  const ran =
+    allocation.ClientStatus === "complete" || allocation.TaskStates?.[buildTask]?.StartedAt != null;
+  const output = buildOutput(
+    ran ? yield* nomad.logs(allocation.ID, buildTask, "stdout", logBytes) : "",
+  );
   if (allocation.ClientStatus !== "complete") {
-    // A failure before the task starts, such as a failed tree download, writes no output, and
-    // only Nomad's task events name it. The runner stops the job, so this is their one record.
-    const events = (allocation.TaskStates?.[buildTask]?.Events ?? []).map(
-      (event) => `${event.Type}: ${event.DisplayMessage}`,
-    );
+    // The runner stops the job, so the events printed here are their one record.
+    const eventsOf = (task: string, prefix: string) =>
+      (allocation.TaskStates?.[task]?.Events ?? []).map(
+        (event) => `${prefix}${event.Type}: ${event.DisplayMessage}`,
+      );
+    const events = [...eventsOf(cacheTask, `${cacheTask} `), ...eventsOf(buildTask, "")];
     yield* Console.error([...output.stderr, ...events].join("\n"));
     return yield* new BuildFailed({
       message: `${nomadJob} ended ${allocation.ClientStatus}; its output and Nomad's task events are above`,
