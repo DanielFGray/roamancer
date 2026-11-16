@@ -79,17 +79,19 @@ in
     users.users.${operator.name}.extraGroups = [ "alchemy-submit" ];
 
     # A rebuild wins: when the rebuild's package differs from the one it last set, the profile
-    # becomes that package with no older generation, so a rollback cannot cross a rebuild. A
-    # reboot with the same package keeps the switched code. Root writes through the local store
-    # here, because the Nix daemon may not run yet during boot; alchemy-switch owns the folder,
-    # so it can replace these links later.
+    # becomes that package as its only generation, so a rollback cannot cross a rebuild. A
+    # reboot with the same package keeps the switched code. The links follow nix-env's layout,
+    # so the switch service's nix-env takes them over; writing them by hand needs no Nix
+    # database during boot, and the system closure already keeps the package.
     system.activationScripts.alchemy-runner-profile = {
       deps = [ "users" ];
       text = ''
         install -d -m 0755 -o alchemy-switch -g alchemy-switch ${switchState}
         if [ "$(cat ${switchState}/pinned 2>/dev/null)" != "${cfg.package}" ]; then
-          ${nix}/bin/nix-env --profile ${profile} --set ${cfg.package}
-          ${nix}/bin/nix-env --profile ${profile} --delete-generations old
+          rm -f ${profile}-*-link
+          ln -s ${cfg.package} ${profile}-1-link
+          ln -sfn runner-1-link ${profile}
+          chown -h alchemy-switch:alchemy-switch ${profile} ${profile}-1-link
           echo ${cfg.package} > ${switchState}/pinned
         fi
       '';
@@ -178,6 +180,7 @@ in
     };
 
     # alchemy may start only alchemy-job@*.service (the queue front end serialises work).
+    security.polkit.enable = true;
     security.polkit.extraConfig = ''
       polkit.addRule(function(action, subject) {
         if (subject.user !== "alchemy") return;
