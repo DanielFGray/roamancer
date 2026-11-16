@@ -1,72 +1,90 @@
 # Forge releases
 
-Status: evaluated 2026-11-16, not adopted. The operator kept the current release path. The
-"no forge" decision in `continuous-deployment.md` holds.
+Status: proposed 2026-11-16. Nothing is built. When built, it replaces the "no forge" decision
+and the bare repositories in `continuous-deployment.md`.
 
-## Question
+Forgejo (a git server with a web interface, issues and pull requests) holds the app
+repositories, and a push or a merge to `main` or `develop` in Forgejo is a release request. The
+signoff, the build job, the queue and deploys stay as they are.
 
-Can Forgejo (a git server with a web interface and CI) and Forgejo Actions (its CI) replace the
-release trigger, the signoff and the build path? In that design, a push to Forgejo runs a
-workflow that verifies and builds, and reconcile releases a commit whose workflow succeeded.
+## Decisions
 
-## What it would remove and add
+### Forgejo is a platform cartridge
 
-It would remove 1,139 lines of code and 1,132 lines of tests:
+`platform-forge` runs Forgejo as a Nomad job, the same way `platform-observability` runs
+OpenObserve: a host volume for the repositories, a database in `platform-data`, and a route on
+the tailnet only. The operator deploys it with `ops deploy --stage platform-forge`, from this
+repository. Reconcile never deploys it. So a broken Forgejo stops app releases but not its own
+repair.
 
-| File | Code | Tests |
-| --- | --- | --- |
-| `AppRepository.ts` (bare repositories, `ops repo create`) | 68 | |
-| `Signoff.ts` (signoff record, pre-push hook) | 426 | 738 |
-| `Builder.ts`, `BuildJob.ts`, `BuildStore.ts`, `Presign.ts`, `platform-builds` | 645 | 394 |
+### Reconcile reads branches from Forgejo
 
-`Reconcile.ts`, `Promote.ts`, `stage.ts`, `Git.ts`, `CurrentMigration.ts`, `Registry.ts`, the
-queue, deploys and rollback stay.
+Reconcile reads `main` and `develop` of each app from Forgejo in place of `/srv/git/<app>.git`.
+The rules in `continuous-deployment.md` stay: one try per tree, a signoff for the tree, no SQL in
+current migrations, and `develop` deploys the staged copy. The one-minute timer stays. A Forgejo
+webhook can start reconcile sooner later, and it changes no rule here.
 
-It would add:
-- a Forgejo service on cynic, with its backups, upgrades and memory;
-- a Forgejo Runner on the worker node;
-- a shared workflow;
-- a Forgejo token for the Alchemy runner, and a Forgejo API client in reconcile;
-- a firewall opening for the builder (item 3).
+### The signoff is the release gate
 
-## Costs against the current path
+Only the operator's ssh key records a signoff (`ops signoff`). So a Forgejo account that can
+push, or an attacker inside Forgejo, can release only a tree that already has a signoff. At
+most, it can move `main` back to an older signed-off tree, which is a rollback. Branch
+protection on `main` and `develop` limits who can push and merge. Forgejo holds no platform
+credential except its own database login.
 
-1. **Per-app layer caches.** Today the Alchemy runner chooses the mounts of a build job, and a
-   build mounts only its own app's cache folder (`continuous-deployment.md`, "Build"). A job
-   container started through the builder's rootless Podman can run Buildah nested, as the build
-   job does now. But in Forgejo the workflow chooses its mounts from the runner's
-   `valid_volumes` list. If that list holds the cache folders, any app's workflow can mount any
-   app's cache. If it does not, every build is cold: postgres.garden took 220 s cold and 42 s
-   cached.
-2. **Digest custody.** Today only the Alchemy runner writes the record that maps a tree to a
-   digest, and only from its own build job. A digest that B's own workflow reports is safe,
-   because a digest names the image content. Two cases are not:
-   - reuse by tag: the registry checks no credentials, so a workflow in app A can push `B:<key>`
-     before B's workflow looks for it;
-   - A's workflow writes a commit status on B's repository.
+### Merges in the web interface
 
-   So the workflow must build every time, or reuse only through a record that it cannot write.
-   Not verified: whether Forgejo's automatic job token can write statuses on other repositories.
+Signoffs are keyed by tree.
+
+- A fast-forward or a squash merge gives `main` the tree of the branch tip, so the branch's
+  signoff applies.
+- A merge commit after `main` moved makes a new tree. It waits for `ops signoff <commit>`.
+- `ops promote` works as before and pushes to Forgejo.
+
+The pre-push hook already runs for a push of `main` or `develop` to any remote, so it covers a
+push to Forgejo.
+
+### Forgejo Actions stay off the release path
+
+Forgejo's CI could verify and build. It costs more than it saves:
+
+1. **Layer caches.** Today the Alchemy runner chooses a build's mounts, and a build mounts only
+   its own app's cache. A workflow chooses its own mounts from the runner's `valid_volumes`. So
+   either any app can mount any app's cache, or every build starts cold: postgres.garden takes
+   220 s cold and 42 s cached.
+2. **Digest custody.** Today only the Alchemy runner records which digest belongs to a tree, from
+   its own build job. The registry checks no credentials. So reuse by tag would let a workflow in
+   app A push `B:<key>` before B looks for it.
 3. **Egress.** The builder's firewall (`nixos/atheist/network.nix`) drops the LAN and the
-   tailnet. A job must clone from Forgejo on cynic, so the builder needs an opening to Forgejo's
-   HTTP port. A verify that uses the dev database needs one to the dev server too.
-4. **Flows the signoff has and a commit status lacks.**
-   - Foreman signs off a tree when it lands a branch, before anyone pushes it.
-   - The pre-push hook stops a failing tree on the workstation.
-   - A signoff is keyed by tree, so a squash merge keeps it. A commit status belongs to one
-     commit, so the workflow runs again.
+   tailnet. A runner must reach Forgejo on cynic, which needs a new opening.
+4. **The signoff's flows.** Foreman signs off a tree before anyone pushes it, and the pre-push
+   hook stops a failing tree on the workstation. A CI result comes only after a push.
 
-A forge used only for verify keeps the build path and removes about 500 lines (`AppRepository.ts`
-and `Signoff.ts`). It still has the costs in items 3 and 4.
+## What changes
 
-## Recommendation
+| Part | Change |
+| --- | --- |
+| `tools/alchemy/platform/forge/cartridge.json` | new: Forgejo image, host volume, tailnet route, a Postgres database, `memoryMB` |
+| `Reconcile.ts` | reads branches from Forgejo |
+| `AppRepository.ts`, `ops repo create`, `/srv/git` (`queue/Paths.ts`) | replaced by repositories in Forgejo |
+| Backups | the Forgejo volume in place of `/srv/git`; its database is already in `platform-data` |
+| `Signoff.ts`, the build job, the queue, deploys, rollback | unchanged |
 
-Keep the current path. The forge removes about 1,100 lines of working, tested code. In return it
-adds a service and a firewall opening, and it loses either per-app caches or warm builds. It also
-loses the foreman landing flow.
+## Open checks
+
+1. How reconcile reads Forgejo's repositories:
+   - from the host volume on disk, which keeps the rule "no fetch and no cache". Forgejo runs in
+     the `nomad` user's rootless Podman, so its files belong to a subordinate uid, and the
+     `alchemy` user needs read access through a group. Not verified;
+   - or by `git fetch` over HTTPS into a runner-owned mirror, with a Forgejo token that can only
+     read.
+2. Git access from the workstation: HTTPS on the tailnet route works with a Forgejo token. Git
+   over ssh needs a raw TCP route. Not verified: whether a cartridge can declare one.
+3. Repository creation: in Forgejo's web interface, or `ops repo create` through Forgejo's API.
+4. Memory on cynic: measure Forgejo before setting `memoryMB`. OpenObserve uses 768 MB.
+5. Moving the existing `/srv/git` repositories into Forgejo (`git push --mirror`).
 
 ## Sources
 
 - Forgejo Actions security: https://forgejo.org/docs/latest/admin/actions/security/
 - Forgejo Docker access for Actions: https://forgejo.org/docs/latest/admin/actions/docker-access/
-- Forgejo Runner installation: https://forgejo.org/docs/latest/admin/actions/runner-installation/
