@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { spawnSync } from "node:child_process";
 import * as assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -265,6 +266,26 @@ describe("queue undeclared request keys", () => {
       assert.deepEqual(listed, { _tag: "listed", jobs: [] });
     } finally {
       await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails at once on a socket the caller may not open", async () => {
+    if (process.getuid?.() === 0) return; // root opens any socket
+    const root = mkdtempSync(join(tmpdir(), "alchemy-closed-"));
+    const socketPath = join(root, "closed.sock");
+    const server = createServer();
+    server.listen(socketPath);
+    await once(server, "listening");
+    try {
+      chmodSync(socketPath, 0);
+      const started = Date.now();
+      const failed = await Effect.runPromise(Effect.flip(request(socketPath, { _tag: "list" })));
+      assert.match(failed.message, /cannot reach .*EACCES|cannot reach .*denied/i);
+      assert.doesNotMatch(failed.message, /retried/);
+      assert.ok(Date.now() - started < 5000);
+    } finally {
+      server.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

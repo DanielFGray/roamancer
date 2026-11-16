@@ -2,7 +2,7 @@
  * One JSON-line request over the submit socket.
  */
 import * as BunSocket from "@effect/platform-bun/BunSocket";
-import { Duration, Effect, Schedule, Schema as S } from "effect";
+import { Duration, Effect, Predicate, Schedule, Schema as S } from "effect";
 import * as Socket from "effect/socket/Socket";
 import { QueueProtocolError } from "./Errors.ts";
 import { Request, Response } from "./Protocol.ts";
@@ -56,13 +56,13 @@ export const requestOver =
       Effect.retry({
         times: (openWaitSeconds * 1000) / openSpacingMillis,
         schedule: Schedule.spaced(Duration.millis(openSpacingMillis)),
-        while: isOpenError,
+        while: isRestartError,
       }),
       // Socket's own message for every open failure is "An error occurred during Open".
       Effect.catchIf(isOpenError, (error) =>
         Effect.fail(
           new QueueProtocolError({
-            message: `cannot reach ${socketPath}: ${String(error.reason.cause)} (retried for ${openWaitSeconds} s)`,
+            message: `cannot reach ${socketPath}: ${String(error.reason.cause)}${isRestartError(error) ? ` (retried for ${openWaitSeconds} s)` : ""}`,
           }),
         ),
       ),
@@ -70,3 +70,12 @@ export const requestOver =
 
 const isOpenError = (error: unknown): error is Socket.SocketError =>
   Socket.isSocketError(error) && error.reason._tag === "SocketOpenError";
+
+/**
+ * An open failure that a restarting front end causes: no socket file, or a stale one that
+ * refuses. Others, such as a socket the caller may not open, stay until a person acts.
+ */
+const isRestartError = (error: unknown) =>
+  isOpenError(error) &&
+  Predicate.hasProperty(error.reason.cause, "code") &&
+  (error.reason.cause.code === "ENOENT" || error.reason.cause.code === "ECONNREFUSED");
