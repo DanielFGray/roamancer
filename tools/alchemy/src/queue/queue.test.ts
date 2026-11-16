@@ -270,6 +270,23 @@ describe("queue undeclared request keys", () => {
     }
   });
 
+  it("waits for a front end that is not listening yet", async () => {
+    const root = mkdtempSync(join(tmpdir(), "alchemy-late-"));
+    const socketPath = join(root, "late.sock");
+    const server = createServer((connection) => {
+      connection.once("data", () => connection.end('{"_tag":"listed","jobs":[]}\n'));
+    });
+    const listening = delay(300).then(() => server.listen(socketPath));
+    try {
+      const listed = await Effect.runPromise(request(socketPath, { _tag: "list" }));
+      assert.deepEqual(listed, { _tag: "listed", jobs: [] });
+    } finally {
+      await listening;
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("fails at once on a socket the caller may not open", async () => {
     if (process.getuid?.() === 0) return; // root opens any socket
     const root = mkdtempSync(join(tmpdir(), "alchemy-closed-"));
