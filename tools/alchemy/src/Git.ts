@@ -41,6 +41,36 @@ export const push = Effect.fn("Git.push")(function* (target: string, dir: string
   ]);
 });
 
+/**
+ * The full hash of `revision` in this repository, for a command that must name a commit and
+ * never a branch.
+ */
+export const resolveCommit = Effect.fn("Git.resolveCommit")(function* (revision: string) {
+  const hash = yield* Exec.output("git", [
+    ...["-C", repository, "rev-parse", "--verify", "--quiet", `${revision}^{commit}`],
+  ]).pipe(
+    Effect.mapError(() => new Exec.OpsError({ message: `${revision} is not a commit here` })),
+  );
+  return hash.trim();
+});
+
+/**
+ * Push `commit` of this repository, with its history, to the bare repository at `remote` on
+ * `target`, as `ref`. --force: the ref only carries the commit there.
+ */
+export const pushCommit = Effect.fn("Git.pushCommit")(function* (
+  target: string,
+  remote: string,
+  commit: string,
+  ref: string,
+) {
+  yield* Exec.run("git", [
+    ...["-C", repository, "push", "--quiet", "--force"],
+    `${target}:${remote}`,
+    `${commit}:${ref}`,
+  ]);
+});
+
 /** Write `treeish` of `dir` (for example `HEAD` or `HEAD:nixos`) into the folder `destination`. */
 export const exportTree = Effect.fn("Git.exportTree")(function* (
   dir: string,

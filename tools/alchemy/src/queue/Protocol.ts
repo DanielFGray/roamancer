@@ -69,6 +69,10 @@ export const SetSecret = S.TaggedStruct("setSecret", {
 });
 export type SetSecret = typeof SetSecret.Type;
 
+/** The key names stored at each KV v2 path, read with the `ops login` token. Never values. */
+export const SecretKeys = S.TaggedStruct("secretKeys", { paths: S.Array(SecretPath) });
+export type SecretKeys = typeof SecretKeys.Type;
+
 /** List stored signoffs for one app, newest first. */
 export const Signoffs = S.TaggedStruct("signoffs", { app: S.String });
 export type Signoffs = typeof Signoffs.Type;
@@ -96,6 +100,7 @@ export const Request = S.Union([
   Signoff,
   Signoffs,
   SetSecret,
+  SecretKeys,
   BuildUpload,
 ]);
 export type Request = typeof Request.Type;
@@ -116,15 +121,16 @@ export const Response = S.Union([
   S.TaggedStruct("signedOff", { id: S.Number }),
   S.TaggedStruct("signoffsListed", { signoffs: S.Array(SignoffRecord) }),
   S.TaggedStruct("secretSet", {}),
+  S.TaggedStruct("secretKeysListed", { stored: S.Record(S.String, S.Array(S.String)) }),
   S.TaggedStruct("error", { message: S.String }),
 ]);
 export type Response = typeof Response.Type;
 
 /**
  * A request fails on a key its schema does not declare. `ops` runs from the operator's
- * checkout and the runner from the commit of the last `ops rebuild`, so a request can be
+ * checkout and the runner from the commit of the last `ops switch` or `ops rebuild`, so a request can be
  * newer than the runner that reads it. Dropping the unknown key would run that request with
- * an older meaning; failing makes the operator rebuild first.
+ * an older meaning; failing makes the operator switch the runner first.
  */
 const exactKeys = { onExcessProperty: "error" } as const;
 
@@ -132,7 +138,7 @@ export const decodeRequest = S.decodeUnknownSync(Request, exactKeys);
 
 /** Appended to a refused request's message: the usual cause is a runner older than `ops`. */
 export const newerRequestHint =
-  " (if ops here is newer than this runner, run `ops rebuild` for this host)";
+  " (if ops here is newer than this runner, run `ops switch <commit>` for this host)";
 
 /** Decode one JSON request line against `schema`, failing on undeclared keys. */
 export const decodeRequestLine = <Schema extends S.Constraint>(schema: Schema) =>

@@ -2,7 +2,7 @@
  * The control host's job queue, seen from the workstation. Every Alchemy and Nomad command
  * that needs the host's state or tokens is a job: `ops` sends one JSON request to
  * `alchemy-runner submit` over ssh, then follows the job with `alchemy-runner wait`. The host
- * runs only the runner its last `ops rebuild` installed. That runner refuses a request with a
+ * runs only the runner its last `ops switch` or `ops rebuild` installed. That runner refuses a request with a
  * key it does not know (queue/Protocol.ts), so a checkout newer than the runner cannot send a
  * request it would misread; before the first job, `ops` only notes that runner code here is
  * not live. A job answers with its exit code: its output is for the operator to read, because
@@ -15,9 +15,13 @@ import * as Git from "./Git.ts";
 import { production, repositoryOf } from "./queue/Paths.ts";
 import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
 import type { JobSubmit } from "./queue/Schema.ts";
+import { needsRebuild } from "./gate/Rules.ts";
 import { Site } from "./Site.ts";
 
 const runner = "alchemy-runner";
+const gateProgram = "/run/current-system/sw/bin/alchemy-gate";
+/** The bare repository `ops switch` pushes to; src/gate/Switch.ts builds from it. */
+const switchSource = "/srv/server-ansible.git";
 
 export type SignoffSend = {
   readonly app: string;
@@ -121,18 +125,40 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
-     * Run an `alchemy-runner` command that is not a job (login, logs) on this terminal.
-     * Piped input is not a terminal: it reaches the command over ssh's stdin.
+     * Run `program` on the host on this terminal. Piped input is not a terminal: it reaches
+     * the command over ssh's stdin.
      */
-    const direct = Effect.fn("Remote.direct")(function* (args: ReadonlyArray<string>) {
+    const onTerminal = Effect.fn("Remote.onTerminal")(function* (
+      program: string,
+      args: ReadonlyArray<string>,
+    ) {
       const terminal = yield* stdio.stdinIsTerminal;
       yield* Exec.run(
         "ssh",
         (terminal ? ["-t"] : []).concat(
           yield* site.host,
-          [runner, ...args].map(Exec.quote).join(" "),
+          [program, ...args].map(Exec.quote).join(" "),
         ),
       );
+    });
+
+    /** Run an `alchemy-runner` command that is not a job (secret, logs) on this terminal. */
+    const direct = (args: ReadonlyArray<string>) => onTerminal(runner, args);
+
+    /**
+     * Run an `alchemy-gate` command (openbao-setup, login, switch), the only program that reads
+     * the OpenBao root or login token. The full path names the one the last rebuild installed.
+     */
+    const gate = (args: ReadonlyArray<string>) => onTerminal(gateProgram, args);
+
+    /**
+     * Push `commit` with its history to the host's switch source repository, then switch the
+     * runner to it. The history carries the last rebuild's commit, which the switch compares
+     * with, when `commit` descends from it.
+     */
+    const switchTo = Effect.fn("Remote.switchTo")(function* (commit: string) {
+      yield* Git.pushCommit(yield* site.host, switchSource, commit, "refs/heads/switch");
+      yield* gate(["switch", "to", commit]);
     });
 
     /** The digest the host recorded for `image.key`, or none. */
@@ -170,6 +196,8 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       createRepository,
       run,
       direct,
+      gate,
+      switchTo,
       findImage,
       reconcile,
     };
@@ -181,7 +209,8 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
 /**
  * Tell the operator, on stderr, when the host's runner was not built from tools/alchemy here
  * (uncommitted changes included, tests and docs left out): jobs run the runner's code, so a
- * change here to code the runner runs is not live until `ops rebuild`. A second note names
+ * change here to code the runner runs is not live until `ops switch`, or `ops rebuild` when
+ * it touches host or gate files. A second note names
  * each platform cartridge that differs, since a plan of its stage reads the runner's copy.
  * It never fails, even
  * when the runner has no revision to print: the runner refuses a request it cannot read.
@@ -214,8 +243,19 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
       ":!*.md",
     ]);
     if (same) return;
+    // A switched runner matches the last rebuild on every file needsRebuild names, so a
+    // difference there from the runner's commit is one that a switch refuses.
+    const rebuildOnly = (yield* Exec.output("git", [
+      ...["-C", Git.repository, "diff", "--name-only", revision],
+    ]))
+      .split("\n")
+      .filter(needsRebuild);
+    const gate =
+      rebuildOnly.length > 0
+        ? `\`ops rebuild\`, since host or gate files differ too (${rebuildOnly.slice(0, 3).join(", ")}${rebuildOnly.length > 3 ? ", ..." : ""})`
+        : "you commit it and run `ops switch <commit>`";
     yield* Console.error(
-      `Note: ${host} runs server-ansible ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until \`ops rebuild\`.`,
+      `Note: ${host} runs server-ansible ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until ${gate}.`,
     );
     // A platform stage's cartridge is read from the runner's own tree, and ops sends none
     // (Cartridge.resolve), so a plan or deploy of an edited one applies the old copy and
@@ -233,7 +273,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
       .filter((path) => path !== "");
     if (platform.length > 0) {
       yield* Console.error(
-        `Note: the runner plans and deploys each platform stage from its own copy of the cartridge, and these differ here: ${platform.join(", ")}. A plan or deploy of those stages applies the runner's copy until \`ops rebuild\`.`,
+        `Note: the runner plans and deploys each platform stage from its own copy of the cartridge, and these differ here: ${platform.join(", ")}. A plan or deploy of those stages applies the runner's copy until \`ops switch\` or \`ops rebuild\`.`,
       );
     }
   },

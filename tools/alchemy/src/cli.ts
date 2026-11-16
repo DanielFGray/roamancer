@@ -1,8 +1,9 @@
 /**
- * `alchemy-runner` on the control host. The operator runs `submit`, `version`, `login`
+ * `alchemy-runner` on the control host. The operator runs `submit`, `version`, `secret`
  * and `logs`; every other operation is a queued job that `job run` executes as the
  * runner user (queue/Schema.ts lists the job kinds). `ops` on the workstation reaches this
- * program over SSH.
+ * program over SSH. It reads no OpenBao root or login token: `alchemy-gate` (gate/main.ts)
+ * does, and `ops switch` replaces this program, never that one.
  */
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
@@ -42,8 +43,8 @@ import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
 import { Nomad } from "./Nomad.ts";
-import { AccessDrift, OpenBao, OpenBaoError } from "./OpenBao.ts";
-import { loginTokenPeriod } from "./Workload.ts";
+import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
+import { CliError } from "./CliError.ts";
 import * as TaskLog from "./TaskLog.ts";
 import { request as queueRequest } from "./queue/Client.ts";
 import { LoginRequired } from "./queue/Errors.ts";
@@ -61,7 +62,7 @@ import type {
   StageSubmit,
 } from "./queue/Schema.ts";
 import * as QueueServe from "./queue/Serve.ts";
-import { pipedValue, SecretWriter } from "./queue/Secrets.ts";
+import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import * as DevDbHost from "./devdb/Host.ts";
 import * as DbQuery from "./DbQuery.ts";
@@ -69,13 +70,6 @@ import { layer as queueStoreLayer } from "./queue/Store.ts";
 import * as QueueSubmit from "./queue/Submit.ts";
 import * as QueueUpload from "./queue/Upload.ts";
 import * as QueueUnits from "./queue/Units.ts";
-
-/** A failure the operator can act on: printed as its message alone, without a stack trace. */
-export class CliError extends S.TaggedError<CliError>()("CliError", {
-  message: S.String,
-}) {
-  readonly [Runtime.errorReported] = false;
-}
 
 /** Alchemy exited non-zero; the process exits with that code and prints nothing further. */
 export class AlchemyFailed extends S.TaggedError<AlchemyFailed>()("AlchemyFailed", {
@@ -94,7 +88,6 @@ export class AlchemyFailed extends S.TaggedError<AlchemyFailed>()("AlchemyFailed
 const controllerEnvPath = "/var/lib/nomad-acl/controller.env";
 const operatorEnvPath = "/var/lib/nomad-acl/operator.env";
 const fleetEnvPath = "/var/lib/nomad-acl/fleet.env";
-const openBaoAddr = "http://127.0.0.1:8200";
 
 /**
  * KEY=VALUE lines, as the `nomad-acl-issue-*` scripts write them.
@@ -129,7 +122,7 @@ export const loadNomadEnvironment = Effect.fn("loadNomadEnvironment")(function* 
   return {
     ...parseEnvFile(yield* fs.readFileString(file)),
     NOMAD_ADDR: "http://127.0.0.1:4646",
-    OPENBAO_ADDR: openBaoAddr,
+    OPENBAO_ADDR: loopbackAddr,
   } as Record<string, string>;
 });
 
@@ -174,8 +167,6 @@ const makeCli = () =>
       repository,
       build,
       version,
-      openBaoSetup,
-      login,
       secret,
       logs,
       dash,
@@ -321,48 +312,6 @@ const version = Command.make(
   }),
 ).pipe(Command.withDescription("Print the server-ansible commit this runner was built from"));
 
-const openBaoSetup = Command.make(
-  "openbao-setup",
-  {},
-  Effect.fn(function* () {
-    // Only the login token leaves this process, on stdout: the operator's terminal or pipe.
-    const root = yield* readToken("root");
-    const loginToken = yield* Effect.flatMap(OpenBao, (bao) => bao.configureAccess()).pipe(
-      Effect.provide(openBaoWith(root)),
-      Effect.mapError(
-        (error) => new CliError({ message: `Could not set up OpenBao access: ${error.message}` }),
-      ),
-    );
-    yield* Console.error(
-      `The OpenBao login token follows, and is shown only now. Store it, then revoke the root token. It ends ${loginTokenPeriod} after its last use.`,
-    );
-    yield* Console.log(Redacted.value(loginToken));
-  }),
-).pipe(
-  Command.withDescription(
-    "With the root token: write the fixed OpenBao policies and roles, revoke the old login token, and print a new one",
-  ),
-);
-
-const login = Command.make(
-  "login",
-  {},
-  Effect.fn(function* () {
-    // Only the 10-hour runner token leaves this process: one login covers a working day.
-    const token = yield* runnerToken(yield* readToken("login"), "10h");
-    const stored = yield* queueRequest(QueuePaths.production.socket, {
-      _tag: "token",
-      value: Redacted.value(token),
-    }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-    if (stored._tag === "error") return yield* new CliError({ message: stored.message });
-    yield* Console.log("OpenBao token for 10 hours stored for the Alchemy runner.");
-  }),
-).pipe(
-  Command.withDescription(
-    "Mint a 10-hour runner token with the OpenBao login token and send it to the runner socket",
-  ),
-);
-
 /** The KV references `ops secret list` and `check` send; the host never reads the cartridge. */
 const references = Argument.String("references").pipe(
   Argument.withDescription("A JSON object: each KV v2 path and the keys the cartridge reads there"),
@@ -373,7 +322,7 @@ const secretList = Command.make(
   { references },
   Effect.fn(function* ({ references }) {
     const referenced = yield* decodeReferences(references);
-    const stored = yield* withLoginToken(storedKeys(referenced));
+    const stored = yield* frontEndKeys(referenced);
     yield* Console.log(
       [...referenced]
         .map(([kvPath, keys]) => {
@@ -396,7 +345,8 @@ const secretCheck = Command.make(
     references,
   },
   Effect.fn(function* ({ name, references }) {
-    yield* withLoginToken(requireSecrets(name, yield* decodeReferences(references)));
+    const referenced = yield* decodeReferences(references);
+    yield* requireSecrets(name, referenced, yield* frontEndKeys(referenced));
   }),
 ).pipe(Command.withDescription("Fail when a referenced secret is not set"));
 
@@ -432,7 +382,7 @@ const secretSet = Command.make(
 );
 
 const secret = Command.make("secret").pipe(
-  Command.withDescription("List, check and set KV secrets with the OpenBao login token"),
+  Command.withDescription("List, check and set KV secrets with the ops login token"),
   Command.withSubcommands([secretList, secretCheck, secretSet]),
 );
 
@@ -532,86 +482,24 @@ const fleet = Command.make("fleet").pipe(
   Command.withSubcommands([fleetServe]),
 );
 
-/**
- * An OpenBao token from the terminal's prompt, or from a piped stdin, such as
- * `pass show infra/openbao-login | ops login`. Only the first line counts: `pass` puts the
- * secret there and metadata below it.
- */
-const readToken = Effect.fn("readToken")(function* (name: "root" | "login") {
-  const stdio = yield* Stdio.Stdio;
-  if (yield* stdio.stdinIsTerminal) {
-    return yield* Prompt.run(Prompt.Password({ message: `OpenBao ${name} token` }));
-  }
-  const text = yield* Stream.mkString(Stream.decodeText(stdio.stdin));
-  const line = (text.split("\n")[0] ?? "").trim();
-  if (line === "") {
-    return yield* new CliError({
-      message: `No OpenBao ${name} token on stdin. Pipe the token in, or run the command in a terminal.`,
-    });
-  }
-  return Redacted.make(line);
-});
-
-/** A runner token that expires after `ttl`, minted with the login token. */
-const runnerToken = (loginToken: Redacted.Redacted<string>, ttl: string) =>
-  Effect.flatMap(OpenBao, (bao) => bao.mintRunnerToken(ttl)).pipe(
-    Effect.provide(openBaoWith(loginToken)),
-    Effect.mapError(
-      (error) =>
-        new CliError({
-          message:
-            error instanceof AccessDrift
-              ? error.message
-              : `Could not mint a runner token with the login token (${error.message}). A login token ends ${loginTokenPeriod} after its last use, and when \`ops openbao-setup\` runs again. Then run \`ops openbao-setup\` with a root token (nixos/cynic/openbao-operations.md).`,
-        }),
-    ),
-  );
-
-/**
- * Run `use` against OpenBao with a 5-minute runner token, minted with the login token the
- * operator types or pipes in. Neither token leaves this process or reaches a file.
- */
-const withLoginToken = <A, E, R>(use: Effect.Effect<A, E | OpenBaoError, R>) =>
-  Effect.gen(function* () {
-    const token = yield* runnerToken(yield* readToken("login"), "5m");
-    return yield* use.pipe(
-      Effect.provide(openBaoWith(token)),
-      Effect.catchIf(
-        (error): error is OpenBaoError | Config.ConfigError =>
-          error instanceof OpenBaoError || error instanceof Config.ConfigError,
-        (error) => new CliError({ message: `OpenBao: ${error.message}` }),
-      ),
-    );
-  });
-
-/** OpenBao over `token` alone; fresh, so no other layer's token stands in for it. */
-const openBaoWith = (token: Redacted.Redacted<string>) =>
-  Layer.fresh(OpenBao.layer).pipe(
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(
-      ConfigProvider.layerAdd(
-        ConfigProvider.fromEnvRecord({
-          OPENBAO_ADDR: openBaoAddr,
-          OPENBAO_TOKEN: Redacted.value(token),
-        }),
-        { asPrimary: true },
-      ),
-    ),
-  );
-
 const queueLayer = (paths: typeof QueuePaths.production) =>
   Layer.mergeAll(
     queueStoreLayer(paths.database),
     QueueUnits.layer,
     QueueServe.layerServer(paths),
-    secretWriterLayer,
+    kvSecretsLayer,
   ).pipe(Layer.provideMerge(BunServices.layer));
 
-/** The front end's secret writes, each with the token it is given and nothing else. */
-const secretWriterLayer = Layer.succeed(SecretWriter, {
+/** The front end's secret reads and writes, each with the token it is given and nothing else. */
+const kvSecretsLayer = Layer.succeed(KvSecrets, {
   write: (token, path, key, value) =>
     Effect.flatMap(OpenBao, (bao) => bao.writeKvKey(path, key, value)).pipe(
-      Effect.provide(openBaoWith(token)),
+      Effect.provide(layerWithToken(token)),
+    ),
+  keys: (token, path) =>
+    Effect.flatMap(OpenBao, (bao) => bao.readKvKeys(path)).pipe(
+      Effect.map(Option.getOrElse((): ReadonlyArray<string> => [])),
+      Effect.provide(layerWithToken(token)),
     ),
 });
 
@@ -836,15 +724,17 @@ const checkSecrets = Effect.fn("checkSecrets")(function* (
     cartridgeFile === undefined
       ? yield* Cartridge.resolve(Package.root, cartridgeName)
       : yield* appCartridgeAt(cartridgeFile, cartridgeName);
-  yield* requireSecrets(name, Cartridge.kvKeys(cartridge));
+  const references = Cartridge.kvKeys(cartridge);
+  yield* requireSecrets(name, references, yield* storedKeys(references));
 });
 
-/** Fail, naming each key, when a secret `name` reads from `references` is not set. */
+/** Fail, naming each key, when a secret `name` reads from `references` is not `stored`. */
 const requireSecrets = Effect.fn("requireSecrets")(function* (
   name: string,
   references: Cartridge.KvReferences,
+  stored: Cartridge.KvReferences,
 ) {
-  const missing = Cartridge.missingSecrets(references, yield* storedKeys(references));
+  const missing = Cartridge.missingSecrets(references, stored);
   if (missing.length > 0) {
     return yield* new CliError({
       message: [
@@ -870,6 +760,22 @@ const storedKeys = Effect.fn("storedKeys")(function* (references: Cartridge.KvRe
         ),
     ),
   );
+});
+
+/**
+ * The key names stored at each referenced KV path, as the front end reads them with the
+ * `ops login` token it holds; none where nothing is stored.
+ */
+const frontEndKeys = Effect.fn("frontEndKeys")(function* (references: Cartridge.KvReferences) {
+  const answer = yield* queueRequest(QueuePaths.production.socket, {
+    _tag: "secretKeys",
+    paths: [...references.keys()],
+  }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
+  if (answer._tag === "error") return yield* new CliError({ message: answer.message });
+  if (answer._tag !== "secretKeysListed") {
+    return yield* new CliError({ message: `the front end answered ${answer._tag}` });
+  }
+  return new Map(Object.entries(answer.stored));
 });
 
 const decodeReferences = (text: string) =>

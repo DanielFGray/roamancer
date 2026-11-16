@@ -1,12 +1,13 @@
 /**
- * How the front end writes a secret for `alchemy-runner secret set`: with the `ops login`
- * token, the one jobs use. While that token lasts,
- * whoever can reach the submit socket can set secrets, as they can already deploy.
+ * How the front end reads and writes secrets for `alchemy-runner secret`: with the `ops login`
+ * runner token it holds, the one jobs use. While that token lasts, whoever can reach the submit
+ * socket can set secrets and see which keys are set, as they can already deploy. No value
+ * leaves OpenBao through a read: the front end answers with key names only.
  */
 import { Context, Effect, type Redacted } from "effect";
 
-export class SecretWriter extends Context.Service<
-  SecretWriter,
+export class KvSecrets extends Context.Service<
+  KvSecrets,
   {
     /** Set `key` at the KV v2 `path` with `token`, keeping the path's other keys. */
     readonly write: (
@@ -15,8 +16,13 @@ export class SecretWriter extends Context.Service<
       key: string,
       value: Redacted.Redacted<string>,
     ) => Effect.Effect<void, { readonly message: string }>;
+    /** The key names stored at the KV v2 `path`; none when nothing is stored there. */
+    readonly keys: (
+      token: Redacted.Redacted<string>,
+      path: string,
+    ) => Effect.Effect<ReadonlyArray<string>, { readonly message: string }>;
   }
->()("queue/SecretWriter") {}
+>()("queue/KvSecrets") {}
 
 /**
  * A secret's value as piped on stdin. One trailing newline is dropped, the one that `echo`,

@@ -1,5 +1,5 @@
 /*
- * `ops` commands that run on the control host. Each one but `openbao-setup`, `login` and `logs` is a job in
+ * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `switch` and `logs` is a job in
  * the host's queue (src/Remote.ts). A deploy is two jobs: a plan, shown here, then a deploy
  * that names that plan, so the host refuses it when anything changed the stage since.
  */
@@ -7,6 +7,7 @@ import { Config, Effect, FileSystem, Option, Stdio } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { OpsError } from "./Exec.ts";
 import type { StageSubmit } from "./queue/Schema.ts";
+import * as Git from "./Git.ts";
 import { Remote } from "./Remote.ts";
 
 /** What a stage job carries besides the stage. */
@@ -246,7 +247,7 @@ const openBaoSetup = Command.make(
   "openbao-setup",
   {},
   Effect.fn(function* () {
-    yield* (yield* Remote).direct(["openbao-setup"]);
+    yield* (yield* Remote).gate(["openbao-setup"]);
   }),
 ).pipe(
   Command.withDescription(
@@ -258,11 +259,47 @@ const login = Command.make(
   "login",
   {},
   Effect.fn(function* () {
-    yield* (yield* Remote).direct(["login"]);
+    yield* (yield* Remote).gate(["login"]);
   }),
 ).pipe(
   Command.withDescription(
     "Mint a 10-hour OpenBao token for jobs with the login token, typed or piped on stdin",
+  ),
+);
+
+/**
+ * Change the runner's code without sudo (docs/design/runner-switch.md). The commit travels to
+ * the host's source repository with its history; the host, not this command, names what it
+ * switched from and to.
+ */
+const switchRunner = Command.make(
+  "switch",
+  {
+    commit: Argument.String("commit").pipe(
+      Argument.withDescription("The server-ansible commit for the runner to run"),
+      Argument.optional,
+    ),
+    rollback: Flag.Boolean("rollback").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Go back to the code the runner ran before the last switch"),
+    ),
+  },
+  Effect.fn(function* ({ commit, rollback }) {
+    const remote = yield* Remote;
+    if (rollback) {
+      if (Option.isSome(commit)) {
+        return yield* new OpsError({ message: "name a commit or pass --rollback, not both" });
+      }
+      return yield* remote.gate(["switch", "back"]);
+    }
+    if (Option.isNone(commit)) {
+      return yield* new OpsError({ message: "name the commit for the runner to run" });
+    }
+    yield* remote.switchTo(yield* Git.resolveCommit(commit.value));
+  }),
+).pipe(
+  Command.withDescription(
+    "With the login token, typed or piped on stdin: build the runner at a commit on the host, switch to it, and log in",
   ),
 );
 
@@ -296,6 +333,7 @@ export const commands = [
   reconcile,
   openBaoSetup,
   login,
+  switchRunner,
   logs,
 ];
 export const forwarded = ["logs"];

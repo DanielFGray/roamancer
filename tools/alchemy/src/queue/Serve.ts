@@ -12,7 +12,7 @@ import { spoolFile, type Paths } from "./Paths.ts";
 import { type BuildUpload, decodeRequestLine, Request, Response } from "./Protocol.ts";
 import { readToken } from "./Run.ts";
 import { unitName } from "./Schema.ts";
-import { SecretWriter } from "./Secrets.ts";
+import { KvSecrets } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { Store } from "./Store.ts";
 import type { Units } from "./Units.ts";
@@ -106,13 +106,21 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
       }
       case "setSecret": {
         const token = yield* readToken(paths);
-        yield* (yield* SecretWriter).write(
+        yield* (yield* KvSecrets).write(
           Redacted.make(token),
           request.path,
           request.key,
           Redacted.make(request.value),
         );
         return { _tag: "secretSet" as const };
+      }
+      case "secretKeys": {
+        const token = Redacted.make(yield* readToken(paths));
+        const secrets = yield* KvSecrets;
+        const stored = yield* Effect.forEach(request.paths, (path) =>
+          Effect.map(secrets.keys(token, path), (keys) => [path, keys] as const),
+        );
+        return { _tag: "secretKeysListed" as const, stored: Object.fromEntries(stored) };
       }
       case "next": {
         const started = yield* tryStart();
@@ -212,11 +220,7 @@ export const sweepSpool = Effect.fn("queue.sweepSpool")(function* (paths: Paths)
 });
 
 /** What answering one request needs and may fail with; the connection turns any failure into an error response. */
-type Handled = Effect.Effect<
-  Response,
-  unknown,
-  Store | Units | SecretWriter | FileSystem.FileSystem
->;
+type Handled = Effect.Effect<Response, unknown, Store | Units | KvSecrets | FileSystem.FileSystem>;
 
 const handleConnection = (paths: Paths, socket: Socket.Socket) =>
   Effect.scoped(

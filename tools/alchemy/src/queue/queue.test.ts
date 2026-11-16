@@ -38,7 +38,7 @@ import { decodeRequest } from "./Protocol.ts";
 import { runJob } from "./Run.ts";
 import { unitName } from "./Schema.ts";
 import { layerServer, recover, serve, sweepSpool } from "./Serve.ts";
-import { pipedValue, SecretWriter } from "./Secrets.ts";
+import { KvSecrets, pipedValue } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
 import { recordSignoff } from "./Signoff.ts";
@@ -114,7 +114,7 @@ const withStore = <A, E>(
 const runServe = async (
   paths: Paths,
   units: Layer.Layer<Units>,
-  secrets: Layer.Layer<SecretWriter> = recordingWriter().layer,
+  secrets: Layer.Layer<KvSecrets> = recordingWriter().layer,
 ) => {
   const program = serve(paths).pipe(
     Effect.provide(layerServer(paths)),
@@ -269,7 +269,7 @@ describe("queue undeclared request keys", () => {
     }
   });
 
-  it("submit and signoff refuse before they reach the socket, and name ops rebuild", async () => {
+  it("submit and signoff refuse before they reach the socket, and name ops switch", async () => {
     const unreachable = join(tmpdir(), "no-such-socket");
     const submitted = await Effect.runPromise(
       Effect.flip(submitJob(JSON.stringify({ ...stageSubmit, dryRun: true }), unreachable)),
@@ -277,8 +277,8 @@ describe("queue undeclared request keys", () => {
     const signedOff = await Effect.runPromise(
       Effect.flip(recordSignoff(JSON.stringify({ ...signoff, verdict: "ok" }), unreachable)),
     );
-    assert.match(submitted.message, /dryRun.*ops rebuild/s);
-    assert.match(signedOff.message, /verdict.*ops rebuild/s);
+    assert.match(submitted.message, /dryRun.*ops switch/s);
+    assert.match(signedOff.message, /verdict.*ops switch/s);
   });
 });
 
@@ -290,6 +290,35 @@ describe("queue signoffs", () => {
     summary: "line one\nline two",
     logSha256: "c".repeat(64),
   };
+
+  it("reopens a database it migrated, and refuses one that newer code migrated", async () => {
+    const { root, paths } = tempRoot();
+    const list = Effect.flatMap(Store, (store) => store.list());
+    try {
+      await withStore(paths, fakeUnits().layer, list);
+      await withStore(paths, fakeUnits().layer, list);
+      const newer = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `
+          const { Database } = require("bun:sqlite");
+          const db = new Database(${JSON.stringify(paths.database)});
+          db.run("INSERT INTO schema_migrations (version) VALUES (99)");
+          db.close();
+          `,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(newer.status, 0, newer.stderr);
+      await assert.rejects(
+        withStore(paths, fakeUnits().layer, list),
+        /queue database is at migration 99/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("migrates signoffs on a new database and on one already at version 4", async () => {
     const { root, paths } = tempRoot();
@@ -1658,17 +1687,50 @@ describe("queue reconcile jobs", () => {
   });
 });
 
-/** A secret writer that records each write and the token it was given, and stores nothing. */
-const recordingWriter = () => {
+/**
+ * A secret store that records each write and the token it was given, stores nothing, and
+ * answers each key read from `stored`, with the token it was given as the last key.
+ */
+const recordingWriter = (stored: Record<string, ReadonlyArray<string>> = {}) => {
   const writes: Array<{ token: string; path: string; key: string; value: string }> = [];
-  const layer = Layer.succeed(SecretWriter, {
+  const layer = Layer.succeed(KvSecrets, {
     write: (token, path, key, value) =>
       Effect.sync(() => {
         writes.push({ token: Redacted.value(token), path, key, value: Redacted.value(value) });
       }),
+    keys: (token, path) => Effect.succeed([...(stored[path] ?? []), Redacted.value(token)]),
   });
   return { writes, layer };
 };
+
+describe("secret keys on the socket", () => {
+  it("lists key names with the stored login token, and refuses until there is one", async () => {
+    const { root, paths } = tempRoot();
+    const server = await runServe(
+      paths,
+      fakeUnits().layer,
+      recordingWriter({ "secret/data/shop": ["api_key"] }).layer,
+    );
+    const keys = () =>
+      Effect.runPromise(
+        request(paths.socket, { _tag: "secretKeys", paths: ["secret/data/shop", "secret/data/b"] }),
+      );
+    try {
+      assert.deepEqual(await keys(), { _tag: "error", message: "run ops login" });
+      await Effect.runPromise(request(paths.socket, { _tag: "token", value: "minted-token" }));
+      assert.deepEqual(await keys(), {
+        _tag: "secretKeysListed",
+        stored: {
+          "secret/data/shop": ["api_key", "minted-token"],
+          "secret/data/b": ["minted-token"],
+        },
+      });
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("secret set on the socket", () => {
   it("writes with the stored login token, and refuses until there is one", async () => {

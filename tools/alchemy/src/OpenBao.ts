@@ -1,6 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import { Config, Context, Effect, Layer, Option, Redacted, Schema as S, Scope } from "effect";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import {
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema as S,
+  Scope,
+} from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { loginRolePolicy } from "./PostgresProvisioning.ts";
 import {
   accessWrites,
@@ -9,7 +19,7 @@ import {
   runnerTokenCreatePath,
   workloadMountPath,
   type AccessWrite,
-} from "./Workload.ts";
+} from "./gate/Access.ts";
 
 const KvValue = S.Struct({
   data: S.Struct({
@@ -200,7 +210,7 @@ export class OpenBao extends Context.Service<
       roles: ReadonlyArray<DatabaseRole>,
     ) => Effect.Effect<void, OpenBaoError>;
     /**
-     * Write each of `accessWrites` (Workload.ts) in full, revoke every login token, and mint a
+     * Write each of `accessWrites` (gate/Access.ts) in full, revoke every login token, and mint a
      * new one. The configured token must be root: a token that can write these can grant itself
      * anything. Only this call ever shows the new login token.
      */
@@ -648,3 +658,21 @@ export class OpenBao extends Context.Service<
     }),
   );
 }
+
+/** OpenBao on the control host: Nix binds it to loopback (nixos/cynic/openbao.nix). */
+export const loopbackAddr = "http://127.0.0.1:8200";
+
+/** OpenBao on loopback over `token` alone; fresh, so no other layer's token stands in for it. */
+export const layerWithToken = (token: Redacted.Redacted<string>) =>
+  Layer.fresh(OpenBao.layer).pipe(
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(
+      ConfigProvider.layerAdd(
+        ConfigProvider.fromEnvRecord({
+          OPENBAO_ADDR: loopbackAddr,
+          OPENBAO_TOKEN: Redacted.value(token),
+        }),
+        { asPrimary: true },
+      ),
+    ),
+  );

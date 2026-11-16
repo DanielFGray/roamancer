@@ -83,3 +83,16 @@ export class PlanStale extends S.TaggedError<PlanStale>()("PlanStale", {
     return `the plan in job ${this.planJobId} is stale (${this.reason}): run the plan again`;
   }
 }
+
+/**
+ * The queue database holds a migration this runner does not know: newer runner code wrote it,
+ * and `ops switch --rollback` went back past that code. The older code may misread its rows.
+ */
+export class NewerDatabase extends S.TaggedError<NewerDatabase>()("NewerDatabase", {
+  version: S.Number,
+  known: S.Number,
+}) {
+  override get message() {
+    return `the queue database is at migration ${this.version}, newer than this runner's ${this.known}; switch to newer runner code`;
+  }
+}

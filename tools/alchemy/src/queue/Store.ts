@@ -14,6 +14,7 @@ import {
   JobNotActive,
   JobNotFound,
   JobNotStarting,
+  NewerDatabase,
   PlanStale,
 } from "./Errors.ts";
 import { JobCommand, JobState, ReconcileStatus, type JobState as JobStateT } from "./Kinds.ts";
@@ -141,6 +142,9 @@ const toJob = Effect.fn("Store.toJob")(function* (row: typeof JobRow.Type) {
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
+/** The newest migration below; a new migration raises it. */
+const knownMigrations = 7;
+
 export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
   make: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -154,6 +158,10 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     const applied = yield* sql<{ version: number }>`
       SELECT version FROM schema_migrations ORDER BY version
     `.pipe(Effect.map((rows) => new Set(rows.map((r) => r.version))));
+    const newest = Math.max(0, ...applied);
+    if (newest > knownMigrations) {
+      return yield* new NewerDatabase({ version: newest, known: knownMigrations });
+    }
 
     if (!applied.has(1)) {
       yield* sql`

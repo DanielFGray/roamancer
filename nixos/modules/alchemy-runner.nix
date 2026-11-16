@@ -6,6 +6,23 @@ let
   cfg = config.services.alchemyRunner;
   operator = site.operator;
   controlHost = config.networking.hostName == site.cluster.server;
+
+  # The runner switch (docs/design/runner-switch.md). User alchemy-switch owns the profile the
+  # runner units run from; `ops switch` adds generations to it, and a rebuild resets it.
+  switchState = "/var/lib/alchemy-switch";
+  profile = "${switchState}/runner";
+  runnerProgram = "${profile}/bin/alchemy-runner";
+  # The bare repository `ops switch` pushes to (src/gate/Switch.ts names the same path).
+  switchSource = "/srv/server-ansible.git";
+  nix = config.nix.package;
+
+  # The operator's `alchemy-runner` runs the profile's program, as the units do. `alchemy-gate`
+  # is the rebuild's own package: the only program that reads the OpenBao root or login token.
+  runnerCommand = pkgs.writeShellScriptBin "alchemy-runner" ''exec ${runnerProgram} "$@"'';
+  gateCommand = pkgs.runCommand "alchemy-gate" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${cfg.package}/bin/alchemy-gate "$out/bin/alchemy-gate"
+  '';
 in
 {
   options.services.alchemyRunner = {
@@ -42,11 +59,43 @@ in
       homeMode = "0700";
     };
 
+    # Not alchemy, and not in Nix's trusted-users: switched code, which runs as alchemy, cannot
+    # write the profile, so it cannot choose its successor. alchemy-submit lets it reach the
+    # front end, and puts its own socket in the operator's group.
+    users.groups.alchemy-switch = { };
+    users.groups.alchemy-source.members = [ operator.name "alchemy-switch" ];
+    users.users.alchemy-switch = {
+      isSystemUser = true;
+      group = "alchemy-switch";
+      extraGroups = [ "alchemy-submit" ];
+      home = switchState;
+      createHome = true;
+      # The runner units (alchemy) and the operator run the profile's program.
+      homeMode = "0755";
+    };
+
     # The operator may connect to the submit socket. Group alchemy (Nomad controller.env
     # readers) holds only the alchemy user: the operator reaches Nomad through jobs.
     users.users.${operator.name}.extraGroups = [ "alchemy-submit" ];
 
-    environment.systemPackages = [ cfg.package ];
+    # A rebuild wins: when the rebuild's package differs from the one it last set, the profile
+    # becomes that package with no older generation, so a rollback cannot cross a rebuild. A
+    # reboot with the same package keeps the switched code. Root writes through the local store
+    # here, because the Nix daemon may not run yet during boot; alchemy-switch owns the folder,
+    # so it can replace these links later.
+    system.activationScripts.alchemy-runner-profile = {
+      deps = [ "users" ];
+      text = ''
+        install -d -m 0755 -o alchemy-switch -g alchemy-switch ${switchState}
+        if [ "$(cat ${switchState}/pinned 2>/dev/null)" != "${cfg.package}" ]; then
+          ${nix}/bin/nix-env --profile ${profile} --set ${cfg.package}
+          ${nix}/bin/nix-env --profile ${profile} --delete-generations old
+          echo ${cfg.package} > ${switchState}/pinned
+        fi
+      '';
+    };
+
+    environment.systemPackages = [ runnerCommand gateCommand ];
 
     # The apps' repositories: `ops repo create` makes `<repositories>/<app>.git` as the operator,
     # who pushes to it over ssh, and reconcile reads `main` there (src/Reconcile.ts). The folder is setgid group
@@ -54,13 +103,59 @@ in
     # which can read and not write it: a push changes what releases, and a job cannot change
     # what was pushed. The operator is a member because Linux clears a folder's setgid bit
     # when a user outside its group changes its mode, as git does to each folder it makes.
-    systemd.tmpfiles.rules = [ "d ${cfg.repositories} 2750 ${operator.name} alchemy-repositories -" ];
+    # The switch source works the same way for group alchemy-source: the operator pushes, and
+    # the switch service reads.
+    systemd.tmpfiles.rules = [
+      "d ${cfg.repositories} 2750 ${operator.name} alchemy-repositories -"
+      "d ${switchSource} 2750 ${operator.name} alchemy-source -"
+    ];
 
     # Git refuses a repository that another user owns unless protected config (here
-    # /etc/gitconfig) lists it, and alchemy reads the operator's repositories.
+    # /etc/gitconfig) lists it: alchemy reads the operator's app repositories, and
+    # alchemy-switch the switch source.
     programs.git = {
       enable = true;
-      config.safe.directory = "${cfg.repositories}/*";
+      config.safe.directory = [ "${cfg.repositories}/*" switchSource ];
+    };
+
+    # Make the switch source a bare repository once. --shared=0640: whatever the pushing
+    # shell's umask, its files stay readable by the group and closed to others.
+    systemd.services.alchemy-switch-source = {
+      description = "Bare repository that ops switch pushes to";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "systemd-tmpfiles-setup.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = operator.name;
+      };
+      script = ''
+        [ -e ${switchSource}/HEAD ] || ${pkgs.git}/bin/git init -q --bare --shared=0640 ${switchSource}
+      '';
+    };
+
+    # The switch service: it builds the runner at a commit the operator names, with the login
+    # token as the gate, and points the profile at the build (src/gate/Switch.ts). It runs the
+    # rebuild's own package, never the profile it writes.
+    systemd.services.alchemy-switch = {
+      description = "Alchemy runner switch";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "nix-daemon.socket" "openbao.service" ];
+      path = [ nix pkgs.git ];
+      serviceConfig = {
+        Type = "simple";
+        User = "alchemy-switch";
+        # The socket's group: the operator connects. UMask 0022 keeps every other file it
+        # writes, its Nix cache among them, writable by alchemy-switch alone; the service
+        # opens the socket to the group itself.
+        Group = "alchemy-submit";
+        UMask = "0022";
+        ExecStart = "${cfg.package}/bin/alchemy-gate switch serve";
+        Restart = "on-failure";
+        SuccessExitStatus = 130;
+        RuntimeDirectory = "alchemy-switch";
+        RuntimeDirectoryMode = "0750";
+        WorkingDirectory = switchState;
+      };
     };
 
     # Once a minute, queue a reconcile job for each app with a repository (src/Repositories.ts).
@@ -71,7 +166,7 @@ in
         Type = "oneshot";
         User = "alchemy";
         Group = "alchemy";
-        ExecStart = "${cfg.package}/bin/alchemy-runner reconcile enqueue";
+        ExecStart = "${runnerProgram} reconcile enqueue";
       };
     };
     systemd.timers.alchemy-reconcile = {
@@ -93,6 +188,18 @@ in
           return polkit.Result.YES;
         }
       });
+      // alchemy-switch stops the front end to drain the queue, and starts the runner again
+      // on the switched code.
+      polkit.addRule(function(action, subject) {
+        if (subject.user !== "alchemy-switch") return;
+        if (action.id !== "org.freedesktop.systemd1.manage-units") return;
+        var unit = action.lookup("unit");
+        var verb = action.lookup("verb");
+        var runnerUnit = unit === "alchemy-submit.service" || unit === "alchemy-fleet.service";
+        if (runnerUnit && (verb === "start" || verb === "stop" || verb === "restart")) {
+          return polkit.Result.YES;
+        }
+      });
     '';
 
     systemd.services.alchemy-submit = {
@@ -102,12 +209,13 @@ in
       # No StateDirectory: the job units own /var/lib/alchemy as group alchemy, and a
       # second owner would make systemd chown it back and forth. createHome makes it.
       wantedBy = [ "multi-user.target" ];
+      restartTriggers = [ cfg.package ];
       serviceConfig = {
         Type = "simple";
         User = "alchemy";
         Group = "alchemy-submit";
         UMask = "0007";
-        ExecStart = "${cfg.package}/bin/alchemy-runner queue serve";
+        ExecStart = "${runnerProgram} queue serve";
         Restart = "on-failure";
         # Effect's runtime exits 130 when SIGTERM interrupts it: a clean stop, not a failure.
         SuccessExitStatus = 130;
@@ -128,11 +236,14 @@ in
       after = [ "network-online.target" "nomad.service" ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
+      # The unit names the profile, not the package: a rebuild that changes the package must
+      # restart the service onto it.
+      restartTriggers = [ cfg.package ];
       serviceConfig = {
         Type = "simple";
         User = "alchemy";
         Group = "alchemy";
-        ExecStart = "${cfg.package}/bin/alchemy-runner fleet serve";
+        ExecStart = "${runnerProgram} fleet serve";
         # HTTPS 443 on this host's MagicDNS name, to the loopback port in
         # tools/alchemy/src/fleet/Api.ts. Alchemy leases 9000-9099 for app routes, so the
         # two never meet. Tailscale keeps the setting, so repeating it is harmless. "-": a
@@ -152,10 +263,10 @@ in
 
     systemd.services."alchemy-job@" = {
       description = "Alchemy job %i";
-      # A switch restarts the running instances of a changed template, and every rebuild changes
-      # this one (the runner package records its revision). A job instance runs one queue job:
-      # its stop step marks the job interrupted, so the restarted instance refuses it. A running
-      # job finishes on the code it started with instead.
+      # A NixOS switch restarts the running instances of a changed template. A job instance runs
+      # one queue job: its stop step marks the job interrupted, so the restarted instance
+      # refuses it. A running job finishes instead. Its stop step runs the profile's program,
+      # which `ops switch` changes only when no job runs (src/gate/Switch.ts drains first).
       restartIfChanged = false;
       # A unit's PATH holds only coreutils and systemd: jobs also run tailscale (TailscaleServe)
       # and psql, pg_dump and pg_restore (PostgresDatabase); a reconcile job runs git and unpacks the tree with tar.
@@ -172,9 +283,9 @@ in
         Type = "oneshot";
         User = "alchemy";
         Group = "alchemy";
-        ExecStart = "${cfg.package}/bin/alchemy-runner job run %i";
+        ExecStart = "${runnerProgram} job run %i";
         # On every exit: finalise a stuck queued/running row, then ask the front end for next.
-        ExecStopPost = "${cfg.package}/bin/alchemy-runner job finished %i";
+        ExecStopPost = "${runnerProgram} job finished %i";
         WorkingDirectory = "/var/lib/alchemy";
         StateDirectory = "alchemy";
         StateDirectoryMode = "0700";

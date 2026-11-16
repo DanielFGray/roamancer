@@ -7,8 +7,9 @@ import * as Socket from "effect/socket/Socket";
 import { QueueProtocolError } from "./Errors.ts";
 import { Request, Response } from "./Protocol.ts";
 
-const decodeResponse = S.decodeUnknownEffect(S.fromJsonString(Response));
-const encodeRequest = S.encodeUnknownEffect(S.fromJsonString(Request));
+/** One request to the queue front end. */
+export const request = (socketPath: string, body: Request) =>
+  requestOver(Request, Response)(socketPath, body);
 
 /**
  * How long a request waits for the front end to listen. `nixos-rebuild switch` stops and
@@ -24,40 +25,48 @@ const openSpacingMillis = 100;
  * has either no socket file (a clean stop removes it) or a stale one that refuses (a crash
  * leaves it), so both wait.
  */
-export const request = (
-  socketPath: string,
-  body: Request,
-): Effect.Effect<Response, QueueProtocolError | Socket.SocketError | S.SchemaError> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const socket = yield* BunSocket.makeNet({ path: socketPath });
-      // Acquiring the reader dials the connection; write after that.
-      const pull = yield* Socket.readerString(socket);
-      const writer = yield* socket.writer;
-      const line = yield* encodeRequest(body);
-      yield* writer.write(`${line}\n`);
-      let buffer = "";
-      while (!buffer.includes("\n")) {
-        const batch = yield* pull;
-        buffer += batch.join("");
-      }
-      return yield* decodeResponse(buffer.slice(0, buffer.indexOf("\n")));
-    }),
-  ).pipe(
-    Effect.retry({
-      times: (openWaitSeconds * 1000) / openSpacingMillis,
-      schedule: Schedule.spaced(Duration.millis(openSpacingMillis)),
-      while: isOpenError,
-    }),
-    // Socket's own message for every open failure is "An error occurred during Open".
-    Effect.catchIf(isOpenError, (error) =>
-      Effect.fail(
-        new QueueProtocolError({
-          message: `cannot reach the queue front end: ${String(error.reason.cause)} (retried for ${openWaitSeconds} s)`,
-        }),
+export const requestOver =
+  <Req extends S.Top, Res extends S.Top>(requestSchema: Req, responseSchema: Res) =>
+  (
+    socketPath: string,
+    body: Req["Type"],
+  ): Effect.Effect<
+    Res["Type"],
+    QueueProtocolError | Socket.SocketError | S.SchemaError,
+    Req["EncodingServices"] | Res["DecodingServices"]
+  > =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const encodeRequest = S.encodeUnknownEffect(S.fromJsonString(requestSchema));
+        const decodeResponse = S.decodeUnknownEffect(S.fromJsonString(responseSchema));
+        const socket = yield* BunSocket.makeNet({ path: socketPath });
+        // Acquiring the reader dials the connection; write after that.
+        const pull = yield* Socket.readerString(socket);
+        const writer = yield* socket.writer;
+        const line = yield* encodeRequest(body);
+        yield* writer.write(`${line}\n`);
+        let buffer = "";
+        while (!buffer.includes("\n")) {
+          const batch = yield* pull;
+          buffer += batch.join("");
+        }
+        return yield* decodeResponse(buffer.slice(0, buffer.indexOf("\n")));
+      }),
+    ).pipe(
+      Effect.retry({
+        times: (openWaitSeconds * 1000) / openSpacingMillis,
+        schedule: Schedule.spaced(Duration.millis(openSpacingMillis)),
+        while: isOpenError,
+      }),
+      // Socket's own message for every open failure is "An error occurred during Open".
+      Effect.catchIf(isOpenError, (error) =>
+        Effect.fail(
+          new QueueProtocolError({
+            message: `cannot reach ${socketPath}: ${String(error.reason.cause)} (retried for ${openWaitSeconds} s)`,
+          }),
+        ),
       ),
-    ),
-  );
+    );
 
 const isOpenError = (error: unknown): error is Socket.SocketError =>
   Socket.isSocketError(error) && error.reason._tag === "SocketOpenError";

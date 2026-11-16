@@ -1,0 +1,65 @@
+# Runner switch
+
+`ops switch <commit>` changes the Alchemy runner's code without sudo. The gate is the OpenBao login token, not the operator's password. NixOS host changes and the gate code itself still need `ops rebuild`.
+
+## Why
+
+Before this design, every change to `tools/alchemy` reached the host only through `ops rebuild`, which runs `sudo nixos-rebuild switch`. Most runner changes touch no host setting. They needed sudo only because the runner was part of the system closure.
+
+The runner holds the runner token, which controls every data store the platform runs ([narrow-job-token.md](narrow-job-token.md)). So new runner code still needs a human gate. This design moves the gate from the sudo password to the login token, which the operator already gives each day to `ops login`.
+
+## The parts
+
+| Part | Who owns it | Changes through |
+| --- | --- | --- |
+| Gate program: `alchemy-gate` (`openbao-setup`, `login`, `switch`) and the switch service | the system closure | `ops rebuild` |
+| Runner profile `/var/lib/alchemy-switch/runner` | user `alchemy-switch` | `ops switch`, and each rebuild |
+| Runner units (`alchemy-submit`, `alchemy-fleet`, `alchemy-reconcile`, `alchemy-job@`) and the operator's `alchemy-runner` | the system closure; each runs the program in the profile | `ops rebuild` for the unit; `ops switch` for the code |
+| Source repository `/srv/server-ansible.git` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
+
+`alchemy-gate` is the runner package that the last rebuild installed, under a fixed name in `/run/current-system/sw/bin`. The profile starts as that same package.
+
+## Rules
+
+1. **Switched code never sees the login token or the root token.** Only `alchemy-gate` reads them, and only the system closure installs `alchemy-gate`. User `alchemy` cannot write the closure or the profile. The switched runner gets only the 10-hour runner token, as before.
+2. **Only the switch service writes the profile.** It runs as `alchemy-switch`, a user that is not `alchemy` and not in Nix's `trusted-users`. User `alchemy` cannot write the profile, so switched code cannot choose its successor.
+3. **A switch needs the login token.** The switch service mints a runner token with it before it does anything else. A token that cannot mint stops the switch.
+4. **The operator names the commit.** `ops switch` takes a commit, never a branch. The service resolves the commit in its own source repository and prints the old and the new commit with their subjects. The operator reads them after the switch; the token arrives on stdin, so no prompt can confirm before it.
+5. **Gate code and host settings need a rebuild.** The service compares the target commit with the commit of the last rebuild. It refuses the switch when a changed file is outside `tools/alchemy/`, or inside `tools/alchemy/src/gate/`. That folder holds the gate commands and the OpenBao policy text that `openbao-setup` writes.
+6. **A rebuild wins.** When the switch service starts with a package that differs from the one it last pinned, it sets the profile to that package and deletes the older generations. A reboot with the same package keeps the switched code. A rollback cannot cross a rebuild.
+7. **No job straddles a switch.** The service stops `alchemy-submit`, the only starter of jobs. It waits until no `alchemy-job@` unit runs, then switches. A job that does not end within the wait limit stops the switch, and the front end starts again on the old code.
+8. **A failed start reverts.** After the switch, the service starts the front end and sends it the new runner token. When the front end does not answer, the service rolls the profile back one generation and starts the front end again.
+
+## Flow of `ops switch <commit>`
+
+1. On the workstation, `ops` resolves the commit and pushes it to `/srv/server-ansible.git` on the control host.
+2. `ops` pipes the login token to `alchemy-gate switch <commit>` over ssh.
+3. `alchemy-gate` sends the token and the commit to the switch socket `/run/alchemy-switch/switch.sock`.
+4. The switch service:
+   1. mints a 10-hour runner token with the login token;
+   2. checks rule 5 against the source repository;
+   3. builds `git+file:///srv/server-ansible.git?rev=<commit>#alchemy-runner`, with the `build` input set to a folder whose `rev` file holds the commit;
+   4. drains the queue (rule 7);
+   5. adds the build to the profile as a new generation;
+   6. restarts `alchemy-fleet`, starts `alchemy-submit`, and sends the runner token;
+   7. reverts on failure (rule 8);
+   8. answers with the old and new commit, their subjects, and the number of changed files.
+
+`ops switch --rollback` does the same steps for the previous generation, without a build. The rule 5 check does not apply, because that generation passed it, or is the rebuild's package.
+
+## Data written by newer code
+
+The queue database records each schema migration. A runner refuses to open a database that has a migration it does not know, so a rollback past a migration fails at rule 8 and the service reverts to the newer code. Alchemy's state files have no such check: a rollback past a change to their shape is the operator's risk.
+
+## Proofs
+
+Probes on the Nix version that the control host runs (2.34.9), in the `nixos/nix:2.34.9` container, with the commit c30c6ec:
+
+- An unprivileged user, through the Nix daemon, built `#alchemy-runner` from a bare repository that another user owns and the builder's group can read, at a named rev, with `--override-input build path:<folder>`. The first build took 267 s with an empty store; the second took 5 s. The wrapper held `ALCHEMY_RUNNER_REVISION` for that commit. The probe ran with `sandbox = false`; the host runs with `sandbox = true`.
+- `nix-env --profile <folder>` run by an unprivileged user kept every generation through `nix-store --gc`, rolled back, and freed a generation after `--delete-generations old`.
+
+## Known limits
+
+- The login token lives in `pass` on the workstation. A program that runs as the operator can read it while gpg-agent holds the unlocked key. The operator accepted this limit.
+- `ops` on the workstation is code an agent can edit. It can push a commit other than the one the operator named. Rule 4 makes the host, not `ops`, print what it switched to.
+- A switch takes the queue down for the build's drain and start, about one minute plus the longest running job.

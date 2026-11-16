@@ -96,11 +96,28 @@ describe("Remote", () => {
   it("notes runner code here that is not live, and still submits the job", async () => {
     const { log, error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
-      { output: host, reply: (line) => (line.includes(" diff ") ? 1 : 0) },
+      { output: host, reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
-    assert.match(messages.join("\n"), /ctl runs server-ansible abc123, .* `ops rebuild`/);
+    assert.match(messages.join("\n"), /ctl runs server-ansible abc123, .* `ops switch <commit>`/);
     assert.ok(log.includes("ssh ctl alchemy-runner submit"));
+  });
+
+  it("names `ops rebuild` when host or gate files differ from the runner's commit", async () => {
+    const { messages } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
+      {
+        output: (line) =>
+          line.includes(" diff --name-only abc123")
+            ? "tools/alchemy/src/cli.ts\nnixos/modules/alchemy-runner.nix\n"
+            : host(line),
+        reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0),
+      },
+    );
+    assert.match(
+      messages.join("\n"),
+      /not live until `ops rebuild`, since host or gate files differ too \(nixos\/modules\/alchemy-runner.nix\)/,
+    );
   });
 
   it("still submits the job when the runner prints no revision", async () => {
@@ -124,10 +141,10 @@ describe("Remote", () => {
 
   it("asks for a terminal only when stdin is one", async () => {
     const { log } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.direct(["login"])),
+      Effect.flatMap(Remote, (remote) => remote.gate(["login"])),
       { terminal: true },
     );
-    assert.deepEqual(log, ["ssh -t ctl 'alchemy-runner' 'login'"]);
+    assert.deepEqual(log, ["ssh -t ctl '/run/current-system/sw/bin/alchemy-gate' 'login'"]);
   });
 
   it("uses OPS_HOST in place of the site's server", async () => {
