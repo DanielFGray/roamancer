@@ -246,7 +246,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
     // A switched runner matches the last rebuild on every file needsRebuild names, so a
     // difference there from the runner's commit is one that a switch refuses.
     const rebuildOnly = (yield* Exec.output("git", [
-      ...["-C", Git.repository, "diff", "--name-only", revision],
+      ...["-C", Git.repository, "diff", "--no-renames", "--name-only", revision],
     ]))
       .split("\n")
       .filter(needsRebuild);

@@ -142,9 +142,6 @@ const toJob = Effect.fn("Store.toJob")(function* (row: typeof JobRow.Type) {
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
-/** The newest migration below; a new migration raises it. */
-const knownMigrations = 7;
-
 export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
   make: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -159,139 +156,24 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       SELECT version FROM schema_migrations ORDER BY version
     `.pipe(Effect.map((rows) => new Set(rows.map((r) => r.version))));
     const newest = Math.max(0, ...applied);
-    if (newest > knownMigrations) {
-      return yield* new NewerDatabase({ version: newest, known: knownMigrations });
+    if (newest > migrations.length) {
+      return yield* new NewerDatabase({ version: newest, known: migrations.length });
     }
-
-    if (!applied.has(1)) {
-      yield* sql`
-        CREATE TABLE jobs (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          command TEXT NOT NULL,
-          payload TEXT NOT NULL,
-          state TEXT NOT NULL CHECK (
-            state IN (
-              'queued','starting','running','succeeded','failed','interrupted','canceled'
-            )
-          ),
-          exit_code INTEGER,
-          created_at TEXT NOT NULL,
-          started_at TEXT,
-          finished_at TEXT
-        )
-      `;
-      yield* sql`CREATE INDEX jobs_state ON jobs(state)`;
-      yield* sql`CREATE INDEX jobs_created ON jobs(created_at)`;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (1)`;
-      applied.add(1);
-    }
-
-    // Existing databases from migration 1 lack the column; new opens apply 1 then 2.
-    if (!applied.has(2)) {
-      yield* sql`ALTER TABLE jobs ADD COLUMN runner_revision TEXT`;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (2)`;
-    }
-
-    // `dash` was a job until the fleet service took the snapshot out of the queue. Its rows
-    // record one-time reads, and the schema can no longer decode them.
-    if (!applied.has(3)) {
-      yield* sql`DELETE FROM jobs WHERE command = 'dash'`;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (3)`;
-      applied.add(3);
-    }
-
-    if (!applied.has(4)) {
-      yield* sql`
-        CREATE TABLE images (
-          repository TEXT NOT NULL,
-          key TEXT NOT NULL,
-          digest TEXT NOT NULL,
-          recorded_at TEXT NOT NULL,
-          PRIMARY KEY (repository, key)
-        )
-      `;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (4)`;
-      applied.add(4);
-    }
-
-    // Local test signoffs keyed by tree; reconcile reads these, the queue does not run them.
-    if (!applied.has(5)) {
-      yield* sql`
-        CREATE TABLE signoffs (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          app TEXT NOT NULL,
-          tree TEXT NOT NULL,
-          "commit" TEXT NOT NULL,
-          summary TEXT NOT NULL,
-          log_sha256 TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        )
-      `;
-      yield* sql`CREATE INDEX signoffs_app_created ON signoffs(app, created_at DESC)`;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (5)`;
-      applied.add(5);
-    }
-
-    // What reconcile saw and tried per app: the head of `main` it last read, the tree it
-    // last released or tried (a failed build or deploy is a try), and its last outcome.
-    if (!applied.has(6)) {
-      yield* sql`
-        CREATE TABLE reconciles (
-          app TEXT PRIMARY KEY NOT NULL,
-          seen_commit TEXT,
-          seen_tree TEXT,
-          tried_tree TEXT,
-          tried_commit TEXT,
-          tried_result TEXT CHECK (tried_result IN ('released','failed')),
-          tried_job INTEGER,
-          status TEXT NOT NULL,
-          detail TEXT NOT NULL,
-          checked_at TEXT NOT NULL
-        )
-      `;
-      yield* sql`INSERT INTO schema_migrations (version) VALUES (6)`;
-      applied.add(6);
-    }
-
-    // Reconcile also deploys `develop` to the staged copy, so a row is per stage, not per
-    // app; an existing row is the live stage, whose name is the app's. tried_result was never
-    // read. SQLite cannot drop a CHECKed column in place, so the table is copied.
-    if (!applied.has(7)) {
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* sql`
-            CREATE TABLE reconciles_by_stage (
-              stage TEXT PRIMARY KEY NOT NULL,
-              seen_commit TEXT,
-              seen_tree TEXT,
-              tried_tree TEXT,
-              tried_commit TEXT,
-              tried_job INTEGER,
-              status TEXT NOT NULL,
-              detail TEXT NOT NULL,
-              checked_at TEXT NOT NULL
-            )
-          `;
-          yield* sql`
-            INSERT INTO reconciles_by_stage
-            SELECT app, seen_commit, seen_tree, tried_tree, tried_commit, tried_job,
-              CASE status WHEN 'no-main' THEN 'no-branch' ELSE status END, detail, checked_at
-            FROM reconciles
-          `;
-          yield* sql`DROP TABLE reconciles`;
-          yield* sql`ALTER TABLE reconciles_by_stage RENAME TO reconciles`;
-          // A reconcile job names one stage; a job queued before named its app, which is the
-          // name of its live stage.
-          yield* sql`
-            UPDATE jobs
-            SET payload = json_set(json_remove(payload, '$.app'), '$.stage', json_extract(payload, '$.app'))
-            WHERE command = 'reconcile' AND json_extract(payload, '$.app') IS NOT NULL
-          `;
-          yield* sql`INSERT INTO schema_migrations (version) VALUES (7)`;
-        }),
-      );
-      applied.add(7);
-    }
+    yield* Effect.forEach(
+      migrations,
+      (migrate, index) => {
+        const version = index + 1;
+        return applied.has(version)
+          ? Effect.void
+          : sql.withTransaction(
+              Effect.andThen(
+                migrate(sql),
+                sql`INSERT INTO schema_migrations (version) VALUES (${version})`,
+              ),
+            );
+      },
+      { discard: true },
+    );
 
     const selectJob = SqlSchema.findOne({
       Request: S.Number,
@@ -708,3 +590,119 @@ export type StoreError =
   | CancelRefused
   | InvalidJobRow
   | PlanStale;
+
+/**
+ * Schema migrations in order: entry n - 1 is version n, which `schema_migrations` records in
+ * the same transaction. A new migration goes at the end; its count is the newest version
+ * this code knows, so older code refuses a database that newer code migrated.
+ */
+const migrations: ReadonlyArray<
+  (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>
+> = [
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`
+        CREATE TABLE jobs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          command TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (
+            state IN (
+              'queued','starting','running','succeeded','failed','interrupted','canceled'
+            )
+          ),
+          exit_code INTEGER,
+          created_at TEXT NOT NULL,
+          started_at TEXT,
+          finished_at TEXT
+        )
+      `;
+      yield* sql`CREATE INDEX jobs_state ON jobs(state)`;
+      yield* sql`CREATE INDEX jobs_created ON jobs(created_at)`;
+    }),
+
+  (sql) => sql`ALTER TABLE jobs ADD COLUMN runner_revision TEXT`,
+
+  // `dash` was a job until the fleet service took the snapshot out of the queue. Its rows
+  // record one-time reads, and the schema can no longer decode them.
+  (sql) => sql`DELETE FROM jobs WHERE command = 'dash'`,
+
+  (sql) => sql`
+    CREATE TABLE images (
+      repository TEXT NOT NULL,
+      key TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (repository, key)
+    )
+  `,
+
+  // Local test signoffs keyed by tree; reconcile reads these, the queue does not run them.
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`
+        CREATE TABLE signoffs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          app TEXT NOT NULL,
+          tree TEXT NOT NULL,
+          "commit" TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          log_sha256 TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`CREATE INDEX signoffs_app_created ON signoffs(app, created_at DESC)`;
+    }),
+
+  // What reconcile saw and tried per app: the head of `main` it last read, the tree it
+  // last released or tried (a failed build or deploy is a try), and its last outcome.
+  (sql) => sql`
+    CREATE TABLE reconciles (
+      app TEXT PRIMARY KEY NOT NULL,
+      seen_commit TEXT,
+      seen_tree TEXT,
+      tried_tree TEXT,
+      tried_commit TEXT,
+      tried_result TEXT CHECK (tried_result IN ('released','failed')),
+      tried_job INTEGER,
+      status TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      checked_at TEXT NOT NULL
+    )
+  `,
+
+  // Reconcile also deploys `develop` to the staged copy, so a row is per stage, not per
+  // app; an existing row is the live stage, whose name is the app's. tried_result was never
+  // read. SQLite cannot drop a CHECKed column in place, so the table is copied.
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`
+        CREATE TABLE reconciles_by_stage (
+          stage TEXT PRIMARY KEY NOT NULL,
+          seen_commit TEXT,
+          seen_tree TEXT,
+          tried_tree TEXT,
+          tried_commit TEXT,
+          tried_job INTEGER,
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          checked_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO reconciles_by_stage
+        SELECT app, seen_commit, seen_tree, tried_tree, tried_commit, tried_job,
+          CASE status WHEN 'no-main' THEN 'no-branch' ELSE status END, detail, checked_at
+        FROM reconciles
+      `;
+      yield* sql`DROP TABLE reconciles`;
+      yield* sql`ALTER TABLE reconciles_by_stage RENAME TO reconciles`;
+      // A reconcile job names one stage; a job queued before named its app, which is the
+      // name of its live stage.
+      yield* sql`
+        UPDATE jobs
+        SET payload = json_set(json_remove(payload, '$.app'), '$.stage', json_extract(payload, '$.app'))
+        WHERE command = 'reconcile' AND json_extract(payload, '$.app') IS NOT NULL
+      `;
+    }),
+];

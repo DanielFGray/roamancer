@@ -350,7 +350,7 @@ export const layerHost = Layer.effect(
           ),
         ),
       changedFiles: (from, to) =>
-        git(["diff", "--name-only", from, to]).pipe(
+        git(["diff", "--no-renames", "--name-only", from, to]).pipe(
           Effect.map((text) => text.split("\n").filter((line) => line !== "")),
         ),
       build: Effect.fn("SwitchHost.build")(function* (commit) {

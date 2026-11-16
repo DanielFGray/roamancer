@@ -111,7 +111,11 @@ export const gateCommands = [openBaoSetup, login, switchRunner] as const;
  * names the commits, so a workstation that sent another commit cannot hide it.
  */
 const askSwitch = Effect.fn("askSwitch")(function* (body: Switch.SwitchRequest) {
-  yield* Console.error("Building and switching; a cold build takes a few minutes.");
+  yield* Console.error(
+    body._tag === "switch"
+      ? "Building and switching; a cold build takes a few minutes."
+      : "Switching back to the earlier code.",
+  );
   const answer = yield* requestOver(Switch.SwitchRequest, Switch.SwitchResponse)(
     Switch.paths.socket,
     body,

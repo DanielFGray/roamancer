@@ -108,7 +108,7 @@ describe("Remote", () => {
       Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
       {
         output: (line) =>
-          line.includes(" diff --name-only abc123")
+          line.includes(" diff --no-renames --name-only abc123")
             ? "tools/alchemy/src/cli.ts\nnixos/modules/alchemy-runner.nix\n"
             : host(line),
         reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0),

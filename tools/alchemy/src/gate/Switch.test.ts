@@ -20,13 +20,18 @@ const fakeHost = (options: {
   readonly revisions?: Record<number, string>;
   readonly runningJobs?: Array<ReadonlyArray<string>>;
   readonly handOffFails?: number;
+  /** Commits the source repository does not hold. */
+  readonly missing?: ReadonlyArray<string>;
 }) => {
   const steps: Array<string> = [];
   let handOffFailures = options.handOffFails ?? 0;
   const jobs = options.runningJobs ?? [];
   const layer = Layer.succeed(SwitchHost, {
     pinnedRevision: Effect.succeed(Option.fromNullishOr(options.pinned)),
-    subject: (commit) => Effect.succeed(`subject of ${commit.slice(0, 1)}`),
+    subject: (commit) =>
+      options.missing?.includes(commit)
+        ? Effect.fail(new SwitchError({ message: `unknown revision ${commit}` }))
+        : Effect.succeed(`subject of ${commit.slice(0, 1)}`),
     changedFiles: () => Effect.succeed(options.changed ?? ["tools/alchemy/src/cli.ts"]),
     build: (commit) =>
       Effect.sync(() => {
@@ -110,6 +115,15 @@ describe("switchTo", () => {
   it("refuses when the switch service has no commit to compare with", async () => {
     const host = fakeHost({});
     assert.match(failure(await run(switchTo(target, token), host)), /dirty tree/);
+    assert.deepEqual(host.steps, []);
+  });
+
+  it("refuses a commit whose pushed history lacks the last rebuild's commit", async () => {
+    const host = fakeHost({ pinned, missing: [pinned] });
+    assert.match(
+      failure(await run(switchTo(target, token), host)),
+      /does not descend from a{12}, the last rebuild's commit/,
+    );
     assert.deepEqual(host.steps, []);
   });
 
