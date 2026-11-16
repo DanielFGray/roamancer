@@ -8,4 +8,4 @@
 
 ## Platform changes
 
-- New `tools/alchemy` or `nixos/` code reaches a host only through `ops rebuild`, which needs the operator's password. Ask for a rebuild only when a deploy needs a change. A commit that adds a key to a job request or a cartridge makes `ops` fail against the older runner, so keep it on a branch and merge it into develop just before the rebuild.
+- New `tools/alchemy` code reaches the control host through `ops switch <commit>`, which needs the OpenBao login token. A change to `nixos/`, `flake.nix`, `flake.lock` or `tools/alchemy/src/gate/` needs `ops rebuild`, which needs the operator's password. Ask the operator for a switch or a rebuild only when a deploy needs the change. A commit that adds a key to a job request or a cartridge makes `ops` fail against the older runner, so keep it on a branch and merge it into develop just before the switch or rebuild.

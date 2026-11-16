@@ -21,19 +21,19 @@ The runner holds the runner token, which controls every data store the platform 
 
 ## Rules
 
-1. **Switched code never sees the login token or the root token.** Only `alchemy-gate` reads them, and only the system closure installs `alchemy-gate`. User `alchemy` cannot write the closure or the profile. The switched runner gets only the 10-hour runner token, as before.
+1. **Switched code never sees the login token or the root token.** Only `alchemy-gate` reads them, and only the system closure installs `alchemy-gate`. User `alchemy` cannot write the closure or the profile. The switched runner gets only the 10-hour runner token, as before. So `alchemy-runner secret list` and `secret check` ask the front end for key names over the submit socket, and the front end reads them with the runner token it holds.
 2. **Only the switch service writes the profile.** It runs as `alchemy-switch`, a user that is not `alchemy` and not in Nix's `trusted-users`. User `alchemy` cannot write the profile, so switched code cannot choose its successor.
 3. **A switch needs the login token.** The switch service mints a runner token with it before it does anything else. A token that cannot mint stops the switch.
 4. **The operator names the commit.** `ops switch` takes a commit, never a branch. The service resolves the commit in its own source repository and prints the old and the new commit with their subjects. The operator reads them after the switch; the token arrives on stdin, so no prompt can confirm before it.
-5. **Gate code and host settings need a rebuild.** The service compares the target commit with the commit of the last rebuild. It refuses the switch when a changed file is outside `tools/alchemy/`, or inside `tools/alchemy/src/gate/`. That folder holds the gate commands and the OpenBao policy text that `openbao-setup` writes.
-6. **A rebuild wins.** When the switch service starts with a package that differs from the one it last pinned, it sets the profile to that package and deletes the older generations. A reboot with the same package keeps the switched code. A rollback cannot cross a rebuild.
+5. **Gate code and host settings need a rebuild.** The service compares the target commit with the commit of the last rebuild, with rename detection off, so a moved file counts at its old path too. It refuses the switch when a changed file is `flake.nix`, `flake.lock`, under `nixos/`, or under `tools/alchemy/src/gate/` (`needsRebuild` in `src/gate/Rules.ts`). The gate folder holds the gate commands and the OpenBao policy text that `openbao-setup` writes. A switch reads only the runner package from its commit, so other changes, such as docs, carry no risk.
+6. **A rebuild wins.** A NixOS activation script compares the rebuild's package with the one it last set, recorded in `/var/lib/alchemy-switch/pinned`. When they differ, it makes the package the profile's only generation. It writes the two links in nix-env's layout with `ln`, so it needs no Nix database during boot. `alchemy-submit` and `alchemy-fleet` name the package in `restartTriggers`, so the rebuild restarts them on it. A reboot with the same package keeps the switched code. A rollback cannot cross a rebuild.
 7. **No job straddles a switch.** The service stops `alchemy-submit`, the only starter of jobs. It waits until no `alchemy-job@` unit runs, then switches. A job that does not end within the wait limit stops the switch, and the front end starts again on the old code.
 8. **A failed start reverts.** After the switch, the service starts the front end and sends it the new runner token. When the front end does not answer, the service rolls the profile back one generation and starts the front end again.
 
 ## Flow of `ops switch <commit>`
 
 1. On the workstation, `ops` resolves the commit and pushes it to `/srv/server-ansible.git` on the control host.
-2. `ops` pipes the login token to `alchemy-gate switch <commit>` over ssh.
+2. `ops` pipes the login token to `alchemy-gate switch to <commit>` over ssh.
 3. `alchemy-gate` sends the token and the commit to the switch socket `/run/alchemy-switch/switch.sock`.
 4. The switch service:
    1. mints a 10-hour runner token with the login token;
@@ -45,7 +45,7 @@ The runner holds the runner token, which controls every data store the platform 
    7. reverts on failure (rule 8);
    8. answers with the old and new commit, their subjects, and the number of changed files.
 
-`ops switch --rollback` does the same steps for the previous generation, without a build. The rule 5 check does not apply, because that generation passed it, or is the rebuild's package.
+`ops switch --rollback` runs `alchemy-gate switch back`, which does the same steps for the previous generation, without a build. The rule 5 check does not apply, because that generation passed it, or is the rebuild's package.
 
 ## Data written by newer code
 
@@ -57,6 +57,7 @@ Probes on the Nix version that the control host runs (2.34.9), in the `nixos/nix
 
 - An unprivileged user, through the Nix daemon, built `#alchemy-runner` from a bare repository that another user owns and the builder's group can read, at a named rev, with `--override-input build path:<folder>`. The first build took 267 s with an empty store; the second took 5 s. The wrapper held `ALCHEMY_RUNNER_REVISION` for that commit. The probe ran with `sandbox = false`; the host runs with `sandbox = true`.
 - `nix-env --profile <folder>` run by an unprivileged user kept every generation through `nix-store --gc`, rolled back, and freed a generation after `--delete-generations old`.
+- The VM test `checks.x86_64-linux.runner-switch` (`nixos/tests/runner-switch.nix`) proves the host side of rules 2 and 6, the polkit rule, the switch socket's access, and the source repository's access. It moves the profile to a second package from its closure, because the VM has no network to build a commit. A switch that builds a commit is unproven until the first `ops switch` on the control host, which also runs the build with `sandbox = true`.
 
 ## Known limits
 

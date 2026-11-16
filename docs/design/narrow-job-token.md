@@ -130,7 +130,7 @@ The runner's OpenBao client sends only GET, POST and PUT, so no `delete` is gran
 
 The login token reaches less than the runner token: it can only mint runner tokens. Whoever holds it can deploy until it ends, as whoever holds the root token could before.
 
-The narrowed token still controls every data store the platform runs. So this design removes no sudo step: the runner's code, which holds this token, still deserves the gate it has. What the token loses is the OpenBao control layer: it cannot make itself permanent, grant itself more, or turn off the audit log. An exfiltrated job token dies at its TTL. A Postgres login made through a creation statement does not; that limit stands.
+The narrowed token still controls every data store the platform runs. So this design removes no sudo step: the runner's code, which holds this token, still deserves the gate it has. [Runner switch](runner-switch.md) later moved that gate from the sudo password to the login token. What the token loses is the OpenBao control layer: it cannot make itself permanent, grant itself more, or turn off the audit log. An exfiltrated job token dies at its TTL. A Postgres login made through a creation statement does not; that limit stands.
 
 The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read does not reach it.
 

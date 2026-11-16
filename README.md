@@ -94,7 +94,7 @@ Traffic and operations:
 - `ops logs`, `ops status` and `ops dash` show task output, allocations, health, and each node's
   memory and reservations.
 - `ops deploy` refuses a plan that is out of date, and the host runs only the runner code that the
-  last `ops rebuild` installed.
+  last `ops rebuild` installed, or a commit that `ops switch` built with the OpenBao login token.
 
 Hosts and development:
 
