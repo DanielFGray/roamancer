@@ -24,6 +24,39 @@ The rules in `continuous-deployment.md` stay: one try per tree, a signoff for th
 current migrations, and `develop` deploys the staged copy. The one-minute timer stays. A Forgejo
 webhook can start reconcile sooner later, and it changes no rule here.
 
+Reconcile reads each repository on disk, in Forgejo's repository volume. Each repository has
+one copy, Forgejo's. The rule "no fetch and no cache" stays.
+
+- Forgejo's repositories get their own host volume, `forgejo-repositories`, apart from its
+  data volume, which holds its configuration and sessions.
+- In the `nomad` user's rootless Podman, container uid N is host uid 100000 + N - 1. The volume
+  belongs to the host uid of Forgejo's container user, with mode 0755. Under a 022 umask, git
+  makes objects readable by all users (mode 0444) and folders mode 0755, so any user who can enter the
+  volume can read every repository.
+- The volume's parent folder belongs to root, with group `alchemy-repositories` and mode 0750.
+  Only the members of that group (`nomad`, which mounts the volume, and `alchemy`) can enter it.
+- `/etc/gitconfig` lists the volume in `safe.directory`, because git refuses a repository that
+  another user owns.
+
+The setgid group folder that `/srv/git` uses does not work here. The container's user is not a
+member of the host group, so when git changes a folder's mode, Linux clears the setgid bit.
+
+A read while Forgejo takes a push is safe: git updates a ref only after it writes the ref's
+objects.
+
+### Which repositories are apps
+
+An app is a repository under the Forgejo organization `apps` whose `main` holds a
+`cartridge.json`. Reconcile lists the organization's folder in the volume, so it needs no
+Forgejo token. A repository made in either way below is watched once its `main` has a
+cartridge.
+
+- `ops repo create` makes the repository through Forgejo's API with the operator's own Forgejo
+  token. It leaves an existing repository as it is. Then it adds the remote and installs the
+  signoff hook, as it does today.
+- The Forgejo web interface makes a repository in `apps`. `ops repo create` in the checkout
+  then adds the remote and the hook.
+
 ### The signoff is the release gate
 
 Only the operator's ssh key records a signoff (`ops signoff`). So a Forgejo account that can
@@ -64,23 +97,21 @@ Forgejo's CI could verify and build. It costs more than it saves:
 
 | Part | Change |
 | --- | --- |
-| `tools/alchemy/platform/forge/cartridge.json` | new: Forgejo image, host volume, tailnet route, a Postgres database, `memoryMB` |
-| `Reconcile.ts` | reads branches from Forgejo |
-| `AppRepository.ts`, `ops repo create`, `/srv/git` (`queue/Paths.ts`) | replaced by repositories in Forgejo |
+| `tools/alchemy/platform/forge/cartridge.json` | new: Forgejo image, two host volumes, tailnet route, a Postgres database, `memoryMB` |
+| `nixos/cynic/nomad.nix`, `nomad-acl.nix` | the two host volumes, the guarded parent folder, `safe.directory` |
+| `Reconcile.ts`, `queue/Paths.ts` | read and list repositories in the `apps` folder of the volume, in place of `/srv/git` |
+| `AppRepository.ts` (`ops repo create`) | makes the repository through Forgejo's API when it is missing; adds the remote and the hook |
 | Backups | the Forgejo volume in place of `/srv/git`; its database is already in `platform-data` |
 | `Signoff.ts`, the build job, the queue, deploys, rollback | unchanged |
 
 ## Open checks
 
-1. How reconcile reads Forgejo's repositories:
-   - from the host volume on disk, which keeps the rule "no fetch and no cache". Forgejo runs in
-     the `nomad` user's rootless Podman, so its files belong to a subordinate uid, and the
-     `alchemy` user needs read access through a group. Not verified;
-   - or by `git fetch` over HTTPS into a runner-owned mirror, with a Forgejo token that can only
-     read.
-2. Git access from the workstation: HTTPS on the tailnet route works with a Forgejo token. Git
+1. The uid of the container user in the Forgejo image, and the umask Forgejo runs git with.
+   The read access above needs a 022 umask. Not verified.
+2. Where Forgejo's repository root sits in the image, so the `forgejo-repositories` volume mounts
+   there.
+3. Git access from the workstation: HTTPS on the tailnet route works with a Forgejo token. Git
    over ssh needs a raw TCP route. Not verified: whether a cartridge can declare one.
-3. Repository creation: in Forgejo's web interface, or `ops repo create` through Forgejo's API.
 4. Memory on cynic: measure Forgejo before setting `memoryMB`. OpenObserve uses 768 MB.
 5. Moving the existing `/srv/git` repositories into Forgejo (`git push --mirror`).
 
