@@ -1,7 +1,7 @@
 # Forge releases
 
-Status: evaluated 2026-11-16; not decided. Recommendation: keep the current release path. The
-"no forge" decision in `continuous-deployment.md` holds until the operator decides otherwise.
+Status: evaluated 2026-11-16, not adopted. The operator kept the current release path. The
+"no forge" decision in `continuous-deployment.md` holds.
 
 ## Question
 
