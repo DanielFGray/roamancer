@@ -72,7 +72,14 @@ EOF
     exit 1
   fi
   raw=$(nomad alloc logs "$alloc" probe)
-  payload=$(printf '%s' "$raw" | tr -d '\r\n' | tr '_-' '/+')
+  text=$raw
+  if [ "$driver" = podman ]; then
+    # The podman driver writes podman's k8s-file lines, `<time> <stdout|stderr> <F|P> <text>`,
+    # both streams in one log (tools/alchemy/src/TaskLog.ts). Keep stdout's text; a P line
+    # continues on the next, so joining the texts restores the payload.
+    text=$(printf '%s\n' "$raw" | sed -nE 's/^[^ ]+ stdout [FP] //p')
+  fi
+  payload=$(printf '%s' "$text" | tr -d '\r\n' | tr '_-' '/+')
   while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
   if ! decoded=$(printf '%s' "$payload" | base64 -d 2>/dev/null) ||
     ! printf '%s' "$decoded" | jq -e . >/dev/null 2>&1; then
