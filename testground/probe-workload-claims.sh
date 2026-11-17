@@ -71,9 +71,18 @@ EOF
     nomad job status "$job" >&2
     exit 1
   fi
-  payload=$(nomad alloc logs "$alloc" probe | tr -d '\n' | tr '_-' '/+')
+  raw=$(nomad alloc logs "$alloc" probe)
+  payload=$(printf '%s' "$raw" | tr -d '\r\n' | tr '_-' '/+')
   while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
-  printf '%s' "$payload" | base64 -d | jq -c '.extra_claims'
+  if ! decoded=$(printf '%s' "$payload" | base64 -d 2>/dev/null) ||
+    ! printf '%s' "$decoded" | jq -e . >/dev/null 2>&1; then
+    # Describe the output without printing it: if the task printed a whole token, the
+    # token must not reach the terminal.
+    echo "FAIL: $job printed ${#raw} bytes that are not a JWT payload. Its characters outside base64url:" >&2
+    printf '%s' "$raw" | tr -d 'A-Za-z0-9_-' | od -c | head -5 >&2
+    exit 1
+  fi
+  printf '%s' "$decoded" | jq -c '.extra_claims'
 }
 
 expect() {
