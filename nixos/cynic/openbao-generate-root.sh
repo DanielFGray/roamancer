@@ -57,7 +57,7 @@ decode() {
   local encoded=$1 otp=$2 i escaped=""
   while (( ${#encoded} % 4 )); do encoded+="="; done
   local -a bytes
-  read -ra bytes < <(base64 -d <<<"$encoded" | od -An -v -tu1 | tr '\n' ' ')
+  mapfile -t bytes < <(base64 -d <<<"$encoded" | od -An -v -tu1 -w1)
   (( ${#bytes[@]} == ${#otp} )) || die "The encoded token and the OTP differ in length"
   for i in "${!bytes[@]}"; do
     escaped+=$(printf '\\x%02x' $((bytes[i] ^ $(printf %d "'${otp:i:1}"))))
