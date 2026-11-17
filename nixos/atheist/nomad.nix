@@ -31,6 +31,7 @@ in
     # PostgreSQL and Valkey.
     "d /var/lib/nomad/twitter-bookmarks-data 0770 nomad nomad -"
     "d /var/lib/nomad/openobserve-data 0770 nomad nomad -"
+    "d /var/lib/nomad/znc-data 0770 nomad nomad -"
   ];
 
   # The ingress runs in nomad's rootless Podman with host networking, so the nomad user
@@ -95,6 +96,10 @@ in
       }
       host_volume "openobserve-data" {
         path = "/var/lib/nomad/openobserve-data"
+        read_only = false
+      }
+      host_volume "znc-data" {
+        path = "/var/lib/nomad/znc-data"
         read_only = false
       }
     }
