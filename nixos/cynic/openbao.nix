@@ -23,6 +23,11 @@ in
         type = "tcp";
         address = "127.0.0.1:8200";
         tls_disable = true;
+        # Serve sys/generate-root/*, which makes a root token from recovery keys alone
+        # (openbao-generate-root.sh). Since 2.5.3 it is off by default, and the token-only
+        # path needs the root token that was revoked after setup. A caller on loopback can
+        # start or cancel an attempt, but finishing one still takes three recovery keys.
+        disable_unauthed_generate_root_endpoints = false;
       };
       # Nomad clients on other machines fetch their jobs' secrets here. Only holders of a
       # cluster client certificate (cluster-tls.nix) get past the handshake.
