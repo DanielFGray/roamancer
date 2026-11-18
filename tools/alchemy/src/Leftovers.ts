@@ -5,6 +5,7 @@
  * tracks, so the working tree is what counts, committed or not.
  */
 import { Console, Effect, FileSystem } from "effect";
+import * as RegExpEscape from "effect/RegExp";
 import { Argument, Command } from "effect/cli";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
@@ -23,7 +24,7 @@ export const leftovers = (
   app: string,
   files: ReadonlyMap<string, string>,
 ): ReadonlyArray<Leftover> => {
-  const name = new RegExp(`(?<![a-z0-9-])${app}(?![a-z0-9])`);
+  const name = new RegExp(`(?<![a-z0-9-])${RegExpEscape.escape(app)}(?![a-z0-9])`);
   return [...files].flatMap(([path, text]) =>
     historical.some((prefix) => path.startsWith(prefix))
       ? []

@@ -607,7 +607,7 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
         case "place-queued":
           return yield* StagelessJobs.placeQueued();
         case "retire":
-          return yield* Retire.retire(submit.app);
+          return yield* Retire.retire(submit.app, job.id);
         case "build":
           return yield* buildJob(submit, job.id);
         case "dev-db":

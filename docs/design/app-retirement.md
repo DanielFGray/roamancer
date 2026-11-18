@@ -5,7 +5,7 @@
 ## Order
 
 1. `ops switch <commit>`: the runner needs the `retire` job and `repository --delete`.
-2. `ops retire run <app>`:
+2. `ops retire run <app>`, which asks once (`--yes` skips it):
    1. Delete the app's repository on the control host. Reconcile lists that folder every minute, so nothing releases the app again.
    2. Destroy the stage `<app>` and the stage `<app>-staged`.
    3. Run the `retire` job on the host. It empties each host volume the app mounted, then deletes the app's deployment records.
@@ -16,17 +16,17 @@
 
 The data is emptied in step 2, before the NixOS commit, because the wipe job mounts the volume and so needs its host-volume declaration and ACL grant. Do the NixOS commit after step 2.
 
-Each step is safe to run again. A failed run is fixed and repeated.
+A failure part-way is fixed and `run` repeated. The repository delete and the destroys repeat harmlessly, and the records go last. A run after a complete retirement ends with an error that the app has no record; nothing is left to do then.
 
 ## The `retire` job
 
 The job names an app and nothing else. The runner reads the volumes from the app's newest recorded cartridge. A request cannot name `postgres-data`. The job refuses an app name that starts with `platform-`.
 
-The job fails, changing nothing, when Nomad still has a job named like one of the app's services (live or `-staged`). A volume under a running job has a writer.
+The job fails, changing nothing, when Nomad still has a job, not dead, named like one of the app's services (live or `-staged`). A volume under a running job has a writer.
 
 Each wipe is a Nomad batch job that mounts the volume at `/data` and runs the app's own recorded image: `find /data -mindepth 1 -delete`, then a check that `/data` is empty. The job runs as the user that wrote the files. The records are deleted only after every wipe completes. A failed wipe keeps the records, so the next run finds the same volumes.
 
-The recorded image must have `/bin/sh` and `find`. An image without them fails the wipe; the job says so.
+The recorded image must have `/bin/sh` and `find`. An image without them fails the wipe, and the Nomad task events in the job output say why.
 
 ## What retirement leaves
 

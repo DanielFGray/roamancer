@@ -21,6 +21,7 @@ import { OpsError, quote, route } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
 import { deployStage, forwarded } from "./Jobs.ts";
+import { retireApp } from "./AppRetirement.ts";
 import { Remote } from "./Remote.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
@@ -162,6 +163,54 @@ describe("Remote", () => {
       { env: { OPS_HOST: "other" } },
     );
     assert.deepEqual(log, ["ssh other 'alchemy-runner' 'logs' 'it'\\''s'"]);
+  });
+});
+
+describe("retireApp", () => {
+  const reply = (line: string) =>
+    line.endsWith("alchemy-runner version")
+      ? "abc123\n"
+      : line.endsWith("alchemy-runner submit")
+        ? "7\n"
+        : line.endsWith("--delete")
+          ? "deleted\n"
+          : "";
+
+  it("deletes the repository first, destroys both stages, then runs the retire job", async () => {
+    const { log, inputs, error } = await execute(retireApp("shop", true), { output: reply });
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        {
+          _tag: "submit",
+          command: "destroy",
+          stage: "shop",
+          cartridge: null,
+          revision: "",
+          stagedImage: null,
+        },
+        {
+          _tag: "submit",
+          command: "destroy",
+          stage: "shop-staged",
+          cartridge: null,
+          revision: "",
+          stagedImage: null,
+        },
+        { _tag: "submit", command: "retire", app: "shop" },
+      ],
+    );
+    assert.ok(
+      log.indexOf("ssh ctl alchemy-runner repository 'shop' --delete") <
+        log.indexOf("ssh ctl alchemy-runner submit"),
+    );
+  });
+
+  it("changes nothing when it is not confirmed and there is no terminal", async () => {
+    const { log, error } = await execute(retireApp("shop", false), { output: reply });
+    assert.match(String(error), /pass --yes/);
+    assert.deepEqual(log, []);
   });
 });
 

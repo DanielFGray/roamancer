@@ -8,15 +8,17 @@ import { Effect, Layer, Option, Schema as S } from "effect";
 import * as Deployments from "./Deployments.ts";
 import type { AllocationSummary, JobSnapshot } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
+import { decodeRequest } from "./queue/Protocol.ts";
 import { RetireSubmit } from "./queue/Schema.ts";
-import { retire, wipeJobSpec, wipesOf } from "./Retire.ts";
+import { retire, wipeScript, wipesOf } from "./Retire.ts";
 import { unusedNomad } from "./testing/unused.ts";
 
-const service = (name: string, image: string, volume?: string) => ({
+const service = (name: string, image: string, volume: string) => ({
   name,
   image,
-  ...(volume === undefined ? {} : { storage: { volume } }),
+  storage: { volume },
 });
+const stateless = (name: string, image: string) => ({ name, image });
 
 const running: JobSnapshot = {
   ID: "shop-web",
@@ -36,7 +38,7 @@ describe("wipesOf", () => {
         services: [
           service("web", "img-web", "shop-data"),
           service("worker", "img-worker", "shop-data"),
-          service("cache", "img-cache"),
+          stateless("cache", "img-cache"),
         ],
       }),
       [{ volume: "shop-data", image: "img-web" }],
@@ -45,11 +47,7 @@ describe("wipesOf", () => {
 });
 
 describe("the wipe script", () => {
-  const script = (folder: string) =>
-    wipeJobSpec("retire-shop-0", {
-      volume: "shop-data",
-      image: "img",
-    }).TaskGroups[0]!.Tasks[0]!.Config.args[1]!.replaceAll("/data", folder);
+  const script = (folder: string) => wipeScript.replaceAll("/data", folder);
   const sh = (folder: string) => spawnSync("sh", ["-ec", script(folder)], { encoding: "utf8" });
 
   it("empties a folder including dotfiles and nested folders, and keeps the folder", () => {
@@ -104,7 +102,7 @@ describe("retire", () => {
     return Effect.gen(function* () {
       const deployments = yield* Deployments.Deployments;
       yield* deployments.record(shop);
-      const failure = yield* Effect.flip(retire("shop")).pipe(Effect.option);
+      const failure = yield* Effect.flip(retire("shop", 7)).pipe(Effect.option);
       return { failure, records: yield* deployments.list("shop"), registered };
     }).pipe(Effect.provide(Layer.merge(nomad, store)), Effect.runPromise);
   };
@@ -130,13 +128,17 @@ describe("retire, when the app has no job left", () => {
     TaskStates: { wipe: { State: "dead", Failed: false, Restarts: 0, Events: [] } },
   };
 
-  const attempt = (status: AllocationSummary["ClientStatus"], app = "shop") => {
+  const attempt = (
+    status: AllocationSummary["ClientStatus"],
+    app = "shop",
+    existing: Option.Option<JobSnapshot> = Option.none(),
+  ) => {
     const calls: Array<string> = [];
     const nomad = Layer.succeed(
       Nomad,
       Nomad.of({
         ...unusedNomad,
-        job: () => Effect.succeed(Option.none()),
+        job: () => Effect.succeed(existing),
         registerBatch: (spec) =>
           Effect.sync(() => void calls.push(`register ${String(spec["ID"])}`)).pipe(
             Effect.as({ EvalID: "e", JobModifyIndex: 1 }),
@@ -154,7 +156,7 @@ describe("retire, when the app has no job left", () => {
         revision: "c1",
         cartridge: JSON.stringify({ services: [service("shop-web", "img", "shop-data")] }),
       });
-      const failed = yield* Effect.flip(retire(app)).pipe(Effect.option);
+      const failed = yield* Effect.flip(retire(app, 7)).pipe(Effect.option);
       return { failed, records: yield* deployments.list("shop"), calls };
     }).pipe(Effect.provide(Layer.merge(nomad, store)), Effect.runPromise);
   };
@@ -163,20 +165,37 @@ describe("retire, when the app has no job left", () => {
     const { failed, records, calls } = await attempt("complete");
     assert.equal(Option.isNone(failed), true);
     assert.deepEqual(records, []);
-    assert.deepEqual(calls, ["register retire-shop-0", "stop retire-shop-0"]);
+    assert.deepEqual(calls, ["register retire-7-0", "stop retire-7-0"]);
+  });
+
+  it("does not refuse for a job that Nomad lists as dead", async () => {
+    const dead = Option.some({ ...running, Status: "dead" });
+    const { failed, records } = await attempt("complete", "shop", dead);
+    assert.equal(Option.isNone(failed), true);
+    assert.deepEqual(records, []);
   });
 
   it("keeps the records when a wipe fails, so the retirement can run again", async () => {
     const { failed, records, calls } = await attempt("failed");
     assert.equal(Option.isSome(failed), true);
     assert.equal(records.length, 1);
-    assert.deepEqual(calls, ["register retire-shop-0", "stop retire-shop-0"]);
+    assert.deepEqual(calls, ["register retire-7-0", "stop retire-7-0"]);
   });
 
-  it("does nothing for an app with no record", async () => {
+  it("fails for an app with no record, and starts no job", async () => {
     const { failed, records, calls } = await attempt("complete", "never-deployed");
-    assert.equal(Option.isNone(failed), true);
+    assert.equal(Option.isSome(failed), true);
     assert.equal(records.length, 1);
     assert.deepEqual(calls, []);
+  });
+});
+
+describe("the front end's request decoder", () => {
+  it("takes a retire submit, and refuses a platform stage and undeclared keys", () => {
+    assert.doesNotThrow(() => decodeRequest({ _tag: "submit", command: "retire", app: "shop" }));
+    assert.throws(() => decodeRequest({ _tag: "submit", command: "retire", app: "platform-data" }));
+    assert.throws(() =>
+      decodeRequest({ _tag: "submit", command: "retire", app: "shop", volume: "postgres-data" }),
+    );
   });
 });
