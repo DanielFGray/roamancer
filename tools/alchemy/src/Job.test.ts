@@ -32,6 +32,38 @@ describe("Nomad workload rendering", () => {
       "None",
     );
   });
+  describe("memoryMaxMB", () => {
+    const fields = {
+      workload,
+      name: "bursty",
+      image: "registry.cluster:5000/bursty@sha256:0",
+      hostPort: "dynamic",
+      containerPort: 3000,
+      cpu: 100,
+      memoryMB: 256,
+      networkMode: "bridge",
+      environment: [],
+      connections: [],
+    };
+    const resources = (extra: object) =>
+      toJobSpec(S.decodeUnknownSync(Job)({ ...fields, ...extra }), "o").TaskGroups[0].Tasks[0]
+        .Resources;
+
+    it("is refused below memoryMB, naming the job and both numbers", () => {
+      assert.throws(() => S.decodeUnknownSync(Job)({ ...fields, memoryMaxMB: 128 }), {
+        message: /job 'bursty' has memoryMaxMB 128 below memoryMB 256/,
+      });
+    });
+
+    it("reaches Nomad as Resources.MemoryMaxMB", () => {
+      assert.equal(resources({ memoryMaxMB: 512 }).MemoryMaxMB, 512);
+    });
+
+    it("sends no MemoryMaxMB when absent", () => {
+      assert.equal(resources({}).MemoryMaxMB, undefined);
+    });
+  });
+
   it("places a job on one named node, on every node, or anywhere", () => {
     const job = S.decodeUnknownSync(Job)({
       workload,

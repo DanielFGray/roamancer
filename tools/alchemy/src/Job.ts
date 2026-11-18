@@ -239,6 +239,9 @@ const JobBaseFields = {
   healthCheck: S.optionalKey(HealthCheck),
   cpu: S.Number.check(S.isInt(), S.isGreaterThan(0)),
   memoryMB: S.Number.check(S.isInt(), S.isGreaterThan(0)),
+  // The burst cap. Nomad reserves `memoryMB` and lets the task grow to this (memory
+  // oversubscription, nixos/cynic/nomad-acl.nix). Absent: the task cannot burst.
+  memoryMaxMB: S.optionalKey(S.Number.check(S.isInt(), S.isGreaterThan(0))),
   networkMode: S.Literals(["bridge", "pasta", "host"]),
   identity: S.optionalKey(S.Struct({ env: S.Boolean })),
   storage: S.optionalKey(Storage),
@@ -300,6 +303,13 @@ const atMostOneTailnetRoute = S.makeFilter((job: { routes?: ReadonlyArray<Route>
     : undefined,
 );
 
+const memoryMaxAtLeastMemory = S.makeFilter(
+  (job: { name: string; memoryMB: number; memoryMaxMB?: number }) =>
+    job.memoryMaxMB !== undefined && job.memoryMaxMB < job.memoryMB
+      ? `job '${job.name}' has memoryMaxMB ${job.memoryMaxMB} below memoryMB ${job.memoryMB}`
+      : undefined,
+);
+
 const hostNetworkPorts = S.makeFilter(
   (job: {
     networkMode: string;
@@ -322,7 +332,7 @@ export const ExpandedJob = S.Struct({
   environment: S.Array(EnvironmentValue),
   secrets: S.optionalKey(S.Array(ExpandedSecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(ExpandedSecretReference)))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
 export type ExpandedJob = typeof ExpandedJob.Type;
 
 export const Job = S.Struct({
@@ -331,7 +341,7 @@ export const Job = S.Struct({
   environment: S.Array(S.Struct({ name: EnvironmentVariable, value: S.String })),
   secrets: S.optionalKey(S.Array(SecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(SecretReference)))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
 export type Job = typeof Job.Type;
 
 /**
@@ -345,7 +355,7 @@ export const CartridgeJob = S.Struct({
   routes: cartridgeArray(Route),
   secrets: cartridgeArray(CartridgeSecretReference),
   migrate: S.optionalKey(migrateStep(cartridgeArray(CartridgeSecretReference))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
 export type CartridgeJob = typeof CartridgeJob.Type;
 
 // Ends each environment line in a rendered template. A trim marker (`{{-`) strips the template
@@ -655,7 +665,7 @@ const toTask = (
     Destination: mount.mountPath,
     ReadOnly: mount.readOnly,
   })),
-  Resources: { CPU: job.cpu, MemoryMB: job.memoryMB },
+  Resources: { CPU: job.cpu, MemoryMB: job.memoryMB, MemoryMaxMB: job.memoryMaxMB },
   Vault:
     task.secrets.length === 0
       ? undefined
