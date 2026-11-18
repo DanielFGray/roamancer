@@ -6,9 +6,10 @@
  * signed-off push to `main` releases.
  */
 import { Console, Effect, Option } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output, run } from "./Exec.ts";
+import { confirm } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
 import { installHook } from "./Signoff.ts";
 import { Site } from "./Site.ts";
@@ -44,6 +45,29 @@ const create = Command.make(
   ),
 );
 
+const delete_ = Command.make(
+  "delete",
+  {
+    app: Argument.String("app").pipe(Argument.withDescription("The app's cartridge name")),
+    yes: Flag.Boolean("yes").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Do not ask, as a script without a terminal must"),
+    ),
+  },
+  Effect.fn(function* ({ app, yes }) {
+    yield* confirm(
+      `Delete the repository of ${app} on the control host? Its history there is gone, and ${app} is never released again.`,
+      yes,
+    );
+    const deleted = yield* (yield* Remote).deleteRepository(app);
+    yield* Console.log(deleted ? `${app}: deleted its repository` : `${app}: had no repository`);
+  }),
+).pipe(
+  Command.withDescription(
+    "Delete an app's repository on the control host, so reconcile stops releasing it",
+  ),
+);
+
 /** Add `name` pointing at `url`; keep it when it already does, and refuse another URL. */
 const addRemote = Effect.fn("AppRepository.addRemote")(function* (
   folder: string,
@@ -62,7 +86,7 @@ const addRemote = Effect.fn("AppRepository.addRemote")(function* (
 
 const repo = Command.make("repo").pipe(
   Command.withDescription("App repositories on the control host, whose pushes to main release"),
-  Command.withSubcommands([create]),
+  Command.withSubcommands([create, delete_]),
 );
 
 export const commands = [repo];

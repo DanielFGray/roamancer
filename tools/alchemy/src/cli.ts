@@ -236,16 +236,25 @@ const signoffs = Command.make(
 
 const repository = Command.make(
   "repository",
-  { app: Argument.String("app").pipe(Argument.withDescription("The cartridge name of the app")) },
-  Effect.fn(function* ({ app }) {
-    const made = yield* Repositories.create(QueuePaths.production.repositories, app).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
+  {
+    app: Argument.String("app").pipe(Argument.withDescription("The cartridge name of the app")),
+    delete: Flag.Boolean("delete").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Delete the repository instead, so reconcile stops releasing the app"),
+    ),
+  },
+  Effect.fn(function* ({ app, delete: remove }) {
+    const repositories = QueuePaths.production.repositories;
+    const changed = yield* (
+      remove ? Repositories.remove(repositories, app) : Repositories.create(repositories, app)
+    ).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
+    yield* Console.log(
+      remove ? (changed ? "deleted" : "absent") : changed ? "created" : "exists",
     );
-    yield* Console.log(made ? "created" : "exists");
   }),
 ).pipe(
   Command.withDescription(
-    "Make an app's bare repository on this host, as the operator; reconcile then releases its pushes to main",
+    "Make an app's bare repository on this host, as the operator, so reconcile releases its pushes to main; with --delete, remove it",
   ),
 );
 

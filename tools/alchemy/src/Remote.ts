@@ -114,6 +114,19 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
+     * Delete `app`'s bare repository on the host as the operator over ssh, and return whether
+     * there was one. A runner that predates `--delete` refuses the flag, so it never creates.
+     */
+    const deleteRepository = Effect.fn("Remote.deleteRepository")(function* (app: string) {
+      const host = yield* site.host;
+      const printed = yield* Exec.output("ssh", [
+        host,
+        `${runner} repository ${Exec.quote(app)} --delete`,
+      ]);
+      return printed.trim() === "deleted";
+    });
+
+    /**
      * Queue `job` and stream its output on this terminal; fails unless it succeeds, and
      * returns its id. With a terminal, ssh forwards Ctrl-C, which cancels a job that has not
      * started.
@@ -194,6 +207,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       signoff,
       listSignoffs,
       createRepository,
+      deleteRepository,
       run,
       direct,
       gate,

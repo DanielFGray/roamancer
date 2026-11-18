@@ -2,8 +2,8 @@
  * The apps' bare repositories on the control host: `<app>.git` in the repositories folder
  * (queue/Paths.ts). The folder is the list of apps that reconcile releases on a push, so
  * adding an app needs no host rebuild, and an app with no repository there is never released.
- * The operator owns the folder and makes each repository (`ops repo create`); the runner only
- * reads them, so a job cannot add an app or change what was pushed.
+ * The operator owns the folder, makes each repository (`ops repo create`) and deletes it
+ * (`ops repo delete`); the runner only reads them, so a job cannot add an app or change what was pushed.
  */
 import { Effect, FileSystem, Schema as S } from "effect";
 import * as Exec from "./Exec.ts";
@@ -32,6 +32,31 @@ export const has = Effect.fn("Repositories.has")(function* (repositories: string
 });
 
 /**
+ * Delete `app`'s bare repository and return whether there was one. It runs as the operator,
+ * who owns the folder. Reconcile lists this folder, so the app is not released again.
+ */
+export const remove = Effect.fn("Repositories.remove")(function* (
+  repositories: string,
+  app: string,
+) {
+  yield* checkName(app);
+  if (!(yield* has(repositories, app))) return false;
+  yield* (yield* FileSystem.FileSystem).remove(repositoryOf(repositories, app), {
+    recursive: true,
+  });
+  return true;
+});
+
+/** The name becomes a folder name, so it must hold no path. */
+const checkName = Effect.fn("Repositories.checkName")(function* (app: string) {
+  if (!appName.test(app)) {
+    return yield* new InvalidAppName({
+      message: `'${app}' is not an app name: lowercase letters, digits and single hyphens`,
+    });
+  }
+});
+
+/**
  * Make `app`'s bare repository unless it has one, and return whether it made one. It runs as
  * the operator. --shared=0640 keeps every file the operator's and readable by the folder's
  * group, whatever umask a later push runs with.
@@ -40,11 +65,7 @@ export const create = Effect.fn("Repositories.create")(function* (
   repositories: string,
   app: string,
 ) {
-  if (!appName.test(app)) {
-    return yield* new InvalidAppName({
-      message: `'${app}' is not an app name: lowercase letters, digits and single hyphens`,
-    });
-  }
+  yield* checkName(app);
   if (yield* has(repositories, app)) return false;
   yield* Exec.run("git", [
     "init",

@@ -147,6 +147,15 @@ describe("Remote", () => {
     assert.deepEqual(log, ["ssh -t ctl '/run/current-system/sw/bin/alchemy-gate' 'login'"]);
   });
 
+  it("deletes a repository with the runner's --delete flag, and says whether one existed", async () => {
+    const { log, error } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
+      { output: (line) => (line.endsWith("--delete") ? "deleted\n" : "") },
+    );
+    assert.equal(error, undefined);
+    assert.deepEqual(log.slice(-1), ["ssh ctl alchemy-runner repository 'shop' --delete"]);
+  });
+
   it("uses OPS_HOST in place of the site's server", async () => {
     const { log } = await execute(
       Effect.flatMap(Remote, (remote) => remote.direct(["logs", "it's"])),

@@ -32,4 +32,18 @@ describe("Repositories", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("deletes one app's repository, reports an absent one, and refuses a path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "repositories-"));
+    try {
+      for (const app of ["shop", "blog"]) await run(Repositories.create(root, app));
+      assert.equal(await run(Repositories.remove(root, "shop")), true);
+      assert.equal(await run(Repositories.remove(root, "shop")), false);
+      assert.deepEqual(await run(Repositories.listApps(root)), ["blog"]);
+      await assert.rejects(run(Repositories.remove(root, "../blog")));
+      assert.deepEqual(await run(Repositories.listApps(root)), ["blog"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
