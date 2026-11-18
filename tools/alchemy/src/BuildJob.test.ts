@@ -132,7 +132,7 @@ describe("runBuild", () => {
       status: "failed",
     });
     assert.ok(run.error instanceof BuildFailed);
-    assert.match(run.error.message, /ended failed/);
+    assert.match(run.error.message, /ended failed.*`ops wait 7`/);
     assert.deepEqual(run.errors, [
       "Error: stat /local/tree/Dockerfile: permission denied\nTerminated: Exit Code: 125",
     ]);

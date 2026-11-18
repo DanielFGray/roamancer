@@ -32,6 +32,7 @@ ops rollback giglist 12                    # deploy recorded deployment 12 again
 ops plan --stage giglist                   # Alchemy plan of the newest recorded deployment
 ops plan --stage platform-data             # a platform cartridge from this repository; `ops deploy` applies it
 ops logs giglist-worker                    # a Nomad job's recent output, or its task events when it is not running; --tail follows
+ops wait 142                               # a queued job's stored output, finished or running; exits with its exit code
 ops secret list                            # in an app repository: each referenced key: set, MISSING, or unused; never values
 ops secret check                           # fails when a referenced key is unset
 ops secret set github_client_secret        # with the login token; prompts for the value, or reads it piped on stdin

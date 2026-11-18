@@ -102,6 +102,8 @@ export const ReconcileOutcome = S.Struct({
   status: ReconcileStatus,
   // One sentence: the commit, and why it waits or what it released or failed on.
   detail: S.String,
+  // The runner job of the last try, whose output `ops wait` prints; null before any try.
+  job: S.NullOr(S.Number),
   checkedAt: S.String,
 });
 export type ReconcileOutcome = typeof ReconcileOutcome.Type;

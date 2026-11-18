@@ -75,6 +75,7 @@ export const reconcileOutcome = (row: Reconcile): ReconcileOutcome => ({
   stage: row.stage,
   status: row.status,
   detail: row.detail,
+  job: row.triedJob,
   checkedAt: row.checkedAt,
 });
 
@@ -349,7 +350,8 @@ export const render = (snapshot: Snapshot): string =>
     ``,
     `reconcile`,
     ...renderSection(snapshot.reconciles, (outcome) => [
-      `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}`,
+      `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
+        (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : ""),
     ]),
     ``,
     `apps`,

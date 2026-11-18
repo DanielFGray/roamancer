@@ -1,5 +1,5 @@
 /*
- * `ops` commands that run on the control host. Each one but `openbao-setup`, `login` and `logs` is a job in
+ * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `logs` and `wait` is a job in
  * the host's queue (src/Remote.ts). A deploy is two jobs: a plan, shown here, then a deploy
  * that names that plan, so the host refuses it when anything changed the stage since.
  */
@@ -279,6 +279,26 @@ const logs = Command.make(
   }),
 ).pipe(Command.withDescription("A Nomad job's logs, or why it is not running"));
 
+const wait = Command.make(
+  "wait",
+  {
+    id: Argument.Int("job-id").pipe(
+      Argument.filter(
+        (n) => n > 0,
+        (n) => `Expected a positive job id, got ${n}`,
+      ),
+      Argument.withDescription("A queued job's id, as `ops dash` lists it"),
+    ),
+  },
+  Effect.fn(function* ({ id }) {
+    yield* (yield* Remote).direct(["wait", String(id)]);
+  }),
+).pipe(
+  Command.withDescription(
+    "A queued job's stored output, finished or running; exits with the job's exit code",
+  ),
+);
+
 /** The host commands, to register under `ops`. `logs` forwards its argv unread. */
 export const commands = [
   plan,
@@ -297,5 +317,6 @@ export const commands = [
   openBaoSetup,
   login,
   logs,
+  wait,
 ];
 export const forwarded = ["logs"];

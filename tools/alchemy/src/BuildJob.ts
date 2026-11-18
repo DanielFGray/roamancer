@@ -188,7 +188,7 @@ export const runBuild = Effect.fn("runBuild")(function* (request: BuildRequest, 
       }),
     );
     yield* Console.log(`Submitted Nomad job ${nomadJob}`);
-    return yield* waitForDigest(nomadJob);
+    return yield* waitForDigest(nomadJob, request.jobId);
   }).pipe(
     Effect.ensuring(
       // Each step runs on its own: a job that never registered makes the stop fail, and the
@@ -231,7 +231,7 @@ const checkRequest = (request: BuildRequest, site: BuildSite) =>
  * Wait for the job's allocation to end, and return the digest it printed. Fails when no
  * allocation is placed in time, naming Nomad's placement failure.
  */
-const waitForDigest = Effect.fn("waitForDigest")(function* (nomadJob: string) {
+const waitForDigest = Effect.fn("waitForDigest")(function* (nomadJob: string, runnerJob: number) {
   const nomad = yield* Nomad;
   const newest = nomad
     .allocations(nomadJob)
@@ -277,7 +277,7 @@ const waitForDigest = Effect.fn("waitForDigest")(function* (nomadJob: string) {
     const events = [...eventsOf(cacheTask, `${cacheTask} `), ...eventsOf(buildTask, "")];
     yield* Console.error([...output.stderr, ...events].join("\n"));
     return yield* new BuildFailed({
-      message: `${nomadJob} ended ${allocation.ClientStatus}; its output and Nomad's task events are above`,
+      message: `${nomadJob} ended ${allocation.ClientStatus}; its output and Nomad's task events are in \`ops wait ${runnerJob}\``,
     });
   }
   return yield* Option.match(output.digest, {
