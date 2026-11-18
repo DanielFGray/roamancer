@@ -1,6 +1,6 @@
 import { after, before, describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { Effect, Option, Redacted } from "effect";
+import { Effect, Option, Redacted, Schema } from "effect";
 import { databaseCreationStatements, databaseRevocationStatements, OpenBao } from "./OpenBao.ts";
 import { devOpenBao } from "./testing/devOpenBao.ts";
 
@@ -83,5 +83,39 @@ describe("writeKvKey against OpenBao", () => {
         assert.deepEqual(Option.getOrNull(data), { token: "second" });
       }),
     );
+  });
+});
+
+describe("a failed OpenBao request", () => {
+  const root = "failed-request-root";
+  const bao = devOpenBao(root);
+  const Created = Schema.Struct({ auth: Schema.Struct({ client_token: Schema.String }) });
+
+  before(bao.start);
+  after(bao.stop);
+
+  it("keeps OpenBao's error text when the token was revoked", async () => {
+    const headers = { "X-Vault-Token": root, "Content-Type": "application/json" };
+    const created = await fetch(`${bao.address()}/v1/auth/token/create`, {
+      method: "POST",
+      headers,
+    });
+    const { auth } = Schema.decodeUnknownSync(Created)(await created.json());
+    const revoked = await fetch(`${bao.address()}/v1/auth/token/revoke`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ token: auth.client_token }),
+    });
+    assert.equal(revoked.status, 204);
+
+    const error = await Effect.runPromise(
+      Effect.flatMap(OpenBao, (service) => service.checkToken()).pipe(
+        Effect.flip,
+        Effect.provide(bao.layer(auth.client_token)),
+      ),
+    );
+    assert.equal(error.status, 403);
+    assert.deepEqual(error.errors, ["permission denied"]);
+    assert.ok(error.message.includes("permission denied"), error.message);
   });
 });
