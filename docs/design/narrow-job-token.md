@@ -1,6 +1,6 @@
 # Narrow job token
 
-Status: built on branch `feat/narrow-job-token`; not live. It reaches cynic through `ops rebuild` and the cutover in `nixos/cynic/narrow-token-cutover.md`.
+Status: live on cynic since 2026-11-17 (NixOS generation 78), after the cutover in `nixos/cynic/narrow-token-cutover.md`.
 
 ## Problem
 

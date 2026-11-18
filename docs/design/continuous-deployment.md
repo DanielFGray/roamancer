@@ -74,7 +74,7 @@ Verify and image lookup run once per tree. The developer runs `ops signoff` when
 
 ```sh
 ops signoff install   # once per clone; linked worktrees share the hook
-ops signoff           # run scripts/verify on HEAD, and record that it passed
+ops signoff           # run scripts/verify on HEAD, build or find its image, and record both
 git push              # the hook finds the signoff; reconcile releases within a minute
 ```
 
