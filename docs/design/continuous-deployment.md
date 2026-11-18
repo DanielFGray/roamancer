@@ -114,3 +114,5 @@ Each release goes into the deployment record with its commit and its signoff. A 
 4. Reconcile of `live` for one app, run by `ops reconcile <app>` and by the timer, for each app with a repository on the control host. Done.
 
 The previews of `pr-previews.md` (its steps 2 to 6) come after these.
+
+How an update keeps its routes answering while Nomad starts the new version: `zero-downtime-updates.md`.

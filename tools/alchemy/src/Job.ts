@@ -519,7 +519,30 @@ const toHealthCheck = (healthCheck: HealthCheck) =>
 // Nomad fails a deployment that does not progress within this time; NomadJob waits for that verdict.
 export const progressDeadlineMillis = 600_000;
 
+/**
+ * Whether an update of this job may run the new allocation beside the old one (a canary) and
+ * switch traffic only after the new one is healthy. Each condition rules out a case where two
+ * versions at once break something:
+ * - not EveryNode: a system job has no deployments, so no canary.
+ * - no `storage`: a writable host volume would have two writers.
+ * - dynamic `hostPort`: a fixed port cannot be bound twice, so the canary would never start.
+ * - at least one route: the canary stays hidden from Traefik until promotion, so a job nobody
+ *   routes to gains nothing from it.
+ * Each new version's `migrate` task runs while the old version serves, so an eligible app's
+ * migrations must follow expand/contract (docs/design/zero-downtime-updates.md).
+ */
+export const usesCanary = (job: Job) =>
+  job.placement?._tag !== "EveryNode" &&
+  job.storage === undefined &&
+  job.hostPort === "dynamic" &&
+  (job.routes ?? []).length > 0;
+
+// Traefik polls Nomad every 5 s (platform/ingress/cartridge.json). Nomad deregisters the old
+// allocation at promotion, so it must keep serving for that poll plus a margin.
+const canaryShutdownDelayNanos = 15_000_000_000;
+
 export const toJobSpec = (job: Job, owner: string) => {
+  const canary = usesCanary(job);
   const serverTask = toTask(job, {
     name: "server",
     ports: ["service", ...(job.ports ?? []).map((port) => port.name)],
@@ -562,6 +585,7 @@ export const toJobSpec = (job: Job, owner: string) => {
       {
         Name: "service",
         Count: 1,
+        ShutdownDelay: canary ? canaryShutdownDelayNanos : undefined,
         Networks: [toNetwork(job)],
         Volumes: Object.fromEntries(
           toMounts(job).map((mount) => [
@@ -580,6 +604,8 @@ export const toJobSpec = (job: Job, owner: string) => {
             PortLabel: "service",
             Provider: "nomad",
             Tags: routeTags(job),
+            // No `traefik.enable`: Traefik ignores a canary until promotion swaps in `Tags`.
+            CanaryTags: canary ? ["canary"] : undefined,
             Checks: job.healthCheck === undefined ? undefined : [toHealthCheck(job.healthCheck)],
           },
           ...(job.ports ?? []).map((port) => ({
@@ -595,6 +621,8 @@ export const toJobSpec = (job: Job, owner: string) => {
     ],
     Update: {
       MaxParallel: 1,
+      Canary: canary ? 1 : undefined,
+      AutoPromote: canary ? true : undefined,
       HealthCheck: "checks",
       MinHealthyTime: 10_000_000_000,
       HealthyDeadline: 180_000_000_000,

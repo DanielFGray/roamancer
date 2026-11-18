@@ -93,3 +93,14 @@ describe("deploymentOutcome", () => {
     );
   });
 });
+
+describe("deploymentOutcome with a canary", () => {
+  it("keeps waiting while the canary is placed but not promoted, and finishes once successful", async () => {
+    const unpromoted = deployment("running", "Deployment is running but requires manual promotion");
+    assert.ok(Option.isNone(await outcome(Option.some(job), [unpromoted])));
+    const promoted = deployment("successful", "Deployment completed successfully");
+    const settled = await outcome(Option.some(job), [promoted]);
+    assert.ok(Option.isSome(settled));
+    assert.equal(settled.value._tag, "Healthy");
+  });
+});
