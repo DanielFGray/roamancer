@@ -5,6 +5,8 @@ import {
   connectionUrl,
   declarationsForDatabase,
   DevDbRequest,
+  devLoginRoles,
+  loginDeclarations,
   managedEnvKeys,
   managedEnvValues,
 } from "./Declaration.ts";
@@ -121,6 +123,20 @@ describe("declarationsForDatabase", () => {
   it("owns no live database, and no copy its entry turns off", () => {
     assert.deepEqual(names("giglist"), Option.none());
     assert.deepEqual(names("giglist_dev_test"), Option.none());
+  });
+});
+
+describe("devLoginRoles", () => {
+  it("lists the API login then the migration login, the names loginDeclarations declares", () => {
+    const verifier = "SCRAM-SHA-256$4096:c2FsdA==$c3RvcmVk:c2VydmVy";
+    const roles = devLoginRoles("giglist_dev");
+    assert.deepEqual(roles, ["alchemy_giglist_dev_api", "alchemy_giglist_dev_migration"]);
+    assert.deepEqual(
+      loginDeclarations("giglist_dev", { api: verifier, migration: verifier }).map(
+        (declaration) => declaration.name,
+      ),
+      roles,
+    );
   });
 });
 

@@ -93,41 +93,50 @@ export const entryDatabases = (request: DevDbRequest, entry: DevDbRequest["postg
 export const ownedDatabases = (request: DevDbRequest): ReadonlyArray<string> =>
   request.postgres.flatMap((entry) => entryDatabases(request, entry));
 
-/** The two logins of one dev database, the API login first. */
-export const devLoginRoles = (devDatabase: string): ReadonlyArray<string> => [
-  postgresLoginRole(devDatabase, "api"),
-  postgresLoginRole(devDatabase, "migration"),
-];
-
 /** Every login the request's dev databases use. */
 export const requestLoginRoles = (request: DevDbRequest): ReadonlyArray<string> =>
   request.postgres.flatMap((entry) =>
     devLoginRoles(devDatabaseNames(request.app, entry.database).live),
   );
 
-/** The logins of one dev database. Each `password` is a SCRAM verifier, not a plaintext. */
-export const loginDeclarations = (
-  devDatabase: string,
-  logins: DevDbRequest["postgres"][number]["logins"],
-): ReadonlyArray<PostgresLoginDeclaration> => {
+type Logins = DevDbRequest["postgres"][number]["logins"];
+
+/** The logins of one dev database, the API login first, without passwords. The one place a login kind is listed. */
+const loginSpecs = (devDatabase: string) => {
   const roles = postgresRoles(devDatabase);
   return [
     {
+      kind: "api",
       name: postgresLoginRole(devDatabase, "api"),
       memberOf: roles.visitor,
       inherit: false,
       createDatabases: false,
-      password: Redacted.make(logins.api),
     },
     {
+      kind: "migration",
       name: postgresLoginRole(devDatabase, "migration"),
       memberOf: roles.owner,
       inherit: true,
       createDatabases: true,
-      password: Redacted.make(logins.migration),
     },
-  ];
+  ] satisfies ReadonlyArray<
+    Omit<PostgresLoginDeclaration, "password"> & { readonly kind: keyof Logins }
+  >;
 };
+
+/** The login role names of one dev database, in declaration order. */
+export const devLoginRoles = (devDatabase: string): ReadonlyArray<string> =>
+  loginSpecs(devDatabase).map((spec) => spec.name);
+
+/** The logins of one dev database. Each `password` is a SCRAM verifier, not a plaintext. */
+export const loginDeclarations = (
+  devDatabase: string,
+  logins: Logins,
+): ReadonlyArray<PostgresLoginDeclaration> =>
+  loginSpecs(devDatabase).map(({ kind, ...spec }) => ({
+    ...spec,
+    password: Redacted.make(logins[kind]),
+  }));
 
 const declarationsFor = (
   app: string,
