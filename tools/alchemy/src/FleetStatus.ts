@@ -351,7 +351,8 @@ export const render = (snapshot: Snapshot): string =>
     `reconcile`,
     ...renderSection(snapshot.reconciles, (outcome) => [
       `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
-        (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : ""),
+        (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : "") +
+        stagedAddresses(snapshot.endpoints, outcome),
     ]),
     ``,
     `apps`,
@@ -379,6 +380,23 @@ export const render = (snapshot: Snapshot): string =>
       ...node.disks.map((disk) => `               disk ${disk.mount} ${usage(disk.bytes, gib)}`),
     ]),
   ].join("\n");
+
+/**
+ * The tailnet addresses of a staged copy, for the end of its reconcile line. A staged deploy
+ * records no deployment, so the address comes from the stage's deployed jobs; the reconcile
+ * job itself reads no Alchemy state.
+ */
+const stagedAddresses = (endpoints: Snapshot["endpoints"], outcome: ReconcileOutcome) => {
+  if (endpoints._tag !== "Available" || outcome.status !== "staged") return "";
+  const urls = [
+    ...new Set(
+      endpoints.items.flatMap((endpoint) =>
+        endpoint.stage === outcome.stage ? [endpoint.url] : [],
+      ),
+    ),
+  ];
+  return urls.length === 0 ? "" : `  ${urls.join(" ")}`;
+};
 
 const renderSection = <A>(
   section:

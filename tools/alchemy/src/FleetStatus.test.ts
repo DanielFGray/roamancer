@@ -1,8 +1,20 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as S from "effect/Schema";
-import { allocationStatus, blockedBy, health, nodeStatus, runnerJob } from "./FleetStatus.ts";
-import { jobDashboard, jobDashboardUrl } from "./fleet/Snapshot.ts";
+import {
+  allocationStatus,
+  blockedBy,
+  health,
+  nodeStatus,
+  render,
+  runnerJob,
+} from "./FleetStatus.ts";
+import {
+  jobDashboard,
+  jobDashboardUrl,
+  type ReconcileOutcome,
+  type Snapshot,
+} from "./fleet/Snapshot.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import { NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import type { Job } from "./queue/Schema.ts";
@@ -204,6 +216,56 @@ describe("runnerJob", () => {
       "giglist",
     );
     assert.equal(runnerJob(job({ command: "place-queued" })).subject, null);
+  });
+});
+
+describe("render", () => {
+  const empty = { _tag: "Available" as const, items: [] };
+  const snapshot = (stage: string, status: ReconcileOutcome["status"]): Snapshot => ({
+    takenAt: "2026-11-18T10:00:00.000Z",
+    jobs: empty,
+    nodes: empty,
+    apps: empty,
+    runner: empty,
+    reconciles: {
+      _tag: "Available",
+      items: [
+        {
+          stage,
+          status,
+          detail: "commit abc staged as img@sha",
+          job: null,
+          checkedAt: "2026-11-18T10:00:00.000Z",
+        },
+      ],
+    },
+    dashboards: empty,
+    endpoints: {
+      _tag: "Available",
+      items: [
+        {
+          app: "giglist",
+          stage: "giglist-staged",
+          job: "giglist-api-staged",
+          access: "tailnet",
+          url: "https://cynic.tail.example:9002",
+          revision: "abc",
+        },
+      ],
+    },
+  });
+
+  it("prints a staged copy's address in the addresses and on its reconcile line", () => {
+    const text = render(snapshot("giglist-staged", "staged"));
+    assert.match(text, /giglist-api-staged\s+tailnet\s+https:\/\/cynic\.tail\.example:9002/);
+    assert.match(text, /giglist-staged\s+staged .*https:\/\/cynic\.tail\.example:9002/);
+  });
+
+  it("leaves the address off a reconcile line that did not stage", () => {
+    const line = render(snapshot("giglist-staged", "failed"))
+      .split("\n")
+      .find((row) => row.includes("commit abc"));
+    assert.ok(line && !line.includes("tail.example"));
   });
 });
 
