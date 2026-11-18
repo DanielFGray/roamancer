@@ -4,8 +4,14 @@ import { leftovers } from "./Leftovers.ts";
 
 describe("leftovers", () => {
   const files = new Map([
-    ["nixos/atheist/nomad.nix", 'host_volume "shop-data" {\n  path = "/var/lib/nomad/shop-data"\n}'],
-    ["docs/design/health-checks.md", "| shop | `/healthz` |\n| my-shop | none |\n| shopping | none |"],
+    [
+      "nixos/atheist/nomad.nix",
+      'host_volume "shop-data" {\n  path = "/var/lib/nomad/shop-data"\n}',
+    ],
+    [
+      "docs/design/health-checks.md",
+      "| shop | `/healthz` |\n| my-shop | none |\n| shopping | none |",
+    ],
     ["docs/research/old.md", "shop was once an app"],
   ]);
 

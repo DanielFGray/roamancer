@@ -19,14 +19,19 @@ export type Leftover = { readonly path: string; readonly line: number; readonly 
  * `shop` does not match `shopping`; a hyphen continues it (`shop-data` is `shop`'s volume), and
  * a hyphen before it does not (`my-shop` is another app).
  */
-export const leftovers = (app: string, files: ReadonlyMap<string, string>): ReadonlyArray<Leftover> => {
+export const leftovers = (
+  app: string,
+  files: ReadonlyMap<string, string>,
+): ReadonlyArray<Leftover> => {
   const name = new RegExp(`(?<![a-z0-9-])${app}(?![a-z0-9])`);
   return [...files].flatMap(([path, text]) =>
     historical.some((prefix) => path.startsWith(prefix))
       ? []
       : text
           .split("\n")
-          .flatMap((line, index) => (name.test(line) ? [{ path, line: index + 1, text: line.trim() }] : [])),
+          .flatMap((line, index) =>
+            name.test(line) ? [{ path, line: index + 1, text: line.trim() }] : [],
+          ),
   );
 };
 

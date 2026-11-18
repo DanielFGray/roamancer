@@ -248,9 +248,7 @@ const repository = Command.make(
     const changed = yield* (
       remove ? Repositories.remove(repositories, app) : Repositories.create(repositories, app)
     ).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-    yield* Console.log(
-      remove ? (changed ? "deleted" : "absent") : changed ? "created" : "exists",
-    );
+    yield* Console.log(remove ? (changed ? "deleted" : "absent") : changed ? "created" : "exists");
   }),
 ).pipe(
   Command.withDescription(
