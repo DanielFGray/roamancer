@@ -9,7 +9,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as S from "effect/Schema";
-import { serverAdminPath, stageCredentialPath } from "./Workload.ts";
+import { serverAdminPath, valkeyCredentialPath } from "./Workload.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { OperationJournal } from "./OperationJournal.ts";
@@ -54,8 +54,15 @@ export class ValkeyAccessError extends S.TaggedError<ValkeyAccessError>()("Valke
   }
 }
 
-/** A stage's key prefix is its name (Cartridge.valkeyKeyPrefix), so its credential sits under that stage. */
-const credentialPath = (props: ValkeyAccessProps) => stageCredentialPath(props.keyPrefix, "valkey");
+/** A stage's key prefix is its name (Cartridge.valkeyKeyPrefix), so its static role is named for that stage. */
+const credentialPath = (props: ValkeyAccessProps) => valkeyCredentialPath(props.keyPrefix);
+
+/**
+ * OpenBao rotates a static role by itself once this period ends, and nothing then runs
+ * `ACL SAVE`: a Valkey restart with `--aclfile` would bring back the old password. The runner
+ * rotates the role and saves, so the period is longer than any server's life.
+ */
+const rotationPeriod = "87600h";
 
 const attributes = (id: string, props: ValkeyAccessProps) => ({
   id,
@@ -103,13 +110,25 @@ const runClient = Effect.fn("ValkeyAccess.runClient")(function* (
   );
 });
 
-const aclCommand = (props: ValkeyAccessProps, password: Redacted.Redacted<string>) => [
+/**
+ * Sets a user's rules and leaves its password alone: no `reset` and no `resetpass`, so the
+ * password an app holds survives a reconcile. `password` is given only to a user that does not exist yet.
+ */
+const aclCommand = (
+  props: ValkeyAccessProps,
+  password: Option.Option<Redacted.Redacted<string>>,
+) => [
   "ACL",
   "SETUSER",
   props.resourceName,
-  "reset",
   "on",
-  `>${Redacted.value(password)}`,
+  "resetkeys",
+  "resetchannels",
+  "-@all",
+  ...Option.match(password, {
+    onNone: () => [],
+    onSome: (value) => [`>${Redacted.value(value)}`],
+  }),
   `~${props.keyPrefix}:*`,
   "+auth",
   "+hello",
@@ -126,7 +145,7 @@ const aclCommand = (props: ValkeyAccessProps, password: Redacted.Redacted<string
   "-@dangerous",
 ];
 
-const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
+export const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
   readonly id: string;
   readonly news: ValkeyAccessProps;
   readonly nomad: typeof Nomad.Service;
@@ -157,36 +176,24 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
       ),
     onSome: Effect.succeed,
   });
-  const path = credentialPath(input.news);
-  const existing = yield* input.openBao.readValkeyCredentials(path);
-  const credentials = yield* Option.match(existing, {
-    onSome: Effect.succeed,
-    onNone: () =>
-      Effect.gen(function* () {
-        const password = Redacted.make(Hex.encode(yield* input.crypto.randomBytes(32)));
-        const value = { username: input.news.resourceName, password };
-        yield* input.openBao.writeValkeyCredentials(path, {
-          username: value.username,
-          password: Redacted.value(value.password),
-        });
-        return value;
-      }),
-  });
-  if (credentials.username !== input.news.resourceName) {
-    return yield* new ValkeyAccessError({
-      operation: "validate stored username",
-      target: path,
-    });
-  }
-  yield* runClient(
-    {
-      host: endpoint.Address,
-      port: endpoint.Port,
-      username: input.news.adminUsername,
-      password: rootPassword,
-    },
-    aclCommand(input.news, credentials.password),
-  ).pipe(
+  const admin = {
+    host: endpoint.Address,
+    port: endpoint.Port,
+    username: input.news.adminUsername,
+    password: rootPassword,
+  };
+  // OpenBao's static role needs the ACL user to exist, with its rules. A new user starts with a
+  // password nothing keeps; OpenBao's role replaces it before an app can read it.
+  const existingUser = yield* runClient(admin, ["ACL", "GETUSER", input.news.resourceName]).pipe(
+    Effect.mapError(
+      () => new ValkeyAccessError({ operation: "read ACL user", target: input.news.resourceName }),
+    ),
+  );
+  const userIsNew = existingUser === null;
+  const placeholder = userIsNew
+    ? Option.some(Redacted.make(Hex.encode(yield* input.crypto.randomBytes(32))))
+    : Option.none();
+  yield* runClient(admin, aclCommand(input.news, placeholder)).pipe(
     Effect.mapError(
       () =>
         new ValkeyAccessError({
@@ -195,15 +202,30 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
         }),
     ),
   );
-  yield* runClient(
-    {
-      host: endpoint.Address,
-      port: endpoint.Port,
-      username: input.news.adminUsername,
-      password: rootPassword,
-    },
-    ["ACL", "SAVE"],
-  ).pipe(
+  // One connection per Valkey server, named for it; rewritten each time so it follows the
+  // server's current address. Writing it changes no password.
+  yield* input.openBao.configureValkey({
+    name: input.news.server,
+    host: endpoint.Address,
+    port: endpoint.Port,
+    username: admin.username,
+    password: admin.password,
+  });
+  // Writing a new static role gives its user a password at once. A running app holds the
+  // current one (static-creds lives as long as the rotation period), so an existing role is left
+  // alone unless its user was just created: then only a rotation gives that user OpenBao's password.
+  const roleExists = yield* input.openBao.staticRoleExists(input.news.keyPrefix);
+  if (!roleExists) {
+    yield* input.openBao.writeStaticRole({
+      name: input.news.keyPrefix,
+      connection: input.news.server,
+      username: input.news.resourceName,
+      rotationPeriod,
+    });
+  } else if (userIsNew) {
+    yield* input.openBao.rotateStaticRole(input.news.keyPrefix);
+  }
+  yield* runClient(admin, ["ACL", "SAVE"]).pipe(
     Effect.mapError(
       () =>
         new ValkeyAccessError({
@@ -213,6 +235,52 @@ const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
     ),
   );
   return attributes(input.id, input.news);
+});
+
+/** Drops the stage's static role, then its ACL user, and saves, so a restart cannot bring it back. */
+export const revoke = Effect.fn("ValkeyAccess.revoke")(function* (input: {
+  readonly olds: ValkeyAccessProps;
+  readonly nomad: typeof Nomad.Service;
+  readonly openBao: typeof OpenBao.Service;
+}) {
+  const { olds } = input;
+  const locations = yield* input.nomad.service(olds.server);
+  const endpoint = yield* Option.match(Arr.head(locations), {
+    onNone: () =>
+      Effect.fail(
+        new ValkeyAccessError({
+          operation: "find Valkey service for revocation",
+          target: olds.server,
+        }),
+      ),
+    onSome: Effect.succeed,
+  });
+  const storedRootPassword = yield* input.openBao.readAdminCredential(serverAdminPath(olds.server));
+  const rootPassword = yield* Option.match(storedRootPassword, {
+    onNone: () =>
+      Effect.fail(
+        new ValkeyAccessError({ operation: "read admin credential", target: olds.server }),
+      ),
+    onSome: Effect.succeed,
+  });
+  const admin = {
+    host: endpoint.Address,
+    port: endpoint.Port,
+    username: olds.adminUsername,
+    password: rootPassword,
+  };
+  yield* input.openBao.deleteStaticRole(olds.keyPrefix);
+  yield* runClient(admin, ["ACL", "DELUSER", olds.resourceName]).pipe(
+    Effect.mapError(
+      () => new ValkeyAccessError({ operation: "revoke ACL user", target: olds.resourceName }),
+    ),
+  );
+  yield* runClient(admin, ["ACL", "SAVE"]).pipe(
+    Effect.mapError(
+      () =>
+        new ValkeyAccessError({ operation: "persist ACL revocation", target: olds.resourceName }),
+    ),
+  );
 });
 
 export const ValkeyAccessProvider = () =>
@@ -256,66 +324,7 @@ export const ValkeyAccessProvider = () =>
               target: `${olds.server}/${olds.resourceName}`,
               action: "delete",
             },
-            Effect.gen(function* () {
-              const locations = yield* nomad.service(olds.server);
-              const endpoint = yield* Option.match(Arr.head(locations), {
-                onNone: () =>
-                  Effect.fail(
-                    new ValkeyAccessError({
-                      operation: "find Valkey service for revocation",
-                      target: olds.server,
-                    }),
-                  ),
-                onSome: Effect.succeed,
-              });
-              const storedRootPassword = yield* openBao.readAdminCredential(
-                serverAdminPath(olds.server),
-              );
-              const rootPassword = yield* Option.match(storedRootPassword, {
-                onNone: () =>
-                  Effect.fail(
-                    new ValkeyAccessError({
-                      operation: "read admin credential",
-                      target: olds.server,
-                    }),
-                  ),
-                onSome: Effect.succeed,
-              });
-              yield* runClient(
-                {
-                  host: endpoint.Address,
-                  port: endpoint.Port,
-                  username: olds.adminUsername,
-                  password: rootPassword,
-                },
-                ["ACL", "DELUSER", olds.resourceName],
-              ).pipe(
-                Effect.mapError(
-                  () =>
-                    new ValkeyAccessError({
-                      operation: "revoke ACL user",
-                      target: olds.resourceName,
-                    }),
-                ),
-              );
-              yield* runClient(
-                {
-                  host: endpoint.Address,
-                  port: endpoint.Port,
-                  username: olds.adminUsername,
-                  password: rootPassword,
-                },
-                ["ACL", "SAVE"],
-              ).pipe(
-                Effect.mapError(
-                  () =>
-                    new ValkeyAccessError({
-                      operation: "persist ACL revocation",
-                      target: olds.resourceName,
-                    }),
-                ),
-              );
-            }),
+            revoke({ olds, nomad, openBao }),
           );
         }),
       });

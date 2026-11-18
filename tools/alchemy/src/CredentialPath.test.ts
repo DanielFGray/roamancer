@@ -54,8 +54,10 @@ const garageDiff = (credentialPath: string) => {
 
 describe("a credential path stored by an older runner", () => {
   it("updates a Valkey user whose stored path is not the stage's", async () => {
-    assert.deepEqual(await valkeyDiff("secret/data/valkey/giglist_staged"), { action: "update" });
-    assert.equal(await valkeyDiff("platform/data/stages/giglist-staged/valkey"), undefined);
+    assert.deepEqual(await valkeyDiff("platform/data/stages/giglist-staged/valkey"), {
+      action: "update",
+    });
+    assert.equal(await valkeyDiff("database/static-creds/giglist-staged"), undefined);
   });
 
   it("updates a Garage key whose stored path is not the stage's", async () => {

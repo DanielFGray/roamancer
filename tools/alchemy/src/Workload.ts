@@ -53,8 +53,10 @@ export const requiredExtraClaims = {
  * ends every name below, and names hold neither, so app `foo` never matches app `foo-bar`.
  */
 export const platformMount = "platform";
-export const stageCredentialPath = (stage: string, name: "valkey" | "garage") =>
+export const stageCredentialPath = (stage: string, name: "garage") =>
   `${platformMount}/data/stages/${stage}/${name}`;
+/** A stage's Valkey login: the static role OpenBao's database engine keeps for its ACL user. */
+export const valkeyCredentialPath = (stage: string) => `database/static-creds/${stage}`;
 export const serverAdminPath = (server: string) => `${platformMount}/data/servers/${server}`;
 
 /** The OpenBao database role a stage's login comes from. Postgres never sees this name. */

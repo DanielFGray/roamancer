@@ -9,6 +9,7 @@ import {
   platformMount,
   platformRole,
   platformStagePrefix,
+  valkeyCredentialPath,
   workloadAuthMount,
 } from "../Workload.ts";
 
@@ -56,6 +57,7 @@ const workloadPolicies = (accessor: string) => {
   const stagePaths = [
     read(`${platformMount}/data/stages/${claim("stage")}/*`),
     read(`database/creds/${claim("stage")}.*`),
+    read(valkeyCredentialPath(claim("stage"))),
   ];
   return {
     [appRole]: [
@@ -98,7 +100,7 @@ const workloadRoleBody = (role: typeof appRole | typeof platformRole) => ({
 /**
  * The runner token's policy, and the name of the token role that mints it. It deploys every
  * stage, but it cannot write a policy, a token role or an auth role, so it cannot grant itself
- * more than this. The runner's client sends no DELETE.
+ * more than this. Its only DELETE is a database static role.
  */
 export const runnerName = "alchemy-runner";
 const runnerPolicy = [
@@ -109,6 +111,8 @@ const runnerPolicy = [
   `path "database/config/*" { capabilities = ["create", "read", "update"] }`,
   `path "database/roles/*" { capabilities = ["create", "read", "update"] }`,
   `path "database/creds/*" { capabilities = ["read"] }`,
+  `path "database/static-roles/*" { capabilities = ["create", "read", "update", "delete"] }`,
+  `path "database/rotate-role/*" { capabilities = ["update"] }`,
   `path "sys/leases/revoke" { capabilities = ["update"] }`,
 ].join("\n");
 

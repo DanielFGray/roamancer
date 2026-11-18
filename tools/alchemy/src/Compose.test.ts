@@ -57,7 +57,7 @@ const makeConstructors = () => {
       valkeyAccessCalls.push({ id, props });
       return declare(id, {
         id: `${id}-va`,
-        credentialPath: `platform/data/stages/${props.keyPrefix}/valkey`,
+        credentialPath: `database/static-creds/${props.keyPrefix}`,
       });
     },
     TailscaleServe: (id: string, props: TailscaleServeProps) => {
@@ -182,7 +182,7 @@ describe("Compose", () => {
       > => s._tag === "ValkeyCredentials",
     );
     assert.ok(vkSecret);
-    assert.equal(vkSecret.credentialPath, "platform/data/stages/app-needs/valkey");
+    assert.equal(vkSecret.credentialPath, "database/static-creds/app-needs");
     if (vkSecret.url !== undefined) {
       assert.equal(vkSecret.url.server, "valkey");
     }

@@ -43,10 +43,6 @@ const DatabaseConfig = S.Struct({
     connection_details: S.Struct({ connection_url: S.String }),
   }),
 });
-const ValkeyCredentials = S.Struct({
-  username: S.String,
-  password: S.String,
-});
 const AdminCredential = S.Struct({ password: S.String });
 const MountAccessor = S.Struct({ accessor: S.String });
 // A policy or role as OpenBao reads it back; login compares the fields setup wrote.
@@ -175,6 +171,20 @@ type WriteBody =
       readonly password_authentication: "scram-sha-256";
     }
   | {
+      readonly plugin_name: "redis-database-plugin";
+      readonly allowed_roles: string;
+      readonly host: string;
+      readonly port: number;
+      readonly username: string;
+      readonly password: string;
+      readonly tls: boolean;
+    }
+  | {
+      readonly db_name: string;
+      readonly username: string;
+      readonly rotation_period: string;
+    }
+  | {
       readonly db_name: string;
       readonly creation_statements: string;
       readonly revocation_statements: string;
@@ -202,20 +212,33 @@ export class OpenBao extends Context.Service<
       path: string,
       key: string,
     ) => Effect.Effect<Redacted.Redacted<string>, OpenBaoError>;
-    readonly readValkeyCredentials: (path: string) => Effect.Effect<
-      Option.Option<{
-        readonly username: string;
-        readonly password: Redacted.Redacted<string>;
-      }>,
-      OpenBaoError
-    >;
     readonly readAdminCredential: (
       path: string,
     ) => Effect.Effect<Option.Option<Redacted.Redacted<string>>, OpenBaoError>;
-    readonly writeValkeyCredentials: (
-      path: string,
-      credentials: typeof ValkeyCredentials.Type,
-    ) => Effect.Effect<void, OpenBaoError>;
+    /** Points the database engine's connection `name` at a Valkey server, as its admin user. */
+    readonly configureValkey: (connection: {
+      readonly name: string;
+      readonly host: string;
+      readonly port: number;
+      readonly username: string;
+      readonly password: Redacted.Redacted<string>;
+    }) => Effect.Effect<void, OpenBaoError>;
+    /**
+     * Makes OpenBao own the password of the existing ACL user `username` on `connection`, readable
+     * at `database/static-creds/<name>`. OpenBao replaces the password as the role is written.
+     */
+    readonly writeStaticRole: (role: {
+      readonly name: string;
+      readonly connection: string;
+      readonly username: string;
+      readonly rotationPeriod: string;
+    }) => Effect.Effect<void, OpenBaoError>;
+    /** Whether OpenBao holds the static role `name`. */
+    readonly staticRoleExists: (name: string) => Effect.Effect<boolean, OpenBaoError>;
+    /** Gives the static role a new password now; the caller persists it (Valkey's `ACL SAVE`). */
+    readonly rotateStaticRole: (name: string) => Effect.Effect<void, OpenBaoError>;
+    /** Removes the static role; the database user it named stays. */
+    readonly deleteStaticRole: (name: string) => Effect.Effect<void, OpenBaoError>;
     readonly readPostgresConnectionUrl: (
       name: string,
     ) => Effect.Effect<Option.Option<string>, OpenBaoError>;
@@ -280,7 +303,7 @@ export class OpenBao extends Context.Service<
       const request = Effect.fn("OpenBao.request")(function* (
         operation: string,
         target: string,
-        method: "GET" | "POST" | "PUT",
+        method: "GET" | "POST" | "PUT" | "DELETE",
         path: string,
         body?: WriteBody,
       ) {
@@ -397,42 +420,73 @@ export class OpenBao extends Context.Service<
         return { username: lease.data.username, password: Redacted.make(lease.data.password) };
       });
 
-      const readValkeyCredentials = Effect.fn("OpenBao.readValkeyCredentials")(function* (
-        path: string,
-      ) {
-        const found = yield* getOptional("read credentials", path);
-        if (Option.isNone(found)) return Option.none();
-        const value = yield* HttpClientResponse.schemaBodyJson(KvValue)(found.value).pipe(
-          Effect.mapError(
-            () =>
-              new OpenBaoError({
-                operation: "decode credentials",
-                target: path,
-              }),
-          ),
+      const configureValkey = Effect.fn("OpenBao.configureValkey")(function* (connection: {
+        readonly name: string;
+        readonly host: string;
+        readonly port: number;
+        readonly username: string;
+        readonly password: Redacted.Redacted<string>;
+      }) {
+        yield* request(
+          "configure Valkey connection",
+          connection.name,
+          "POST",
+          `database/config/${encodeURIComponent(connection.name)}`,
+          {
+            plugin_name: "redis-database-plugin",
+            allowed_roles: "*",
+            host: connection.host,
+            port: connection.port,
+            username: connection.username,
+            password: Redacted.value(connection.password),
+            tls: false,
+          },
         );
-        const credentials = yield* S.decodeUnknownEffect(ValkeyCredentials)(value.data.data).pipe(
-          Effect.mapError(
-            () =>
-              new OpenBaoError({
-                operation: "decode credentials",
-                target: path,
-              }),
-          ),
-        );
-        return Option.some({
-          username: credentials.username,
-          password: Redacted.make(credentials.password),
-        });
       });
 
-      const writeValkeyCredentials = Effect.fn("OpenBao.writeValkeyCredentials")(function* (
-        path: string,
-        credentials: typeof ValkeyCredentials.Type,
-      ) {
-        yield* request("write credentials", path, "PUT", path, {
-          data: credentials,
-        });
+      const writeStaticRole = Effect.fn("OpenBao.writeStaticRole")(function* (role: {
+        readonly name: string;
+        readonly connection: string;
+        readonly username: string;
+        readonly rotationPeriod: string;
+      }) {
+        yield* request(
+          "write static role",
+          role.name,
+          "POST",
+          `database/static-roles/${encodeURIComponent(role.name)}`,
+          {
+            db_name: role.connection,
+            username: role.username,
+            rotation_period: role.rotationPeriod,
+          },
+        );
+      });
+
+      const staticRoleExists = Effect.fn("OpenBao.staticRoleExists")(function* (name: string) {
+        const found = yield* getOptional(
+          "read static role",
+          `database/static-roles/${encodeURIComponent(name)}`,
+        );
+        return Option.isSome(found);
+      });
+
+      const rotateStaticRole = Effect.fn("OpenBao.rotateStaticRole")(function* (name: string) {
+        yield* request(
+          "rotate static role",
+          name,
+          "POST",
+          `database/rotate-role/${encodeURIComponent(name)}`,
+        );
+      });
+
+      const deleteStaticRole = Effect.fn("OpenBao.deleteStaticRole")(function* (name: string) {
+        yield* request(
+          "delete static role",
+          name,
+          "DELETE",
+          `database/static-roles/${encodeURIComponent(name)}`,
+        );
       });
 
       const readAdminCredential = Effect.fn("OpenBao.readAdminCredential")(function* (
@@ -668,8 +722,11 @@ export class OpenBao extends Context.Service<
         checkToken,
         configureAccess,
         readKv,
-        readValkeyCredentials,
-        writeValkeyCredentials,
+        configureValkey,
+        writeStaticRole,
+        staticRoleExists,
+        rotateStaticRole,
+        deleteStaticRole,
         readAdminCredential,
         readPostgresConnectionUrl,
         postgresLogin,
