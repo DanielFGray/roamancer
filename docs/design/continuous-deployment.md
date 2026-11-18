@@ -28,6 +28,8 @@ An app with no repository on the control host is never released: a push to `main
 
 `ops promote` is the promotion. It merges `develop` into `main` and, when `migrations/current/` holds SQL, commits that migration (`build(db): commit migration`), because production applies committed migrations only. When `current/` is empty, a fast-forward gives `main` the staged tree, so the release reuses the staged image and its signoff and builds nothing.
 
+A service's `migrate` step may declare `staged: { command?, args? }`, the command its staged copy runs instead of `command` and `args` (each key falls back to the live value). The live release ignores `staged`, and the rendered staged job carries a plain step. An app uses it to apply SQL that is not committed yet: dfg.rocks would declare a script that runs `graphile-migrate migrate` and then `graphile-migrate watch --once`, so the copy applies `migrations/current/` that `develop` holds until `ops promote` commits it. SQL in `current/` must be idempotent, because the copy applies it again on each deploy. After an edit to `current/`, run `ops discard <app>`: it re-copies the staged databases, because the tool does not undo the earlier `current/`. The platform runs the declared command and knows nothing of the tool behind it.
+
 `ops discard <app>` destroys the staged copy and its database copies. Deleting `develop` only stops updates, so content edited in the stage survives it. After a discard, the next new tree on `develop` makes a new staged copy, whose databases copy production again. An app whose services write a host volume cannot be staged yet; its `develop` push records the refusal as a failed try.
 
 ### Repositories on the control host

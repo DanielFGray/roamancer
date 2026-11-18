@@ -288,12 +288,19 @@ export type ExpandedSecretReference = typeof ExpandedSecretReference.Type;
  * A step that runs to completion in the service image before the service starts, with its own
  * secrets. The secrets field itself is a parameter: a cartridge file may leave it out, so the
  * cartridge schema decodes an absent list as empty, while the runtime schemas Compose builds
- * keep it optional and drop a list that resolves to nothing.
+ * keep it optional and drop a list that resolves to nothing. `staged` is the command a staged
+ * copy runs in place of `command` and `args`; a live release never reads it.
  */
 const migrateStep = <S extends S.Constraint>(secrets: S) =>
   S.Struct({
     command: S.optionalKey(S.String),
     args: S.optionalKey(S.Array(S.String)),
+    staged: S.optionalKey(
+      S.Struct({
+        command: S.optionalKey(S.String),
+        args: S.optionalKey(S.Array(S.String)),
+      }),
+    ),
     secrets,
   });
 

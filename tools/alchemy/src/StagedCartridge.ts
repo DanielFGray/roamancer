@@ -165,13 +165,24 @@ const stagedSecret = (
     ? { ...secret, database: derived.database(secret.database) }
     : secret;
 
+/**
+ * The migrate step of the copy. It runs `staged.command` and `staged.args` where the cartridge
+ * declares them, each falling back to the live value, and carries no `staged` key itself, so
+ * the rendered job has a plain step.
+ */
 const stagedMigrate = (
   migrate: Exclude<CartridgeJob["migrate"], undefined>,
   derived: DerivedNames,
-) => ({
-  ...migrate,
-  secrets: migrate.secrets.map((secret) => stagedSecret(secret, derived)),
-});
+) => {
+  // Spreading `staged` replaces only the keys it declares, so a key neither side sets stays
+  // absent rather than present and undefined, which the job schemas refuse.
+  const { staged, ...live } = migrate;
+  return {
+    ...live,
+    ...staged,
+    secrets: live.secrets.map((secret) => stagedSecret(secret, derived)),
+  };
+};
 
 /**
  * One environment entry of the copy. A database role entry follows its database's rename, so

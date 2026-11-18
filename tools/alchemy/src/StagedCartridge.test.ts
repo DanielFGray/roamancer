@@ -459,6 +459,72 @@ describe("staged cartridge", () => {
     assert.equal(error.volume, "noneuclid-data");
   });
 
+  describe("migrate step", () => {
+    const withMigrate = (migrate: object) =>
+      S.decodeUnknownSync(Cartridge)({
+        apiVersion: "roamancer/v2",
+        name: "giglist",
+        postgres: [{ database: "giglist" }],
+        services: [
+          {
+            name: "giglist-api",
+            image: "img",
+            hostPort: "dynamic",
+            containerPort: 3000,
+            cpu: 100,
+            memoryMB: 128,
+            networkMode: "bridge",
+            environment: [],
+            connections: [],
+            migrate,
+          },
+        ],
+      });
+
+    const liveMigrate = (cartridge: Cartridge) => {
+      const job = expand(cartridge).find((resource) => resource._tag === "NomadService");
+      assert.ok(job && job._tag === "NomadService");
+      return job.service.migrate;
+    };
+
+    it("runs the staged command and args in the copy, and drops the staged key", async () => {
+      const copy = await stage(
+        withMigrate({
+          command: "bun",
+          args: ["run", "migrate"],
+          staged: { args: ["run", "migrate:staged"] },
+        }),
+      );
+      assert.deepEqual(copy.services[0].migrate, {
+        command: "bun",
+        args: ["run", "migrate:staged"],
+        secrets: [],
+      });
+    });
+
+    it("runs the live command in the copy when the step declares no staged one", async () => {
+      const copy = await stage(withMigrate({ command: "bun", args: ["run", "migrate"] }));
+      assert.deepEqual(copy.services[0].migrate, {
+        command: "bun",
+        args: ["run", "migrate"],
+        secrets: [],
+      });
+    });
+
+    it("keeps the live release on command and args", () => {
+      const migrate = liveMigrate(
+        withMigrate({
+          command: "bun",
+          args: ["run", "migrate"],
+          staged: { command: "sh", args: ["staged.sh"] },
+        }),
+      );
+      assert.equal(migrate?.command, "bun");
+      assert.deepEqual(migrate?.args, ["run", "migrate"]);
+      assert.ok(migrate && !("staged" in migrate));
+    });
+  });
+
   it("reads a stage name back to its base cartridge", () => {
     assert.deepEqual(baseName("giglist-staged"), Option.some("giglist"));
     assert.deepEqual(baseName("giglist"), Option.none());
