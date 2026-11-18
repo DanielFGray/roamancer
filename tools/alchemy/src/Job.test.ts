@@ -243,7 +243,7 @@ describe("Nomad workload rendering", () => {
         {
           _tag: "ValkeyCredentials",
           access: "proof_cache",
-          credentialPath: "platform/data/stages/proof-app/valkey",
+          credentialPath: "database/static-creds/proof-app",
           usernameEnv: "VALKEY_USER",
           passwordEnv: "VALKEY_PASSWORD",
         },
@@ -273,9 +273,9 @@ describe("Nomad workload rendering", () => {
     assert.match(task.Templates[1].EmbeddedTmpl, /database\/creds\/alchemy-proof-app-database/);
     assert.match(task.Templates[1].EmbeddedTmpl, /PGUSER=.*\.Data\.username/);
     assert.match(task.Templates[1].EmbeddedTmpl, /PGPASSWORD=.*\.Data\.password/);
-    assert.match(task.Templates[1].EmbeddedTmpl, /platform\/data\/stages\/proof-app\/valkey/);
-    assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_USER=.*\.Data\.data\.username/);
-    assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_PASSWORD=.*\.Data\.data\.password/);
+    assert.match(task.Templates[1].EmbeddedTmpl, /database\/static-creds\/proof-app/);
+    assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_USER=.*\.Data\.username/);
+    assert.match(task.Templates[1].EmbeddedTmpl, /VALKEY_PASSWORD=.*\.Data\.password/);
   });
 
   it("assembles a PostgreSQL URL from the dynamic credential and the server address", () => {
@@ -329,7 +329,7 @@ describe("Nomad workload rendering", () => {
         {
           _tag: "ValkeyCredentials",
           access: "proof_cache",
-          credentialPath: "platform/data/stages/proof-app/valkey",
+          credentialPath: "database/static-creds/proof-app",
           usernameEnv: "VALKEY_USER",
           passwordEnv: "VALKEY_PASSWORD",
           url: { env: "VALKEY_URL", server: "shared-valkey" },
@@ -340,7 +340,7 @@ describe("Nomad workload rendering", () => {
     const task = toJobSpec(job, "ProofStack/app").TaskGroups[0].Tasks[0];
     const template = task.Templates[0].EmbeddedTmpl;
 
-    assert.match(template, /\{\{- \$username := \.Data\.data\.username \}\}/);
+    assert.match(template, /\{\{- \$username := \.Data\.username \}\}/);
     assert.match(template, /\{\{- range nomadService "shared-valkey" \}\}/);
     assert.match(
       template,

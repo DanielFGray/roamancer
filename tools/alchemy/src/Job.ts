@@ -11,6 +11,9 @@ export const SecretPath = S.String.check(
   ),
 );
 const DatabaseCredentialPath = S.String.check(S.isPattern(/^database\/creds\/[A-Za-z0-9_.-]+$/));
+const ValkeyCredentialPath = S.String.check(
+  S.isPattern(/^database\/static-creds\/[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/),
+);
 export const SecretKey = S.String.check(S.isPattern(/^[A-Za-z0-9_-]+$/));
 // At least 32 bytes, as the platform's own admin passwords; 512 is far above any framework's need.
 export const GeneratedBytes = S.Number.check(
@@ -80,7 +83,7 @@ const ValkeyUrlReference = S.Struct({
 });
 const ValkeyCredentialsReference = S.TaggedStruct("ValkeyCredentials", {
   access: S.String.check(S.isPattern(/^[a-z][a-z0-9_]{0,39}$/)),
-  credentialPath: SecretPath,
+  credentialPath: ValkeyCredentialPath,
   usernameEnv: S.optionalKey(EnvironmentVariable),
   passwordEnv: S.optionalKey(EnvironmentVariable),
   url: S.optionalKey(ValkeyUrlReference),
@@ -399,8 +402,8 @@ const postgresUrlLines = (url: typeof PostgresUrlReference.Type) => [
 
 // ValkeyAccess and the admin credential hex-encode their passwords, so the URL needs no escaping.
 const valkeyUrlLines = (url: typeof ValkeyUrlReference.Type) => [
-  "{{- $username := .Data.data.username }}",
-  "{{- $password := .Data.data.password }}",
+  "{{- $username := .Data.username }}",
+  "{{- $password := .Data.password }}",
   '{{- range nomadService "' + url.server + '" }}',
   url.env +
     '={{ printf "redis://%s:%s@%s:%d" $username $password .Address .Port | toJSON }}' +
@@ -460,10 +463,10 @@ const toSecretTemplate = (secrets: ReadonlyArray<SecretReference>) => ({
             '{{- with secret "' + value.credentialPath + '" -}}',
             ...(value.usernameEnv === undefined
               ? []
-              : [value.usernameEnv + "={{ .Data.data.username | toJSON }}" + lineEnd]),
+              : [value.usernameEnv + "={{ .Data.username | toJSON }}" + lineEnd]),
             ...(value.passwordEnv === undefined
               ? []
-              : [value.passwordEnv + "={{ .Data.data.password | toJSON }}" + lineEnd]),
+              : [value.passwordEnv + "={{ .Data.password | toJSON }}" + lineEnd]),
             ...(value.url === undefined ? [] : valkeyUrlLines(value.url)),
             "{{- end }}",
           ].join("\n"),

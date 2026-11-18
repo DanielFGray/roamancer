@@ -36,9 +36,12 @@ export const unusedNomad = Nomad.of({
 
 export const unusedOpenBao = OpenBao.of({
   readKv: unused("OpenBao", "readKv"),
-  readValkeyCredentials: unused("OpenBao", "readValkeyCredentials"),
   readAdminCredential: unused("OpenBao", "readAdminCredential"),
-  writeValkeyCredentials: unused("OpenBao", "writeValkeyCredentials"),
+  configureValkey: unused("OpenBao", "configureValkey"),
+  writeStaticRole: unused("OpenBao", "writeStaticRole"),
+  staticRoleExists: unused("OpenBao", "staticRoleExists"),
+  rotateStaticRole: unused("OpenBao", "rotateStaticRole"),
+  deleteStaticRole: unused("OpenBao", "deleteStaticRole"),
   readPostgresConnectionUrl: unused("OpenBao", "readPostgresConnectionUrl"),
   postgresLogin: unused("OpenBao", "postgresLogin"),
   configurePostgres: unused("OpenBao", "configurePostgres"),

@@ -24,7 +24,7 @@ The code is `tools/alchemy/src/Workload.ts`.
 - `secret/` holds what belongs to an app: the keys the operator sets at `secret/data/<app>` and the generated keys at `secret/data/<app>/generated`. App cartridges keep their paths, so no app repository changes.
 - `platform/` (KV v2) holds what the runner owns:
   - `platform/data/servers/<server>`: each server's admin password.
-  - `platform/data/stages/<stage>/valkey` and `.../garage`: each stage's Valkey user and Garage key.
+  - `platform/data/stages/<stage>/garage`: each stage's Garage key. A stage's Valkey login is not in KV: see "A Valkey login is a static role".
   - `platform/data/stages/<platform stage>/<name>`: a platform stage's own secrets, such as `platform/data/stages/platform-observability/openobserve`.
 
 `openbao-platform.sh` enables `platform/` beside the other mounts.
@@ -42,10 +42,12 @@ path "secret/data/{{<a>.app}}"                 { capabilities = ["read"] }
 path "secret/data/{{<a>.app}}/*"               { capabilities = ["read"] }
 path "platform/data/stages/{{<a>.stage}}/*"    { capabilities = ["read"] }
 path "database/creds/{{<a>.stage}}.*"          { capabilities = ["read"] }
+path "database/static-creds/{{<a>.stage}}"     { capabilities = ["read"] }
 
 # platform-workload
 path "platform/data/stages/{{<a>.stage}}/*"    { capabilities = ["read"] }
 path "database/creds/{{<a>.stage}}.*"          { capabilities = ["read"] }
+path "database/static-creds/{{<a>.stage}}"     { capabilities = ["read"] }
 path "platform/data/servers/{{<a>.job}}"       { capabilities = ["read"] }
 ```
 
@@ -99,7 +101,21 @@ The login token ends after 720 hours without a login. OpenBao caps a period at t
 
 ### A moved credential path reaches existing state
 
-A Valkey user's and a Garage key's credential path come from code (`stageCredentialPath`), not from their props. Alchemy keeps a resource's stored output when its props do not change, so a deploy would give each job the old path. Each provider's `diff` therefore asks for an update when the stored path is not the one the code names now. The update writes the credential at the new path and gives that path to the jobs. A PostgreSQL database needs no such check: its credential role is a prop.
+A Valkey user's and a Garage key's credential path come from code (`valkeyCredentialPath`, `stageCredentialPath`), not from their props. Alchemy keeps a resource's stored output when its props do not change, so a deploy would give each job the old path. Each provider's `diff` therefore asks for an update when the stored path is not the one the code names now. The update writes the credential at the new path and gives that path to the jobs. A PostgreSQL database needs no such check: its credential role is a prop.
+
+### A Valkey login is a static role
+
+OpenBao's built-in `redis-database-plugin` keeps each stage's Valkey password. `Valkey.Access` (`ValkeyAccess.ts`) does this, per stage:
+
+1. `ACL SETUSER <user> on resetkeys resetchannels -@all <rules>` sets the stage's rules (key prefix `~<stage>:*`, the fixed command set) and leaves the password alone. Only a user that `ACL GETUSER` does not find gets a random password that nothing keeps.
+2. It writes `database/config/<server>` (one per Valkey server, as the server's admin user). It writes `database/static-roles/<stage>` only when OpenBao has no such role: writing a new role gives the user OpenBao's password at once. If the role exists but the user was just created, it calls `database/rotate-role/<stage>` instead.
+3. It runs `ACL SAVE`.
+
+A reconcile of an existing stage therefore keeps the password an app holds. This matters because `static-creds` has a TTL of the whole rotation period, so a Nomad template never re-reads it: a rotation under a running app would give every new connection WRONGPASS until the job restarted.
+
+The app reads `database/static-creds/<stage>` (`username`, `password`); the job's template reads `.Data.username` and `.Data.password`, as for PostgreSQL. The user name is stable: one user per stage.
+
+The plugin never runs `ACL SAVE`, and Valkey loads `--aclfile`, so a rotation that nothing saves is lost at the next Valkey restart. The runner therefore saves after each rotation it starts, and the role's `rotation_period` is 87600 hours so OpenBao never rotates alone. Deleting the stage removes the static role (which leaves the user), then `ACL DELUSER` and `ACL SAVE`. Findings and commands: `docs/research/openbao-valkey-plugin.md`.
 
 ### The job token's policy
 
@@ -112,10 +128,12 @@ path "platform/metadata/*" { capabilities = ["read"] }
 path "database/config/*"   { capabilities = ["create", "read", "update"] }
 path "database/roles/*"    { capabilities = ["create", "read", "update"] }
 path "database/creds/*"    { capabilities = ["read"] }
+path "database/static-roles/*" { capabilities = ["create", "read", "update", "delete"] }
+path "database/rotate-role/*"  { capabilities = ["update"] }
 path "sys/leases/revoke"   { capabilities = ["update"] }
 ```
 
-The runner's OpenBao client sends only GET, POST and PUT, so no `delete` is granted. `auth/token/lookup-self` comes from the `default` policy.
+The runner's OpenBao client sends one DELETE: removing a database static role, so only `database/static-roles/*` grants `delete`. `auth/token/lookup-self` comes from the `default` policy.
 
 ## What each holder can reach
 
@@ -158,6 +176,7 @@ The seal key sits on disk (`nixos/cynic/openbao.nix`), not in KV, so all-KV read
 - `alchemy-runner openbao-setup` and `secret list`, run against a dev OpenBao on port 8200 after `openbao-platform.sh`: setup with a child of root, revoke the child, then list secrets with the printed login token. A wrong login token gets the error that names setup. `openbao-platform.sh` ran twice with a stand-in JWKS server on port 4646; without one, OpenBao refuses the `jwks_url` write.
 - `tools/alchemy/src/DbQuery.test.ts`: with a runner token minted by the login token, the runner writes the database engine and a `<stage>.<database>.<login>` role, gets a real PostgreSQL login from it, and revokes the login.
 - `tools/alchemy/src/CredentialPath.test.ts`: a Valkey user or Garage key whose stored path is the old one plans an update.
+- `tools/alchemy/src/ValkeyAccess.test.ts`, against a dev OpenBao and a `valkey/valkey:8.1.3` container: a stage's access gives a `static-creds` login that works inside its key prefix only, a later reconcile keeps the same password, a rules change keeps it too, and a user dropped from Valkey gets OpenBao's password again, `ACL SAVE` has written the ACL file, and delete removes the role and the user.
 - `Workload.test.ts`, `DbQuery.test.ts`, `OpenBao.test.ts` and `GeneratedSecret.test.ts` pass on OpenBao 2.6.4, cynic's release, and on 2.7.1.
 - Each test failed when a policy path or the platform bound claim was widened, when setup kept the older login token, or when login skipped the read-back, so each one checks what it claims.
 

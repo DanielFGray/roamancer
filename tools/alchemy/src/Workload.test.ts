@@ -97,6 +97,7 @@ describe("workload access against OpenBao", () => {
         "secret/data/foo/generated",
         "platform/data/stages/foo/valkey",
         "database/creds/foo.foo.api",
+        "database/static-creds/foo",
       ],
       deny: [
         "secret/data/foo-bar",
@@ -105,6 +106,8 @@ describe("workload access against OpenBao", () => {
         "platform/data/stages/foo-staged/valkey",
         "database/creds/foo-bar.foo_bar.api",
         "database/creds/foo-staged.foo_staged.api",
+        "database/static-creds/foo-bar",
+        "database/static-creds/foo-staged",
         "platform/data/servers/foo",
       ],
     });
@@ -117,8 +120,13 @@ describe("workload access against OpenBao", () => {
         "secret/data/foo/generated",
         "platform/data/stages/foo-staged/valkey",
         "database/creds/foo-staged.foo_staged.migration",
+        "database/static-creds/foo-staged",
       ],
-      deny: ["platform/data/stages/foo/valkey", "database/creds/foo.foo.api"],
+      deny: [
+        "platform/data/stages/foo/valkey",
+        "database/creds/foo.foo.api",
+        "database/static-creds/foo",
+      ],
     });
   });
 
@@ -183,6 +191,8 @@ describe("workload access against OpenBao", () => {
       "secret/data/foo",
       "platform/data/servers/postgres",
       "database/roles/foo.foo.api",
+      "database/static-roles/foo",
+      "database/rotate-role/foo",
       "sys/policies/acl/app-workload",
       `auth/${workloadAuthMount}/role/app-workload`,
       "auth/token/roles/anything",
@@ -196,6 +206,13 @@ describe("workload access against OpenBao", () => {
     assert.deepEqual(capabilities["secret/data/foo"], ["create", "read", "update"]);
     assert.deepEqual(capabilities["platform/data/servers/postgres"], ["create", "read", "update"]);
     assert.deepEqual(capabilities["database/roles/foo.foo.api"], ["create", "read", "update"]);
+    assert.deepEqual(capabilities["database/static-roles/foo"], [
+      "create",
+      "delete",
+      "read",
+      "update",
+    ]);
+    assert.deepEqual(capabilities["database/rotate-role/foo"], ["update"]);
     for (const path of [
       "sys/policies/acl/app-workload",
       `auth/${workloadAuthMount}/role/app-workload`,
