@@ -5,7 +5,7 @@ import * as Exec from "../Exec.ts";
 import { OpsError } from "../Exec.ts";
 
 export const devValkeyName = "ops-dev-valkey";
-const DevValkeyPort = S.NumberFromString.check(
+export const LoopbackPort = S.NumberFromString.check(
   S.isInt(),
   S.isGreaterThanOrEqualTo(1),
   S.isLessThanOrEqualTo(65535),
@@ -44,7 +44,7 @@ export const ensureDevValkey = Effect.fn("devdb.ensureDevValkey")(function* () {
 
   const address = yield* Exec.output("docker", ["port", devValkeyName, "6379/tcp"]);
   const portText = address.trim().replace(/^127\.0\.0\.1:/, "");
-  return yield* S.decodeUnknownEffect(DevValkeyPort)(portText).pipe(
+  return yield* S.decodeUnknownEffect(LoopbackPort)(portText).pipe(
     Effect.mapError(
       () =>
         new OpsError({

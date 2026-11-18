@@ -60,8 +60,8 @@ export class Site extends Context.Service<Site>()("ops/Site", {
 
     /**
      * The LAN address of the node in `[devdb] node`, where Nomad binds the dev Postgres
-     * server's host port; the control host when the table is absent. The dev database
-     * tunnel forwards to it through the control host. NixOS reads the same setting to put
+     * server's host port; the control host when the table is absent. `ops dev db import`
+     * forwards to it through the control host. NixOS reads the same setting to put
      * the dev server's volume on that node, which pins the server there.
      */
     const devDbAddress = Effect.gen(function* () {
