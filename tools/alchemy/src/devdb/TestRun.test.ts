@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import * as Effect from "effect/Effect";
-import { runTests, testLockPath, withTestLock } from "./TestRun.ts";
+import { runTests, testLockPath, tryLock, withTestLock } from "./TestRun.ts";
 
 const homes: string[] = [];
 const home = () => {
@@ -79,5 +79,27 @@ describe("ops dev db test", () => {
     assert.equal(await run({ home: dir, command: "sh", args: ["-c", "exit 7"] }), 7);
     assert.equal(await run({ home: dir, command: "sh", args: ["-c", "exit 0"] }), 0);
     assert.equal(fs.existsSync(testLockPath(dir, "giglist")), true);
+  });
+
+  it("reports a lock held through another descriptor without waiting", async () => {
+    const file = path.join(home(), "held.lock");
+    const first = fs.openSync(file, "a");
+    const second = fs.openSync(file, "a");
+    try {
+      assert.equal(await Effect.runPromise(tryLock(first, file)), true);
+      assert.equal(await Effect.runPromise(tryLock(second, file)), false);
+    } finally {
+      fs.closeSync(first);
+      fs.closeSync(second);
+    }
+  });
+
+  it("fails with the errno and the lock file when flock fails for another reason", async () => {
+    const file = path.join(home(), "closed.lock");
+    const fd = fs.openSync(file, "a");
+    fs.closeSync(fd);
+    const error = await Effect.runPromise(Effect.flip(tryLock(fd, file)));
+    assert.equal(error._tag, "OpsError");
+    assert.equal(error.message, `flock of ${file} failed with errno 9`);
   });
 });
