@@ -79,13 +79,21 @@ each `<db>_dev` of the cartridge it:
 2. Opens an SSH forward from a random loopback port through the control host to the dev
    server, signs in as the database's migration login with the same password the local cluster
    uses, and counts the rows of every user table. The forward lives only while the import runs.
-3. Dumps with the image's own `pg_dump` (custom format), leaving out the schemas extensions
-   install into, whose tables a non-superuser cannot read.
+   The login is no superuser and cannot bypass row-level security, so the import refuses a
+   table with security enabled (forced, or not owned by the login's roles) unless a permissive
+   policy for the login admits every row (`USING (true)`) and no restrictive policy applies.
+   Otherwise the dump and the counts would both leave hidden rows out and agree with each other.
+3. Dumps with the image's own `pg_dump` (custom format) with `--enable-row-security`, leaving
+   out the schemas extensions install into, whose tables a non-superuser cannot read.
 4. Restores with the image's `pg_restore` as the migration login, without the extension,
    database-comment and superuser-owned entries, which `up` already created or a dev login
    cannot create. Owners come from the login's default role, so objects belong to the owner role.
    Import prints each left-out entry that is not an extension's, because the counts check
-   tables only.
+   tables only. The restore runs in three steps: `pre-data` (tables, functions), the data as a
+   script run by `psql` in one transaction, then `post-data` (indexes, constraints, triggers,
+   policies). `pg_restore` loads with an empty `search_path`, so a stored generated column
+   whose function names an extension's type without a schema (`citext[]`) fails to compute;
+   the script has that one statement removed and runs under the database's default path.
 5. Counts rows again on the local side and fails on any difference. Counts exclude tables an
    extension owns.
 

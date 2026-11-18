@@ -50,7 +50,7 @@ const request = Effect.runPromise(
       postgres: [
         {
           database: "giglist",
-          extensions: ["pgcrypto", "pgsodium", "vector"],
+          extensions: ["citext", "pgcrypto", "pgsodium", "vector"],
           shadow: true,
           test: true,
           logins: {
@@ -111,7 +111,7 @@ describe("local dev cluster", { skip: !haveImage }, () => {
     );
     assert.deepEqual(
       extensions.map((row) => row.name),
-      ["pgcrypto", "pgsodium", "plpgsql", "vector"],
+      ["citext", "pgcrypto", "pgsodium", "plpgsql", "vector"],
     );
 
     // A later call sets the stored password again, on the container that is already there.
@@ -194,6 +194,61 @@ describe("local dev cluster", { skip: !haveImage }, () => {
       ],
     );
     await assert.rejects(copy(), { message: /already has 2 tables/ });
+  });
+
+  describe("a database the dump cannot read plainly", () => {
+    const seed = (statements: ReadonlyArray<string>) =>
+      query(as(source.port, migration, "giglist_dev"), (sql) =>
+        Effect.forEach(statements, (statement) => sql.unsafe(statement), { discard: true }).pipe(
+          Effect.as([]),
+        ),
+      );
+    const copy = () =>
+      Effect.runPromise(
+        copyDatabase({
+          database: "giglist_dev",
+          source: migrationLogin("giglist_dev", source.port, passwords),
+          target: migrationLogin("giglist_dev", target.port, passwords),
+          settings: target,
+        }).pipe(Effect.provide(BunServices.layer)),
+      );
+
+    it("refuses a forced row-level security table whose policy hides rows from the login", async () => {
+      const to = await start(target, "admin-three");
+      await Effect.runPromise(
+        runDevDbAction(await request, { _tag: "Reset", database: "giglist_dev" }, to.adminLayer),
+      );
+      await seed([
+        "CREATE TABLE public.comments (id int PRIMARY KEY, user_id int)",
+        "INSERT INTO public.comments VALUES (1, 1), (2, 2)",
+        "ALTER TABLE public.comments ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE public.comments FORCE ROW LEVEL SECURITY",
+        "CREATE POLICY mine ON public.comments FOR ALL TO giglist_dev_owner USING (user_id = 1)",
+      ]);
+      await assert.rejects(copy(), { message: /row-level security.*comments/s });
+    });
+
+    it("copies a forced row-level security table the login sees whole, and a generated column that names an extension's type", async () => {
+      await seed([
+        "DROP POLICY mine ON public.comments",
+        "CREATE POLICY owner_all ON public.comments FOR ALL TO giglist_dev_owner USING (true) WITH CHECK (true)",
+        "CREATE FUNCTION app.tags(body text) RETURNS citext[] LANGUAGE plpgsql IMMUTABLE AS $$ declare result citext[] := '{}'::citext[]; begin return result || ARRAY[body::citext]; end $$",
+        "CREATE TABLE app.tagged (id int PRIMARY KEY, body text, tags citext[] GENERATED ALWAYS AS (app.tags(body)) STORED)",
+        "INSERT INTO app.tagged (id, body) VALUES (1, 'x'), (2, 'y')",
+      ]);
+      await copy();
+      const rows = await query<{ readonly check: string }>(
+        as(target.port, migration, "giglist_dev"),
+        (sql) => sql`
+          SELECT 'comments ' || count(*) AS check FROM public.comments
+          UNION ALL SELECT 'tags ' || string_agg(tags::text, ',' ORDER BY id) FROM app.tagged
+        `,
+      );
+      assert.deepEqual(
+        rows.map((row) => row.check),
+        ["comments 2", "tags {x},{y}"],
+      );
+    });
   });
 
   it("lets two commands start the same cluster at once", async () => {

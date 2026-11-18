@@ -72,6 +72,43 @@ const extensionSchemas = Effect.fn("devdb.extensionSchemas")(function* () {
   return rows.map((row) => row.schema);
 });
 
+/**
+ * The tables whose row-level security can hide rows from the signed-in login. The login is no
+ * superuser and has no BYPASSRLS, so on a table with security enabled it sees only what a
+ * policy shows it: always on a table that forces security, and on a table the login's roles
+ * do not own. A table is whole to the login when a permissive policy for one of its roles
+ * (or PUBLIC) admits every row (`USING (true)`) and no restrictive policy for those roles
+ * narrows that. Counts taken by the same login would agree with a dump that left rows out, so
+ * the copy refuses these tables instead of comparing them.
+ */
+export const hiddenRowTables = Effect.fn("devdb.hiddenRowTables")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly table: string }>`
+    WITH mine AS (
+      SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name, n.nspname, c.relname
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p') AND c.relrowsecurity
+        AND NOT (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user)
+        AND (c.relforcerowsecurity OR NOT pg_has_role(current_user, c.relowner, 'USAGE'))
+    ), policies AS (
+      SELECT m.name, p.permissive, p.qual
+      FROM mine m JOIN pg_policies p ON p.schemaname = m.nspname AND p.tablename = m.relname
+      WHERE p.cmd IN ('ALL', 'SELECT')
+        AND EXISTS (
+          SELECT 1 FROM unnest(p.roles) r(role)
+          WHERE r.role = 'public' OR pg_has_role(current_user, r.role::name, 'MEMBER')
+        )
+    )
+    SELECT m.name AS "table" FROM mine m
+    WHERE NOT EXISTS (
+        SELECT 1 FROM policies q WHERE q.name = m.name AND q.permissive = 'PERMISSIVE' AND q.qual = 'true'
+      )
+      OR EXISTS (SELECT 1 FROM policies q WHERE q.name = m.name AND q.permissive = 'RESTRICTIVE')
+    ORDER BY 1
+  `;
+  return rows.map((row) => row.table);
+});
+
 /** One line per table whose count differs, or exists on one side only; empty when the copy matches. */
 export const countMismatches = (
   source: ReadonlyArray<TableCount>,
@@ -108,6 +145,16 @@ export const restoreList = (list: string) => {
 };
 
 /**
+ * Removes the line of the script `pg_restore` writes for the data section that empties
+ * `search_path`. A stored generated column is computed during the load by a function that
+ * names types without a schema (`citext[]`, of an extension installed in `public`), and
+ * such a name resolves only through the database's default `search_path`. `pg_restore`
+ * itself always loads with an empty one, so the data section runs as a script instead.
+ */
+export const dataScript = (script: string) =>
+  script.replace(/^SELECT pg_catalog\.set_config\('search_path', '', false\);\n/m, "");
+
+/**
  * Copies `database` from `source` into the same-named, empty database of the local cluster
  * `target`, as the database's migration login, then compares table row counts. Fails, leaving
  * the target as it is, when the target holds tables already, the restore fails, or a count differs.
@@ -133,6 +180,13 @@ export const copyDatabase = Effect.fn("devdb.copyDatabase")(function* (input: {
         new OpsError({ message: `cannot read ${database} on the dev server: ${error.message}` }),
     ),
   );
+
+  const hidden = yield* hiddenRowTables().pipe(Effect.provide(loginLayer(source, database)));
+  if (hidden.length > 0) {
+    return yield* new OpsError({
+      message: `${database}: row-level security can hide rows of ${hidden.join(", ")} from ${source.username}, so the copy could leave rows out and the counts could not show it; the source is untouched`,
+    });
+  }
 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -163,6 +217,9 @@ export const copyDatabase = Effect.fn("devdb.copyDatabase")(function* (input: {
   const skipped = yield* extensionSchemas().pipe(Effect.provide(loginLayer(source, database)));
   yield* tool("pg_dump", source, [
     ...skipped.flatMap((schema) => ["--exclude-schema", schema]),
+    // pg_dump defaults to row_security off, which makes it fail on a table that forces
+    // security even for the owner. `hiddenRowTables` has shown the login sees every row.
+    "--enable-row-security",
     "--format=custom",
     "--file",
     `/dump/${database}.dump`,
@@ -191,15 +248,37 @@ export const copyDatabase = Effect.fn("devdb.copyDatabase")(function* (input: {
     yield* Console.log(`${database}: left out of the restore, owned by postgres:`);
     yield* Effect.forEach(leftOut, (line) => Console.log(`  ${line}`), { discard: true });
   }
-  yield* tool("pg_restore", target, [
+  const restoreArgs = (section: string) => [
     "--no-owner",
     "--exit-on-error",
+    "--section",
+    section,
     "--use-list",
     "/dump/restore.list",
+    `/dump/${database}.dump`,
+  ];
+  yield* tool("pg_restore", target, [...restoreArgs("pre-data"), "--dbname", database]);
+  // The data section runs as a script under the database's own search_path; see `dataScript`.
+  yield* tool("pg_restore", target, [...restoreArgs("data"), "--file", "/dump/data.sql"]);
+  // The file belongs to the image's uid, so replace it rather than write into it.
+  const dataFile = path.join(scratch, "data.sql");
+  const script = dataScript(yield* fs.readFileString(dataFile));
+  yield* fs.remove(dataFile);
+  yield* fs.writeFileString(dataFile, script);
+  yield* tool("psql", target, [
+    "--set",
+    "ON_ERROR_STOP=1",
+    "--single-transaction",
+    "--quiet",
+    // The script's `SELECT setval(...)` rows are noise; errors go to stderr.
+    "--output",
+    "/dev/null",
+    "--file",
+    "/dump/data.sql",
     "--dbname",
     database,
-    `/dump/${database}.dump`,
   ]);
+  yield* tool("pg_restore", target, [...restoreArgs("post-data"), "--dbname", database]);
 
   const after = yield* countsAt(target);
   const mismatches = countMismatches(before, after);

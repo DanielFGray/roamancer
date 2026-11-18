@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { countMismatches, restoreList } from "./Import.ts";
+import { countMismatches, dataScript, restoreList } from "./Import.ts";
 
 describe("countMismatches", () => {
   it("is empty when every table has the same count", () => {
@@ -28,6 +28,25 @@ describe("countMismatches", () => {
         "public.gone: source 1, local absent",
         "public.extra: source absent, local 0",
       ],
+    );
+  });
+});
+
+describe("dataScript", () => {
+  it("removes the statement that empties search_path and keeps the rest", () => {
+    const script = [
+      "SET client_encoding = 'UTF8';",
+      "SELECT pg_catalog.set_config('search_path', '', false);",
+      "SET row_security = off;",
+      "COPY app.t (id, b) FROM stdin;",
+    ].join("\n");
+    assert.equal(
+      dataScript(script),
+      [
+        "SET client_encoding = 'UTF8';",
+        "SET row_security = off;",
+        "COPY app.t (id, b) FROM stdin;",
+      ].join("\n"),
     );
   });
 });
