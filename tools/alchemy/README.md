@@ -6,6 +6,8 @@ This package deploys app cartridges and shared platform services through Alchemy
 workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
 `127.0.0.1`. It writes `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's `.env`; app prefixes
 end in `-dev:`. The container uses `valkey/valkey:8-alpine` and restarts unless stopped.
+`ops dev db test -- <cmd>` runs a test command while it holds the app's test-database lock;
+`docs/design/dev-databases.md` describes the commands and the locks.
 
 ## Operator commands
 

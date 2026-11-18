@@ -33,6 +33,19 @@ export const run = Effect.fn("Exec.run")(function* (
   if (code !== 0) return yield* new OpsError({ message: exited(command, args, code) });
 });
 
+/** Run a program on this terminal and return its exit code, whatever it is. */
+export const exitCode = Effect.fn("Exec.exitCode")(function* (
+  command: string,
+  args: ReadonlyArray<string>,
+) {
+  const spawner = yield* ChildProcessSpawner;
+  return yield* spawner
+    .exitCode(
+      ChildProcess.make(command, args, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }),
+    )
+    .pipe(Effect.mapError(couldNotStart(command)));
+});
+
 /**
  * A program's standard output; its standard error stays on this terminal. `input`, when
  * given, is its standard input: text, or bytes to stream.

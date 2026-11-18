@@ -23,7 +23,7 @@ export type PasswordStore = {
   readonly forRole: (role: string) => Redacted.Redacted<string>;
 };
 
-const stateDir = (home: string) => path.join(home, ".local/state/roamancer");
+export const stateDir = (home: string) => path.join(home, ".local/state/roamancer");
 
 export const statePathFor = (home: string) => path.join(stateDir(home), "dev-db.json");
 const lockPathFor = (home: string) => path.join(stateDir(home), "dev-db.lock");

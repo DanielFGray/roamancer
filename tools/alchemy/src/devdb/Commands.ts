@@ -1,10 +1,10 @@
 /**
- * `ops dev db` subcommands: up, reset, list and psql, on the dev instances of the cartridge in
+ * `ops dev db` subcommands: up, reset, test, list and psql, on the dev instances of the cartridge in
  * the current directory, and stale and drop, on every app's dev databases. The databases live
  * on the dev Postgres server (DevServer.ts); a host job provisions them (Host.ts) and an SSH
  * tunnel brings them to 127.0.0.1:5417 (Tunnel.ts).
  */
-import { Console, Effect, FileSystem, Option } from "effect";
+import { Config, Console, Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { confirm } from "../Jobs.ts";
 import * as Arr from "effect/Array";
@@ -29,6 +29,7 @@ import { applyManagedKeys } from "./EnvFile.ts";
 import { devValkeyEnvironment, ensureDevValkey } from "./DevValkey.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
+import { runTests } from "./TestRun.ts";
 import { ensureTunnel } from "./Tunnel.ts";
 
 const cwd = ".";
@@ -58,6 +59,37 @@ const reset = Command.make(
     yield* runAction({ _tag: "Reset", database });
   }),
 ).pipe(Command.withDescription("Drop and provision again one of this app's dev databases"));
+
+const test = Command.make(
+  "test",
+  {
+    command: Argument.String("command").pipe(
+      Argument.withDescription("Test command to run; put `--` before it"),
+    ),
+    args: Argument.String("arg").pipe(Argument.variadic()),
+  },
+  Effect.fn(function* ({ command, args }) {
+    const cartridge = yield* readCartridge();
+    const home = yield* Config.String("HOME");
+    const testDatabases = cartridge.postgres
+      .filter((entry) => entry.test)
+      .map((entry) => devDatabaseNames(cartridge.name, entry.database).test);
+    const code = yield* runTests({
+      home,
+      app: cartridge.name,
+      reset: Effect.forEach(testDatabases, (database) => runAction({ _tag: "Reset", database }), {
+        discard: true,
+      }),
+      command,
+      args,
+    });
+    process.exitCode = code;
+  }),
+).pipe(
+  Command.withDescription(
+    "Run `-- <cmd>` holding this app's test-database lock, after resetting its _test databases; a second run waits; exits with the command's code",
+  ),
+);
 
 const list = Command.make(
   "list",
@@ -149,7 +181,7 @@ const drop = Command.make(
 /** The `db` command under `ops dev`. */
 export const db = Command.make("db").pipe(
   Command.withDescription("Dev databases and local Valkey for cartridge apps"),
-  Command.withSubcommands([up, reset, list, psql, stale, drop]),
+  Command.withSubcommands([up, reset, test, list, psql, stale, drop]),
 );
 
 /** The `dev` command under `ops`. */
