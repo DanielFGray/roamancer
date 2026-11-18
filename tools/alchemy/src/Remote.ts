@@ -21,7 +21,7 @@ import { Site } from "./Site.ts";
 const runner = "alchemy-runner";
 const gateProgram = "/run/current-system/sw/bin/alchemy-gate";
 /** The bare repository `ops switch` pushes to; src/gate/Switch.ts builds from it. */
-const switchSource = "/srv/server-ansible.git";
+const switchSource = "/srv/roamancer.git";
 
 export type SignoffSend = {
   readonly app: string;
@@ -228,7 +228,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
     ]);
     if (!known) {
       return yield* Console.error(
-        `Note: ${host} runs server-ansible ${short}, which this checkout does not have.`,
+        `Note: ${host} runs roamancer ${short}, which this checkout does not have.`,
       );
     }
     const same = yield* Exec.succeeds("git", [
@@ -255,7 +255,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
         ? `\`ops rebuild\`, since host or gate files differ too (${rebuildOnly.slice(0, 3).join(", ")}${rebuildOnly.length > 3 ? ", ..." : ""})`
         : "you commit it and run `ops switch <commit>`";
     yield* Console.error(
-      `Note: ${host} runs server-ansible ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until ${gate}.`,
+      `Note: ${host} runs roamancer ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until ${gate}.`,
     );
     // A platform stage's cartridge is read from the runner's own tree, and ops sends none
     // (Cartridge.resolve), so a plan or deploy of an edited one applies the old copy and

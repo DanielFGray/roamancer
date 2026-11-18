@@ -7,7 +7,7 @@
   makeWrapper,
   # The fleet page's built files (fleet-page-package.nix), served by `fleet serve`.
   fleetPage,
-  # server-ansible commit this package was built from (`self.rev`); null when dirty.
+  # roamancer commit this package was built from (`self.rev`); null when dirty.
   revision ? null,
 }:
 

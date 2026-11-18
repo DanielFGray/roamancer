@@ -253,6 +253,15 @@ const handleConnection = (paths: Paths, socket: Socket.Socket) =>
       yield* writer.write(`${encoded}\n`);
     }),
   ).pipe(
+    // A client that hangs up before its answer (a `wait` interrupted with Ctrl-C) closes the
+    // socket with code 1000. That is an ordinary end of a connection, not a failure.
+    Effect.catchIf(
+      (error) =>
+        Socket.isSocketError(error) &&
+        error.reason._tag === "SocketCloseError" &&
+        error.reason.code === 1000,
+      () => Effect.logDebug("queue client closed the connection"),
+    ),
     Effect.catch((error) =>
       Effect.logWarning("queue connection failed").pipe(
         Effect.annotateLogs({ error: String(error) }),

@@ -42,13 +42,28 @@ export const applyManagedKeys = (
     if (value === undefined) return line;
     seen.add(key);
     const exportPrefix = match[1] ?? "";
-    return `${exportPrefix}${key}=${value}`;
+    return `${exportPrefix}${key}=${quoteEnvValue(key, value)}`;
   });
 
   for (const key of keys) {
-    if (!seen.has(key)) rewritten.push(`${key}=${updates[key]!}`);
+    if (!seen.has(key)) rewritten.push(`${key}=${quoteEnvValue(key, updates[key]!)}`);
   }
 
   if (rewritten.length === 0) return hadTrailingNewline ? "\n" : "";
   return `${rewritten.join("\n")}${hadTrailingNewline || withoutRoot.length === 0 ? "\n" : ""}`;
+};
+
+/**
+ * Single-quotes a managed value so that zsh and bash do not parse `&`, `?` or `#` in it. The
+ * readers differ on three characters inside single quotes, so a value holding one is refused:
+ * a single quote has no escape that bun and node read back (`'\''` reads back as `it`), bun
+ * expands `$NAME` inside single quotes, and a line break splits the line this writer rewrites.
+ */
+const quoteEnvValue = (key: string, value: string): string => {
+  if (/['$\r\n]/.test(value)) {
+    throw new Error(
+      `${key}: value holds a single quote, a dollar sign or a line break, which .env readers do not read back unchanged`,
+    );
+  }
+  return `'${value}'`;
 };

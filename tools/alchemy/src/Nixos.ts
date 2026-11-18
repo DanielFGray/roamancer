@@ -68,7 +68,7 @@ export const rebuild = Effect.fn("Nixos.rebuild")(function* (
  * bound to ~/.cache, not Docker's data root, because a system closure fills a small root
  * disk; Docker seeds the empty volume from the image on first use.
  *
- * Files under ~/.local/state/server-ansible/extra-files/<host> (SSH host keys, Tailscale
+ * Files under ~/.local/state/roamancer/extra-files/<host> (SSH host keys, Tailscale
  * state, and for a cluster node its CA certificates and password hash) are copied onto the
  * new root, so the host keeps its identity across the reinstall. The host's config sets the
  * owners and modes of the files it reads; this sets only those of /etc/ssh and Tailscale.
@@ -93,7 +93,7 @@ export const install = Effect.fn("Nixos.install")(function* (options: {
   const key = yield* Config.String("SSH_KEY").pipe(
     Config.withDefault(path.join(home, ".ssh", "id_ed25519")),
   );
-  const extra = path.join(home, ".local", "state", "server-ansible", "extra-files", host);
+  const extra = path.join(home, ".local", "state", "roamancer", "extra-files", host);
   const hasExtra = yield* fs.exists(extra);
 
   if (!(yield* Exec.succeeds("docker", ["volume", "inspect", nixVolume]))) {
@@ -180,7 +180,7 @@ cp -L /tmp/image /out/image.tar.gz
 `;
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
-const nixVolume = "server-ansible-nix";
+const nixVolume = "roamancer-nix";
 const nixosAnywhere = "github:nix-community/nixos-anywhere/1.11.0";
 
 // Runs in the container: $0 is the nixos-anywhere flake, $1 the host, $2 the ssh target, and

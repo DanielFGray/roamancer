@@ -67,23 +67,48 @@ export class AccessDrift extends S.TaggedError<AccessDrift>()("AccessDrift", {
 /**
  * A failed OpenBao call. `status` is OpenBao's HTTP answer when it gave one; none means the
  * call did not get an answer, or the answer did not decode. 403 is a path the token's policy
- * does not grant, or a token that OpenBao no longer knows.
+ * does not grant, or a token that OpenBao no longer knows. `errors` is the text OpenBao gave
+ * for a non-2xx answer; it is absent when the body was not OpenBao's error shape.
  */
 export class OpenBaoError extends S.TaggedError<OpenBaoError>()("OpenBaoError", {
   operation: S.String,
   target: S.String,
   status: S.optional(S.Number),
+  errors: S.optional(S.Array(S.String)),
 }) {
   override get message() {
     const answer =
       this.status === undefined
         ? ""
-        : this.status === 403
-          ? " (HTTP 403: permission denied)"
-          : ` (HTTP ${this.status})`;
+        : this.errors !== undefined && this.errors.length > 0
+          ? ` (HTTP ${this.status}: ${this.errors.join("; ")})`
+          : this.status === 403
+            ? " (HTTP 403: permission denied)"
+            : ` (HTTP ${this.status})`;
     return `${this.operation}: ${this.target}${answer}`;
   }
 }
+
+const ErrorBody = S.Struct({ errors: S.Array(S.String) });
+
+/** The failure for a non-2xx answer, carrying OpenBao's own error text when the body has it. */
+const statusError = (
+  operation: string,
+  target: string,
+  response: HttpClientResponse.HttpClientResponse,
+) =>
+  HttpClientResponse.schemaBodyJson(ErrorBody)(response).pipe(
+    Effect.option,
+    Effect.map(
+      (body) =>
+        new OpenBaoError({
+          operation,
+          target,
+          status: response.status,
+          errors: Option.getOrUndefined(Option.map(body, (found) => found.errors)),
+        }),
+    ),
+  );
 
 type DatabaseConnection = {
   readonly name: string;
@@ -284,11 +309,9 @@ export class OpenBao extends Context.Service<
           Effect.flatMap(client.execute),
           Effect.mapError(() => new OpenBaoError({ operation, target })),
           Effect.flatMap((response) =>
-            HttpClientResponse.filterStatusOk(response).pipe(
-              Effect.mapError(
-                () => new OpenBaoError({ operation, target, status: response.status }),
-              ),
-            ),
+            response.status >= 200 && response.status < 300
+              ? Effect.succeed(response)
+              : Effect.flatMap(statusError(operation, target, response), Effect.fail),
           ),
         );
         return response;
@@ -338,12 +361,10 @@ export class OpenBao extends Context.Service<
             Effect.mapError(() => new OpenBaoError({ operation, target: path })),
           );
         }
-        const ok = yield* HttpClientResponse.filterStatusOk(response).pipe(
-          Effect.mapError(
-            () => new OpenBaoError({ operation, target: path, status: response.status }),
-          ),
-        );
-        return Option.some(ok);
+        if (response.status < 200 || response.status >= 300) {
+          return yield* Effect.flatMap(statusError(operation, path, response), Effect.fail);
+        }
+        return Option.some(response);
       });
 
       const readPostgresConnectionUrl = Effect.fn("OpenBao.readPostgresConnectionUrl")(function* (

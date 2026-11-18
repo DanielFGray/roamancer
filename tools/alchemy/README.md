@@ -6,6 +6,8 @@ This package deploys app cartridges and shared platform services through Alchemy
 workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
 `127.0.0.1`. It writes `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's `.env`; app prefixes
 end in `-dev:`. The container uses `valkey/valkey:8-alpine` and restarts unless stopped.
+`ops dev db test -- <cmd>` runs a test command while it holds the app's test-database lock;
+`docs/design/dev-databases.md` describes the commands and the locks.
 
 ## Operator commands
 
@@ -17,7 +19,7 @@ ops switch HEAD                            # build the runner at a commit on the
 ops switch --rollback                      # back to the runner code before the last switch, but not past the last rebuild
 ops stage ../my-app                  # deploy the app repository's current commit at its tailnet-only staged route
 ops discard giglist                        # destroy the staged instance
-ops signoff                          # in an app repository: run scripts/verify on HEAD's exported tree, and record that it passed
+ops signoff                          # in an app repository: run scripts/verify on HEAD's exported tree, build or find its image, and record the signoff
 ops signoff install                  # once per clone: verify and sign off each pushed main or develop tree first
 ops signoff list giglist             # that app's signoffs on the control host, newest first
 ops promote                         # on a clean main: merge develop, commit the migration, sign off; print the push command
@@ -32,6 +34,7 @@ ops rollback giglist 12                    # deploy recorded deployment 12 again
 ops plan --stage giglist                   # Alchemy plan of the newest recorded deployment
 ops plan --stage platform-data             # a platform cartridge from this repository; `ops deploy` applies it
 ops logs giglist-worker                    # a Nomad job's recent output, or its task events when it is not running; --tail follows
+ops wait 142                               # a queued job's stored output, finished or running; exits with its exit code
 ops secret list                            # in an app repository: each referenced key: set, MISSING, or unused; never values
 ops secret check                           # fails when a referenced key is unset
 ops secret set github_client_secret        # with the login token; prompts for the value, or reads it piped on stdin
@@ -130,7 +133,7 @@ Nix installs `alchemy-runner` on the control host (`nixos/modules/alchemy-runner
 
 ## Composed services and OpenBao secrets
 
-The cartridge declares an `apiVersion: "server-ansible/v2"` document with `name`, optional `servers`, `postgres`, `valkey`, and a `services` array. Each service becomes its own Alchemy-managed job. Services can refer to other services in the cartridge by job name, in any declaration order. `Cartridge.ts` uses `effect/Graph` to place providers before consumers; the schema rejects duplicate names, undeclared connections, and dependency cycles. PostgreSQL database and Valkey access resources are derived from `postgres` and `valkey`; their outputs supply credential paths to dependent jobs. A cartridge either provides servers or requests PostgreSQL and Valkey access. Shared-server dependencies across cartridges are not part of this graph. Network mode is explicit per service. Ports can be fixed or dynamic, and each service can use an HTTP or TCP health check.
+The cartridge declares an `apiVersion: "roamancer/v2"` document with `name`, optional `servers`, `postgres`, `valkey`, and a `services` array. Each service becomes its own Alchemy-managed job. Services can refer to other services in the cartridge by job name, in any declaration order. `Cartridge.ts` uses `effect/Graph` to place providers before consumers; the schema rejects duplicate names, undeclared connections, and dependency cycles. PostgreSQL database and Valkey access resources are derived from `postgres` and `valkey`; their outputs supply credential paths to dependent jobs. A cartridge either provides servers or requests PostgreSQL and Valkey access. Shared-server dependencies across cartridges are not part of this graph. Network mode is explicit per service. Ports can be fixed or dynamic, and each service can use an HTTP or TCP health check.
 
 Use `secrets` on each service to request runtime credentials. Each job logs in to OpenBao with one of two fixed roles: `app-workload` for an app, `platform-workload` for a platform stage. No role field is declared by hand. A secret reference names either an OpenBao KV-v2 path and key or a declared PostgreSQL or Valkey need, plus destination environment-variable names. Nomad authenticates its workload identity to OpenBao and renders the secret into the task environment. Secret values are not inputs to Alchemy and are not included in its state or operation journal. The runner puts the app and stage names in each job's meta (`alchemy.app`, `alchemy.stage`), Nomad copies them into the workload identity, and the role's templated policy reads them. `ops openbao-setup` writes both roles and their policies once with the root token, and `ops login` checks them, so a deploy writes no policy (`docs/design/narrow-job-token.md`). Do not put secret values in the cartridge's ordinary `environment` entries.
 
@@ -173,7 +176,7 @@ An app declares its needs and refers to them in secrets, without `connections` t
 
 ```json
 {
-  "apiVersion": "server-ansible/v2",
+  "apiVersion": "roamancer/v2",
   "name": "app-needs",
   "postgres": [{ "database": "app_needs" }],
   "valkey": {},

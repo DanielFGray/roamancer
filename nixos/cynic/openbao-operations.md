@@ -109,7 +109,8 @@ after that uses the login token. The design is `docs/design/narrow-job-token.md`
    terminal, which puts the prompt into the output that `pass` stores.
 3. Revoke the root token through the tunnel: `BAO_TOKEN=<root token> bao token
    revoke -self`. Delete it from the password manager. A revoked token cannot be
-   used again.
+   used again. During a cutover that still needs root, such as
+   `narrow-token-cutover.md`, revoke it at that runbook's last step instead.
 4. Log in each working day: `pass show infra/openbao-login | ops login`. Each login
    renews the login token for 720 hours.
 
@@ -120,17 +121,18 @@ Run setup again, with a new root token, when one of these happens:
 - `ops login` cannot use the login token: no login in 720 hours, a newer setup, or a
   lost token.
 
-Make the new root token with three of the recovery keys:
+Make the new root token with three of the recovery keys, through the tunnel:
 
 ```sh
-bao operator generate-root -init     # prints a nonce and an OTP
-bao operator generate-root           # three times, a different recovery key each time
-root=$(bao operator generate-root -decode=<encoded token> -otp=<OTP>)
+root=$(nixos/cynic/openbao-generate-root.sh)   # asks for each recovery key, hidden
 printf '%s\n' "$root" | ops openbao-setup | pass insert -m infra/openbao-login
 BAO_TOKEN=$root bao token revoke -self; unset root
 ```
 
-The new root token stays in a shell variable and reaches no file.
+The script uses the keys-only endpoints that the loopback listener serves
+(`openbao.nix`). `bao operator generate-root` cannot make this token: it calls the
+token-only endpoints, which need the root token being replaced. The new root token
+stays in a shell variable and reaches no file.
 
 ## Recovery
 

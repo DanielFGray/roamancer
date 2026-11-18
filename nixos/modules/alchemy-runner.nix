@@ -13,7 +13,7 @@ let
   profile = "${switchState}/runner";
   runnerProgram = "${profile}/bin/alchemy-runner";
   # The bare repository `ops switch` pushes to (src/gate/Switch.ts names the same path).
-  switchSource = "/srv/server-ansible.git";
+  switchSource = "/srv/roamancer.git";
   nix = config.nix.package;
 
   # The operator's `alchemy-runner` runs the profile's program, as the units do. `alchemy-gate`

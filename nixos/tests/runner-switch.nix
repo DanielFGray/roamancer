@@ -93,18 +93,18 @@ pkgs.testers.runNixOSTest {
         assert "cannot reach /run/alchemy-switch/switch.sock" in answer, answer
 
     with subtest("the operator pushes to the switch source, and alchemy-switch reads it"):
-        control.wait_until_succeeds("test -e /srv/server-ansible.git/HEAD")
+        control.wait_until_succeeds("test -e /srv/roamancer.git/HEAD")
         control.succeed(as_login("${operator}", " && ".join([
             "git init -q work",
             "cd work",
             "git -c user.name=o -c user.email=o@example.com commit -q --allow-empty -m first",
-            "git push -q /srv/server-ansible.git HEAD:refs/heads/switch",
+            "git push -q /srv/roamancer.git HEAD:refs/heads/switch",
         ])))
         subject = control.succeed(
-            as_switch("git -C /srv/server-ansible.git log -1 --format=%s switch")
+            as_switch("git -C /srv/roamancer.git log -1 --format=%s switch")
         ).strip()
         assert subject == "first", subject
-        control.fail(as_login("outsider", "git -C /srv/server-ansible.git log -1 switch"))
+        control.fail(as_login("outsider", "git -C /srv/roamancer.git log -1 switch"))
 
     with subtest("an activation with the same package keeps the switched code"):
         control.succeed("/run/current-system/activate")

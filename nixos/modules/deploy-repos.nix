@@ -20,7 +20,7 @@ in
     script = ''
       set -euo pipefail
       cd ${lib.escapeShellArg home}
-      for repo in server-ansible site; do
+      for repo in roamancer site; do
         if [ ! -d "$repo/.git" ]; then
           ${git} init -q -b deploy "$repo"
         fi
@@ -31,10 +31,10 @@ in
     + lib.optionalString controlHost ''
       # A real folder is the earlier rsync layout; replacing it would hide Alchemy state.
       if [ -d alchemy ] && [ ! -L alchemy ]; then
-        echo "~/alchemy is a folder from the rsync layout. Move its .alchemy and node_modules to ~/server-ansible/tools/alchemy, remove it, and rebuild." >&2
+        echo "~/alchemy is a folder from the rsync layout. Move its .alchemy and node_modules to ~/roamancer/tools/alchemy, remove it, and rebuild." >&2
         exit 1
       fi
-      ln -sfn server-ansible/tools/alchemy alchemy
+      ln -sfn roamancer/tools/alchemy alchemy
     '';
   };
 }

@@ -1,9 +1,10 @@
 /**
- * Workstation `ops signoff`: run an app's `scripts/verify` on one commit's exported tree, and
- * record on the control host that the tree passed. Reconcile deploys `main` and `develop` only
- * when their tree has a signoff (docs/design/continuous-deployment.md).
+ * Workstation `ops signoff`: run an app's `scripts/verify` on one commit's exported tree, build
+ * or find that tree's image through the runner, and record the result on the control host.
+ * Reconcile deploys `main` and `develop` only when their tree has a signoff.
  *
- * What verify checks is the project's own choice; the platform only needs it to exit 0.
+ * What verify checks is the project's own choice; the platform requires it to exit 0 and the
+ * runner to have recorded an image for the tree.
  *
  * `ops signoff install` writes a git pre-push hook that runs `ops signoff pre-push`. Before a
  * push of `main` or `develop` to any remote, it runs verify on each pushed tree that has no
@@ -11,15 +12,20 @@
  * branches. Main's current migrations are checked even when its tree has a signoff.
  */
 import { createHash } from "node:crypto";
-import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
+import { statfs } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { Console, Context, Effect, FileSystem, Layer, Option, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as S from "effect/Schema";
 import * as Cartridge from "./Cartridge.ts";
+import { Builder } from "./Builder.ts";
+import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import * as CurrentMigration from "./CurrentMigration.ts";
+import { repositoriesOf } from "./ReleaseImage.ts";
 import { Remote, type SignoffSend } from "./Remote.ts";
 
 /** The branch reconcile releases live. */
@@ -48,7 +54,7 @@ const signoff = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Run scripts/verify on a commit's exported tree, and record on the control host that it passed",
+    "Run scripts/verify, build or find the tree's image, and record the signoff on the control host",
   ),
   Command.withSubcommands([
     Command.make(
@@ -115,8 +121,25 @@ export const commands = [signoff];
 
 /** Verify and record the prepared production commit without changing signoff identity. */
 export const record = Effect.fn("Signoff.record")(function* (folder: string, commit: string) {
-  yield* send(yield* verify(folder, commit));
+  yield* signOff(folder, commit);
 });
+
+/** Verify, find or build the tree's image, and record. The scope holds verify's archive until the build has read it. */
+const signOff = Effect.fn("Signoff.signOff")(function* (folder: string, commit: string) {
+  const verified = yield* verify(folder, commit);
+  const repositories = repositoriesOf(verified.cartridge);
+  if (repositories.length !== 1) {
+    return yield* new OpsError({
+      message: `${verified.cartridge.name}/cartridge.json must name one image to release; it names ${repositories.join(", ")}`,
+    });
+  }
+  yield* (yield* Builder).findOrBuild(
+    verified.archive,
+    { repository: repositories[0], key: verified.record.tree },
+    verified.cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
+  );
+  yield* send(verified.record);
+}, Effect.scoped);
 
 const checkProduction = Effect.fn("Signoff.checkProduction")(function* (
   folder: string,
@@ -166,10 +189,11 @@ export const summarizeLog = (text: string): string => {
 };
 
 /**
- * Export `commit`'s tree, run its `scripts/worktree-setup` (when present) and `scripts/verify`
- * there, and return the signoff record to send. The export holds only committed files, so uncommitted edits,
+ * Export `commit`'s tree once, run its `scripts/worktree-setup` (when present) and
+ * `scripts/verify` there, and return the signoff record and build archive. The export holds only committed files, so uncommitted edits,
  * ignored files such as `.env`, and the checkout's `node_modules` cannot change the result:
- * the record says exactly which tree passed. The export has no `.git`.
+ * the record says exactly which tree passed. The export has no `.git`. The export and the
+ * archive live in the caller's scope, so the archive is still there for the image build.
  */
 const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -181,8 +205,11 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
     `${commit}^{commit}`,
   ])).trim();
   const tree = (yield* output("git", ["-C", folder, "rev-parse", `${sha}^{tree}`])).trim();
+  yield* requireFreeSpace(tmpdir());
   const exported = yield* fs.makeTempDirectoryScoped();
-  yield* Git.exportTree(folder, sha, exported, "to verify");
+  const archive = `${yield* fs.makeTempDirectoryScoped()}/tree.tar`;
+  yield* Git.exportArchive(folder, sha, archive, "to verify");
+  yield* Git.unpack(archive, exported);
   const cartridge = yield* Cartridge.decodeFile(
     `${exported}/cartridge.json`,
     Cartridge.AppCartridge,
@@ -198,13 +225,52 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
   yield* scanDependencies(exported);
   const log = yield* script(exported, "scripts/verify");
   return {
-    app: cartridge.name,
-    tree,
-    commit: sha,
-    summary: summarizeLog(log),
-    logSha256: createHash("sha256").update(log, "utf8").digest("hex"),
+    record: {
+      app: cartridge.name,
+      tree,
+      commit: sha,
+      summary: summarizeLog(log),
+      logSha256: createHash("sha256").update(log, "utf8").digest("hex"),
+    },
+    archive,
+    cartridge,
   };
-}, Effect.scoped);
+});
+
+const gibibyte = 1024 ** 3;
+
+/**
+ * Free space, in bytes, that `verify` needs on the temporary volume before it exports a tree:
+ * an export with its dependencies reached 1.6 GB.
+ */
+export class ExportFloor extends Context.Reference<number>("ops/Signoff/ExportFloor", {
+  defaultValue: () => 4 * gibibyte,
+}) {
+  static readonly layer = (bytes: number) => Layer.succeed(ExportFloor, bytes);
+}
+
+/**
+ * Fail unless the volume holding `directory` has the export floor free, so a full disk stops
+ * the export before it starts. `directory` is the folder `makeTempDirectoryScoped` uses.
+ */
+export const requireFreeSpace = Effect.fn("Signoff.requireFreeSpace")(function* (
+  directory: string,
+) {
+  const floorBytes = yield* ExportFloor;
+  const stats = yield* Effect.tryPromise({
+    try: () => statfs(directory),
+    catch: (cause) =>
+      new OpsError({
+        message: `read the free space of ${directory}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
+  });
+  const free = stats.bavail * stats.bsize;
+  if (free < floorBytes) {
+    return yield* new OpsError({
+      message: `${directory} has ${(free / gibibyte).toFixed(1)} GiB free and the signoff export needs ${(floorBytes / gibibyte).toFixed(1)} GiB; free space there or set TMPDIR to a larger volume`,
+    });
+  }
+});
 
 const TrivyVulnerability = S.Struct({
   PkgName: S.String,
@@ -318,8 +384,8 @@ const script = Effect.fn("Signoff.script")(function* (directory: string, path: s
 }, Effect.scoped);
 
 /**
- * Give `commit`'s tree a signoff unless the control host has one: run verify on it and
- * record the result, so a failing verify refuses the push. Commits with the same tree are
+ * Give `commit`'s tree a signoff unless the control host has one: run verify, ensure its image
+ * exists, and record the result, so a failing verify or build refuses the push. Commits with the same tree are
  * verified once, because the second finds the first's record. A host that does not answer
  * only warns and lets the push through: afterwards reconcile still waits for a signoff.
  */
@@ -344,15 +410,15 @@ const ensureSignoff = Effect.fn("Signoff.ensureSignoff")(function* (
   yield* Console.error(
     `${cartridge.name} tree ${tree.slice(0, 12)} has no signoff; running scripts/verify before the push`,
   );
-  yield* send(yield* verify(folder, commit));
+  yield* signOff(folder, commit);
 });
 
 /** The hook `install` writes; the marker line lets `install` replace its own hook only. */
 const hookMarker = "# Written by `ops signoff install`.";
 const hook = `#!/bin/sh
 ${hookMarker} Before a push of main or develop, it runs
-# scripts/verify on each pushed tree with no signoff on the control host and records the
-# signoff, so a failing verify refuses the push. It passes git's arguments (remote name and
+# scripts/verify on each pushed tree with no signoff on the control host, builds or finds its
+# image, and records the signoff, so a failing verify or build refuses the push. It passes git's arguments (remote name and
 # URL) on unchanged, so the check can change without a new hook. \`git push --no-verify\`
 # skips it, and reconcile still waits for a signoff.
 exec ops signoff pre-push "$@"

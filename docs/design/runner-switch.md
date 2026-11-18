@@ -15,7 +15,7 @@ The runner holds the runner token, which controls every data store the platform 
 | Gate program: `alchemy-gate` (`openbao-setup`, `login`, `switch`) and the switch service | the system closure | `ops rebuild` |
 | Runner profile `/var/lib/alchemy-switch/runner` | user `alchemy-switch` | `ops switch`, and each rebuild |
 | Runner units (`alchemy-submit`, `alchemy-fleet`, `alchemy-reconcile`, `alchemy-job@`) and the operator's `alchemy-runner` | the system closure; each runs the program in the profile | `ops rebuild` for the unit; `ops switch` for the code |
-| Source repository `/srv/server-ansible.git` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
+| Source repository `/srv/roamancer.git` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
 
 `alchemy-gate` is the runner package that the last rebuild installed, under a fixed name in `/run/current-system/sw/bin`. The profile starts as that same package.
 
@@ -32,13 +32,13 @@ The runner holds the runner token, which controls every data store the platform 
 
 ## Flow of `ops switch <commit>`
 
-1. On the workstation, `ops` resolves the commit and pushes it to `/srv/server-ansible.git` on the control host.
+1. On the workstation, `ops` resolves the commit and pushes it to `/srv/roamancer.git` on the control host.
 2. `ops` pipes the login token to `alchemy-gate switch to <commit>` over ssh.
 3. `alchemy-gate` sends the token and the commit to the switch socket `/run/alchemy-switch/switch.sock`.
 4. The switch service:
    1. mints a 10-hour runner token with the login token;
    2. checks rule 5 against the source repository;
-   3. builds `git+file:///srv/server-ansible.git?rev=<commit>#alchemy-runner`, with the `build` input set to a folder whose `rev` file holds the commit;
+   3. builds `git+file:///srv/roamancer.git?rev=<commit>#alchemy-runner`, with the `build` input set to a folder whose `rev` file holds the commit;
    4. drains the queue (rule 7);
    5. adds the build to the profile as a new generation;
    6. restarts `alchemy-fleet`, starts `alchemy-submit`, and sends the runner token;

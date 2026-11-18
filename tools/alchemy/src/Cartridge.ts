@@ -94,7 +94,7 @@ const DashboardsEntry = S.Struct({
 });
 
 export const Cartridge = S.Struct({
-  apiVersion: S.Literals(["server-ansible/v2"]),
+  apiVersion: S.Literals(["roamancer/v2"]),
   name: AppName,
   servers: cartridgeArray(
     S.Union([PostgresServerDeclaration, ValkeyServerDeclaration, GarageServerDeclaration]),
@@ -612,7 +612,29 @@ export const expand = (
  * cartridge lives in its own repository: the file in CARTRIDGE_FILE when `ops` sent one,
  * otherwise the newest deployment recorded on this host.
  */
-export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, name: string) {
+export const resolve = (root: string, name: string) =>
+  resolveWith(root, name, "push a signed-off commit to its repository's main first");
+
+/**
+ * The live cartridge of the app a stage is an instance of: the stage's own cartridge, or for
+ * `<app>-staged` the app's, whose services the staged jobs copy. A staged deploy records no
+ * deployment, so the app's newest recorded one is the source; with none, the advice names
+ * `develop`, the branch that stages.
+ */
+export const resolveLive = (root: string, stage: string) =>
+  resolveWith(
+    root,
+    liveName(stage),
+    Option.isSome(baseName(stage))
+      ? "push a signed-off commit to its repository's develop first"
+      : "push a signed-off commit to its repository's main first",
+  );
+
+const resolveWith = Effect.fn("Cartridge.resolve")(function* (
+  root: string,
+  name: string,
+  advice: string,
+) {
   const platform = yield* findPlatform(root, name);
   if (Option.isSome(platform)) return platform.value;
   const sent = yield* Config.option(Config.String("CARTRIDGE_FILE"));
@@ -627,7 +649,7 @@ export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, n
           onNone: () =>
             Effect.fail(
               configError(
-                `'${name}' is no platform cartridge and has no recorded deployment; push a signed-off commit to its repository's main first`,
+                `'${name}' is no platform cartridge and has no recorded deployment; ${advice}`,
               ),
             ),
         });

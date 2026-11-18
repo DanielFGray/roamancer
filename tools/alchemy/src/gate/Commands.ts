@@ -62,7 +62,7 @@ const switchTo = Command.make(
   "to",
   {
     commit: Argument.String("commit").pipe(
-      Argument.withDescription("The full server-ansible commit hash to run"),
+      Argument.withDescription("The full roamancer commit hash to run"),
     ),
   },
   Effect.fn(function* ({ commit }) {

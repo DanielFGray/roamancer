@@ -1,6 +1,6 @@
 # Narrow job token
 
-Status: built on branch `feat/narrow-job-token`; not live. It reaches cynic through `ops rebuild` and the cutover in `nixos/cynic/narrow-token-cutover.md`.
+Status: live on cynic since 2026-11-17 (NixOS generation 78), after the cutover in `nixos/cynic/narrow-token-cutover.md`.
 
 ## Problem
 
@@ -95,7 +95,7 @@ Three tokens take part:
 
 The login token cannot write a policy or a role, so a rebuild that changes the policy text reaches OpenBao only through a new setup. Step 2 makes that gap visible at the next login, not at a deploy's first 403. The login token is an orphan, and so is each runner token, so revoking the root token ends neither. A deploy writes no policy and no role.
 
-The login token ends after 720 hours without a login. OpenBao caps a period at the token mount's max TTL, 768 hours by default. A longer gap, a lost token or a new setup each need a new root token from three recovery keys (`bao operator generate-root`).
+The login token ends after 720 hours without a login. OpenBao caps a period at the token mount's max TTL, 768 hours by default. A longer gap, a lost token or a new setup each need a new root token from three recovery keys (`nixos/cynic/openbao-generate-root.sh`, through the keys-only endpoints that cynic's loopback listener serves).
 
 ### A moved credential path reaches existing state
 

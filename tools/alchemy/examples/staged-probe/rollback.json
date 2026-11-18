@@ -1,5 +1,5 @@
 {
-  "apiVersion": "server-ansible/releases-v1",
+  "apiVersion": "roamancer/releases-v1",
   "releaseSet": {
     "name": "staged-probe",
     "scheme": "http",

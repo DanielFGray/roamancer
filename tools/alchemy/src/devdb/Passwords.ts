@@ -1,5 +1,5 @@
 /**
- * Dev login passwords in ~/.local/state/server-ansible/dev-db.json (0600).
+ * Dev login passwords in ~/.local/state/roamancer/dev-db.json (0600).
  * Concurrent runs share one lock directory; a stale lock whose owner PID is dead
  * is taken over.
  */
@@ -23,7 +23,7 @@ export type PasswordStore = {
   readonly forRole: (role: string) => Redacted.Redacted<string>;
 };
 
-const stateDir = (home: string) => path.join(home, ".local/state/server-ansible");
+export const stateDir = (home: string) => path.join(home, ".local/state/roamancer");
 
 export const statePathFor = (home: string) => path.join(stateDir(home), "dev-db.json");
 const lockPathFor = (home: string) => path.join(stateDir(home), "dev-db.lock");

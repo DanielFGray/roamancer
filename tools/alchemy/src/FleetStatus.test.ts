@@ -1,8 +1,22 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as S from "effect/Schema";
-import { allocationStatus, blockedBy, health, nodeStatus, runnerJob } from "./FleetStatus.ts";
-import { jobDashboard, jobDashboardUrl } from "./fleet/Snapshot.ts";
+import {
+  allocationStatus,
+  blockedBy,
+  health,
+  nodeStatus,
+  render,
+  runnerJob,
+  withDependencies,
+} from "./FleetStatus.ts";
+import {
+  jobDashboard,
+  jobDashboardUrl,
+  type JobStatus,
+  type ReconcileOutcome,
+  type Snapshot,
+} from "./fleet/Snapshot.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import { NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import type { Job } from "./queue/Schema.ts";
@@ -207,6 +221,56 @@ describe("runnerJob", () => {
   });
 });
 
+describe("render", () => {
+  const empty = { _tag: "Available" as const, items: [] };
+  const snapshot = (stage: string, status: ReconcileOutcome["status"]): Snapshot => ({
+    takenAt: "2026-11-18T10:00:00.000Z",
+    jobs: empty,
+    nodes: empty,
+    apps: empty,
+    runner: empty,
+    reconciles: {
+      _tag: "Available",
+      items: [
+        {
+          stage,
+          status,
+          detail: "commit abc staged as img@sha",
+          job: null,
+          checkedAt: "2026-11-18T10:00:00.000Z",
+        },
+      ],
+    },
+    dashboards: empty,
+    endpoints: {
+      _tag: "Available",
+      items: [
+        {
+          app: "giglist",
+          stage: "giglist-staged",
+          job: "giglist-api-staged",
+          access: "tailnet",
+          url: "https://cynic.tail.example:9002",
+          revision: "abc",
+        },
+      ],
+    },
+  });
+
+  it("prints a staged copy's address in the addresses and on its reconcile line", () => {
+    const text = render(snapshot("giglist-staged", "staged"));
+    assert.match(text, /giglist-api-staged\s+tailnet\s+https:\/\/cynic\.tail\.example:9002/);
+    assert.match(text, /giglist-staged\s+staged .*https:\/\/cynic\.tail\.example:9002/);
+  });
+
+  it("leaves the address off a reconcile line that did not stage", () => {
+    const line = render(snapshot("giglist-staged", "failed"))
+      .split("\n")
+      .find((row) => row.includes("commit abc"));
+    assert.ok(line && !line.includes("tail.example"));
+  });
+});
+
 describe("jobDashboardUrl", () => {
   const nomad = {
     name: jobDashboard.name,
@@ -224,5 +288,61 @@ describe("jobDashboardUrl", () => {
 
   it("gives no link while the job dashboard is not deployed", () => {
     assert.equal(jobDashboardUrl([{ ...nomad, name: "services" }], "giglist-api"), undefined);
+  });
+});
+
+describe("withDependencies", () => {
+  const status = (name: string, health: JobStatus["health"]): JobStatus => ({
+    name,
+    type: "service",
+    version: 1,
+    images: [],
+    health,
+    running: health === "down" ? 0 : 1,
+    starting: 0,
+    queued: 0,
+    blockedBy: [],
+    checks: [],
+    dependencies: [],
+    allocations: [],
+  });
+
+  it("degrades a healthy job whose connected job is down, and names it", () => {
+    const [collector, openobserve] = withDependencies(
+      [status("otel-collector", "healthy"), status("openobserve", "down")],
+      new Map([["otel-collector", ["openobserve"]]]),
+    );
+    assert.equal(collector.health, "degraded");
+    assert.deepEqual(collector.dependencies, [{ service: "openobserve", health: "down" }]);
+    assert.equal(openobserve.health, "down");
+    const empty = { _tag: "Available" as const, items: [] };
+    const text = render({
+      takenAt: "2026-11-18T10:00:00.000Z",
+      nodes: empty,
+      apps: empty,
+      runner: empty,
+      reconciles: empty,
+      dashboards: empty,
+      endpoints: empty,
+      jobs: { _tag: "Available", items: [collector, openobserve] },
+    });
+    assert.match(text, /needs openobserve: down/);
+  });
+
+  it("leaves a job with no connections unchanged", () => {
+    const jobs = [status("traefik", "healthy"), status("openobserve", "down")];
+    assert.deepEqual(withDependencies(jobs, new Map()), jobs);
+  });
+
+  it("does not propagate: a degraded dependency is not a down one", () => {
+    const [, middle, top] = withDependencies(
+      [status("db", "down"), status("api", "healthy"), status("web", "healthy")],
+      new Map([
+        ["api", ["db"]],
+        ["web", ["api"]],
+      ]),
+    );
+    assert.equal(middle.health, "degraded");
+    assert.equal(top.health, "healthy");
   });
 });

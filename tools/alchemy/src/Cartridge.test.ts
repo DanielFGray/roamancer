@@ -9,6 +9,7 @@ import {
   PlatformCartridge,
   expand,
   resolve,
+  resolveLive,
   kvKeys,
   missingSecrets,
   decodeFile,
@@ -27,7 +28,7 @@ import * as S from "effect/Schema";
 describe("cartridge v2", () => {
   it("derives names for a database and Valkey access", () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs" }],
       valkey: {},
@@ -85,7 +86,7 @@ describe("cartridge v2", () => {
       ...overrides,
     });
     const app = (overrides: Record<string, unknown>) => ({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "shop",
       services: [],
       ...overrides,
@@ -218,7 +219,7 @@ describe("cartridge v2", () => {
   it("rejects a PostgresCredentials naming a database not in postgres", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         postgres: [{ database: "app_needs" }],
         services: [
@@ -249,7 +250,7 @@ describe("cartridge v2", () => {
   it("rejects ValkeyCredentials without valkey", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         services: [
           {
@@ -278,7 +279,7 @@ describe("cartridge v2", () => {
     assert.throws(
       () =>
         S.decodeUnknownSync(Cartridge)({
-          apiVersion: "server-ansible/v2",
+          apiVersion: "roamancer/v2",
           name: "shop",
           services: [
             {
@@ -307,7 +308,7 @@ describe("cartridge v2", () => {
       bytes,
     });
     const chat = (secrets: ReadonlyArray<unknown>, migrate: ReadonlyArray<unknown> = []) => ({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "chat",
       services: [
         {
@@ -411,7 +412,7 @@ describe("cartridge v2", () => {
     assert.throws(
       () =>
         S.decodeUnknownSync(Cartridge)({
-          apiVersion: "server-ansible/v2",
+          apiVersion: "roamancer/v2",
           name: "app-needs",
           services: [
             {
@@ -435,7 +436,7 @@ describe("cartridge v2", () => {
   it("rejects a secret with no env field", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         postgres: [{ database: "app_needs" }],
         services: [
@@ -465,7 +466,7 @@ describe("cartridge v2", () => {
   it("rejects a migrate PostgresCredentials naming an undeclared database", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         postgres: [{ database: "app_needs" }],
         services: [
@@ -500,7 +501,7 @@ describe("cartridge v2", () => {
 
   it("serves a tailnet-only service through Traefik's tailnet entrypoint, never the public one", () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "private-app",
       services: [
         {
@@ -542,7 +543,7 @@ describe("cartridge v2", () => {
   it("rejects migrate on a server declaration", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         servers: [
           {
@@ -578,7 +579,7 @@ describe("cartridge v2", () => {
 
   it("accepts a service listed before the service it connects to, and expand puts the dependency first", () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       services: [
         {
@@ -618,7 +619,7 @@ describe("cartridge v2", () => {
     assert.throws(
       () =>
         S.decodeUnknownSync(Cartridge)({
-          apiVersion: "server-ansible/v2",
+          apiVersion: "roamancer/v2",
           name: "app-needs",
           services: [
             {
@@ -655,7 +656,7 @@ describe("cartridge v2", () => {
     assert.throws(
       () =>
         S.decodeUnknownSync(Cartridge)({
-          apiVersion: "server-ansible/v2",
+          apiVersion: "roamancer/v2",
           name: "app-needs",
           services: [
             {
@@ -679,7 +680,7 @@ describe("cartridge v2", () => {
   it("rejects duplicate job names", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         services: [
           {
@@ -714,7 +715,7 @@ describe("cartridge v2", () => {
   it("rejects a cartridge declaring both servers and postgres", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         servers: [
           {
@@ -742,7 +743,7 @@ describe("cartridge v2", () => {
   it("rejects duplicate database names", () => {
     assert.throws(() =>
       S.decodeUnknownSync(Cartridge)({
-        apiVersion: "server-ansible/v2",
+        apiVersion: "roamancer/v2",
         name: "app-needs",
         postgres: [{ database: "app_needs" }, { database: "app_needs" }],
         services: [],
@@ -752,7 +753,7 @@ describe("cartridge v2", () => {
 
   it("expands app-needs with derived credential roles", () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs" }],
       valkey: {},
@@ -800,7 +801,7 @@ describe("cartridge v2", () => {
 
   it("passes declared extensions to the database and rejects names that are not identifiers", () => {
     const declare = (extensions: ReadonlyArray<string>) => ({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs", extensions }],
       services: [],
@@ -900,6 +901,27 @@ describe("cartridge v2", () => {
     it("refuses an app with neither", async () => {
       await assert.rejects(run(resolve(root, "giglist")), { message: /no recorded deployment/ });
     });
+
+    it("gives a staged name the live app's cartridge, from the app's recorded deployment", async () => {
+      const found = await run(
+        Effect.gen(function* () {
+          const deployments = yield* Deployments.Deployments;
+          const cartridge = readFileSync(giglistFile, "utf8");
+          yield* deployments.record({ name: "giglist", origin: "o", revision: "r", cartridge });
+          return yield* resolveLive(root, "giglist-staged");
+        }),
+      );
+      assert.equal(found.name, "giglist");
+    });
+
+    it("tells a staged name with no recorded app to push develop, and a live name to push main", async () => {
+      await assert.rejects(run(resolveLive(root, "giglist-staged")), {
+        message: /repository's develop first/,
+      });
+      await assert.rejects(run(resolveLive(root, "giglist")), {
+        message: /repository's main first/,
+      });
+    });
   });
 
   it("groups the KV keys a cartridge reads by path, across service and migration", () => {
@@ -922,7 +944,7 @@ describe("cartridge v2", () => {
       migrate: { command: "m", args: [], secrets: migrate },
     });
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app",
       services: [
         service(

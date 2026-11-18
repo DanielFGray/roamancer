@@ -38,6 +38,10 @@ let
       capabilities = ["mount-readwrite"]
     }
 
+    host_volume "znc-data" {
+      capabilities = ["mount-readwrite"]
+    }
+
     host_volume "postgres-data" {
       capabilities = ["mount-readwrite"]
     }

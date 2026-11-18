@@ -12,7 +12,7 @@ import { Console, Effect, FileSystem } from "effect";
 import * as Exec from "./Exec.ts";
 
 /** Where each host keeps its checkout of the repository, relative to the operator's home. */
-export const checkout = "server-ansible";
+export const checkout = "roamancer";
 
 /** The repository this program runs from: the code a deploy sends. */
 export const repository = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");

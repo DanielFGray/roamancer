@@ -32,7 +32,7 @@ const secrets = [
 ];
 
 const noImageJson = {
-  apiVersion: "server-ansible/v2",
+  apiVersion: "roamancer/v2",
   name: "effect-test",
   postgres,
   services: [

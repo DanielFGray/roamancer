@@ -310,7 +310,7 @@ const version = Command.make(
     }
     yield* Console.log(revision.value);
   }),
-).pipe(Command.withDescription("Print the server-ansible commit this runner was built from"));
+).pipe(Command.withDescription("Print the roamancer commit this runner was built from"));
 
 /** The KV references `ops secret list` and `check` send; the host never reads the cartridge. */
 const references = Argument.String("references").pipe(

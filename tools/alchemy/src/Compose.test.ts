@@ -259,7 +259,7 @@ describe("Compose", () => {
 
   it("routes migration and api logins to their credential paths", async () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs" }],
       valkey: {},
@@ -320,7 +320,7 @@ describe("Compose", () => {
 
   it("resolves a migrate step's login to the migration credential path", async () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs" }],
       services: [

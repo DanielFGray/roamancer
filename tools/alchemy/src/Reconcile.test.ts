@@ -78,7 +78,7 @@ const origin = () => {
 
 const cartridge = (image: string, name = "shop") =>
   JSON.stringify({
-    apiVersion: "server-ansible/v2",
+    apiVersion: "roamancer/v2",
     name,
     services: [
       {

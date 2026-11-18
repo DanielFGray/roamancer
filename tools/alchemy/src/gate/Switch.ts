@@ -56,7 +56,7 @@ export const paths = {
   /** Where the `build` flake input's `rev` file is written before each build. */
   buildInput: "/var/lib/alchemy-switch/build",
   /** The bare repository `ops switch` pushes to. */
-  source: "/srv/server-ansible.git",
+  source: "/srv/roamancer.git",
 };
 
 /** The commit a runner package was built from, as its wrapper sets it; none for a dirty tree. */
