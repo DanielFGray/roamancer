@@ -25,6 +25,7 @@ import { Remote } from "./Remote.ts";
 import {
   commands as signoffCommands,
   deployPushes,
+  ExportFloor,
   requireFreeSpace,
   summarizeLog,
 } from "./Signoff.ts";
@@ -60,7 +61,9 @@ describe("summarizeLog", () => {
 describe("requireFreeSpace", () => {
   it("names the folder, the free space and the floor when the volume is too full", async () => {
     const error = await Effect.runPromise(
-      Effect.flip(requireFreeSpace(tmpdir(), Number.MAX_SAFE_INTEGER)),
+      Effect.flip(requireFreeSpace(tmpdir())).pipe(
+        Effect.provide(ExportFloor.layer(Number.MAX_SAFE_INTEGER)),
+      ),
     );
     assert.ok(error instanceof OpsError);
     assert.ok(error.message.includes(tmpdir()));
@@ -70,7 +73,7 @@ describe("requireFreeSpace", () => {
   });
 
   it("passes when the floor is met", async () => {
-    await Effect.runPromise(requireFreeSpace(tmpdir(), 0));
+    await Effect.runPromise(requireFreeSpace(tmpdir()).pipe(Effect.provide(ExportFloor.layer(0))));
   });
 });
 
@@ -151,7 +154,11 @@ describe("ops signoff", () => {
   });
 
   it("leaves no export or archive in the temporary folder when verify fails", async () => {
-    const repo = gitFixture("#!/bin/sh\nexit 1\n");
+    // Exits 1 only when the export runs inside $TMPDIR, so an empty folder afterwards proves
+    // the export was made there and removed, not made elsewhere.
+    const repo = gitFixture(
+      '#!/bin/sh\ncase "$PWD" in "$TMPDIR"/*) exit 1 ;; *) echo "outside TMPDIR: $PWD" >&2; exit 3 ;; esac\n',
+    );
     const scratch = mkdtempSync(join(tmpdir(), "ops-signoff-tmp-"));
     const previous = process.env.TMPDIR;
     process.env.TMPDIR = scratch;
@@ -643,6 +650,8 @@ const execute = <A, E, R>(program: Effect.Effect<A, E, R>, options: ExecuteOptio
           Layer.provideMerge(Site.layer),
           Layer.provideMerge(environment),
           Layer.provideMerge(fakeBuilder.layer),
+          // The fixtures export tiny trees; the host's free space is not under test here.
+          Layer.provideMerge(ExportFloor.layer(0)),
         ),
       ),
     );
