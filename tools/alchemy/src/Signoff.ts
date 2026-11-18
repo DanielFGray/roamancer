@@ -145,6 +145,7 @@ const checkProduction = Effect.fn("Signoff.checkProduction")(function* (
   folder: string,
   commit: string,
 ) {
+  yield* requireFreeSpace(tmpdir());
   const exported = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
   yield* Git.exportTree(folder, commit, exported, "to check production migrations");
   yield* CurrentMigration.requireCommitted(exported);
