@@ -17,6 +17,7 @@ import { ConfigProvider, Effect, FileSystem, Layer, Option, Sink, Stdio, Stream 
 import { TestConsole } from "effect/testing";
 import { ChildProcess } from "effect/process";
 import { Command } from "effect/cli";
+import { Builder, type BuildImage } from "./Builder.ts";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
@@ -120,6 +121,66 @@ describe("ops signoff", () => {
       const { error, log } = await execute(run(repo));
       assert.ok(error instanceof OpsError);
       assert.match(error.message, /scripts\/verify exited 1/);
+      assert.ok(!sent(log));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("does not record a signoff when the tree image build fails", async () => {
+    const repo = gitFixture("#!/bin/sh\necho pass\n");
+    try {
+      const { error, log, builds } = await execute(run(repo), { imageBuild: "fail" });
+      assert.ok(error instanceof OpsError);
+      assert.match(error.message, /build failed/);
+      assert.deepEqual(builds, [
+        {
+          repository: "registry.cluster:5000/signoff-probe",
+          key: git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        },
+      ]);
+      assert.ok(!sent(log));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("builds the tree image from the verified archive, then records the signoff", async () => {
+    const repo = gitFixture("#!/bin/sh\necho pass\n");
+    try {
+      const { error, log, builds } = await execute(run(repo), { imageBuild: "build" });
+      assert.equal(error, undefined);
+      assert.deepEqual(builds, [
+        {
+          repository: "registry.cluster:5000/signoff-probe",
+          key: git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        },
+      ]);
+      assert.ok(sent(log));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("records a signoff and skips the build when the tree image already exists", async () => {
+    const repo = gitFixture("#!/bin/sh\necho pass\n");
+    try {
+      const { error, log, builds, inputs } = await execute(run(repo));
+      assert.equal(error, undefined);
+      assert.deepEqual(builds, []);
+      assert.ok(sent(log));
+      assert.equal(JSON.parse(inputs.at(-1)!).tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("does not build an image when verify fails", async () => {
+    const repo = gitFixture("#!/bin/sh\nexit 1\n");
+    try {
+      const { error, log, builds } = await execute(run(repo), { imageBuild: "fail" });
+      assert.ok(error instanceof OpsError);
+      assert.deepEqual(builds, []);
       assert.ok(!sent(log));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
@@ -505,10 +566,14 @@ const git = (cwd: string, ...args: Array<string>) => {
  * `stdin` is what the program reads on standard input. `signoffs` is the host's answer to
  * `alchemy-runner signoffs`; undefined means the host does not answer.
  */
-const execute = <A, E, R>(
-  program: Effect.Effect<A, E, R>,
-  options: { readonly stdin?: string; readonly signoffs?: string } = {},
-) =>
+type ExecuteOptions = {
+  readonly stdin?: string;
+  readonly signoffs?: string;
+  /** No option: the image exists. "build": none exists, and the fake builds from the archive. */
+  readonly imageBuild?: "fail" | "build";
+};
+
+const execute = <A, E, R>(program: Effect.Effect<A, E, R>, options: ExecuteOptions = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const site = yield* fs.makeTempDirectoryScoped();
@@ -518,6 +583,7 @@ const execute = <A, E, R>(
     );
     const log: Array<string> = [];
     const inputs: Array<string> = [];
+    const fakeBuilder = builderFixture(options.imageBuild);
     const environment = Layer.mergeAll(
       recordingSpawner(log, inputs, options.signoffs),
       Stdio.layerTest({
@@ -532,12 +598,17 @@ const execute = <A, E, R>(
       Effect.as(Option.none<E>()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
       Effect.provide(
-        Remote.layer.pipe(Layer.provideMerge(Site.layer), Layer.provideMerge(environment)),
+        Remote.layer.pipe(
+          Layer.provideMerge(Site.layer),
+          Layer.provideMerge(environment),
+          Layer.provideMerge(fakeBuilder.layer),
+        ),
       ),
     );
     return {
       log,
       inputs,
+      builds: fakeBuilder.builds,
       error: Option.getOrUndefined(error),
       consoleErrors: yield* TestConsole.errorLines,
       consoleLines: yield* TestConsole.logLines,
@@ -548,6 +619,34 @@ const execute = <A, E, R>(
     Effect.provide(BunServices.layer),
     Effect.runPromise,
   );
+
+const builderFixture = (imageBuild: ExecuteOptions["imageBuild"]) => {
+  const builds: Array<BuildImage> = [];
+  // Like the real build, read the archive while the call runs: the runner gets the tar's bytes.
+  const build = (archive: string, image: BuildImage) =>
+    Effect.try({
+      try: () => readFileSync(archive),
+      catch: (cause) => new OpsError({ message: `read the build archive: ${String(cause)}` }),
+    }).pipe(
+      Effect.map(() => {
+        builds.push(image);
+        return `${image.repository}:${image.key}@sha256:${"a".repeat(64)}`;
+      }),
+    );
+  const layer = Layer.succeed(Builder, {
+    build,
+    findOrBuild: (archive: string, image: BuildImage) => {
+      if (imageBuild === "fail") {
+        builds.push(image);
+        return Effect.fail(new OpsError({ message: "build failed" }));
+      }
+      return imageBuild === "build"
+        ? build(archive, image).pipe(Effect.as(`${image.repository}@sha256:${"a".repeat(64)}`))
+        : Effect.succeed(`${image.repository}@sha256:${"a".repeat(64)}`);
+    },
+  });
+  return { builds, layer };
+};
 
 const handle = (code: number, stdout: string, all = stdout) =>
   Spawner.makeHandle({

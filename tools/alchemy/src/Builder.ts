@@ -6,8 +6,9 @@
  * reference `repository:key@digest`; the tag only names the tree for people, and a deploy pins
  * the digest.
  */
-import { Context, Effect, FileSystem, Layer, Option, Stream } from "effect";
+import { Console, Context, Effect, FileSystem, Layer, Option, Stream } from "effect";
 import { OpsError } from "./Exec.ts";
+import { imageDigest } from "./ReleaseImage.ts";
 import { Remote } from "./Remote.ts";
 
 export interface BuildImage {
@@ -61,7 +62,30 @@ export class Builder extends Context.Service<Builder>()("ops/Builder", {
       });
     });
 
-    return { build };
+    /** Reuse the recorded image for a tree, or build it through the runner and return its digest reference. */
+    const findOrBuild = Effect.fn("Builder.findOrBuild")(function* (
+      archive: string,
+      image: BuildImage,
+      memoryMaxMB: number,
+    ) {
+      const found = yield* remote.findImage(image);
+      if (Option.isSome(found)) {
+        yield* Console.error(`Reusing the image of tree ${image.key.slice(0, 12)}`);
+        return `${image.repository}@${found.value}`;
+      }
+      const pinned = yield* build(archive, image, memoryMaxMB);
+      return yield* Option.match(imageDigest(pinned), {
+        onNone: () =>
+          Effect.fail(
+            new OpsError({
+              message: `builder returned an invalid digest for ${image.repository}:${image.key}`,
+            }),
+          ),
+        onSome: (digest) => Effect.succeed(`${image.repository}@${digest}`),
+      });
+    });
+
+    return { build, findOrBuild };
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make);

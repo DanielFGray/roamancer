@@ -17,7 +17,7 @@ end in `-dev:`. The container uses `valkey/valkey:8-alpine` and restarts unless 
 ops login                                  # once every 10 hours: mints an OpenBao token with the login token
 ops stage ../my-app                  # deploy the app repository's current commit at its tailnet-only staged route
 ops discard giglist                        # destroy the staged instance
-ops signoff                          # in an app repository: run scripts/verify on HEAD's exported tree, and record that it passed
+ops signoff                          # in an app repository: run scripts/verify on HEAD's exported tree, build or find its image, and record the signoff
 ops signoff install                  # once per clone: verify and sign off each pushed main or develop tree first
 ops signoff list giglist             # that app's signoffs on the control host, newest first
 ops promote                         # on a clean main: merge develop, commit the migration, sign off; print the push command

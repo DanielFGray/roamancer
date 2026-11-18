@@ -81,6 +81,14 @@ const runOps = (command: string, options: { readonly recorded: Option.Option<str
         builds.push(image);
         return `${image.repository}:${image.key}@${digest}`;
       }),
+    findOrBuild: (_archive: string, image: BuildImage) =>
+      Effect.sync(() => {
+        lookups.push(image.key);
+        const found = Option.getOrElse(options.recorded, () => "");
+        if (found !== "") return `${image.repository}@${found}`;
+        builds.push(image);
+        return `${image.repository}@${digest}`;
+      }),
   });
   const program = Effect.gen(function* () {
     const real = yield* Spawner.ChildProcessSpawner;
@@ -94,11 +102,6 @@ const runOps = (command: string, options: { readonly recorded: Option.Option<str
           : "(piped)";
         const stdin = ChildProcess.isStandardCommand(spawned) ? spawned.options.stdin : undefined;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
-        const find = line.match(/'image' 'find' '[^']+' '([0-9a-f]+)'$/);
-        if (find !== null) {
-          lookups.push(find[1]);
-          return handle(Option.getOrElse(options.recorded, () => ""));
-        }
         return handle(line.endsWith("version") ? "abc123\n" : line.endsWith("submit") ? "4\n" : "");
       });
     });
