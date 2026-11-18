@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -21,7 +22,12 @@ import { Builder, type BuildImage } from "./Builder.ts";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
-import { commands as signoffCommands, deployPushes, summarizeLog } from "./Signoff.ts";
+import {
+  commands as signoffCommands,
+  deployPushes,
+  requireFreeSpace,
+  summarizeLog,
+} from "./Signoff.ts";
 import { Site } from "./Site.ts";
 import { promote } from "./Promote.ts";
 
@@ -49,6 +55,23 @@ describe("summarizeLog", () => {
       assert.equal(summarizeLog(input), want);
     });
   }
+});
+
+describe("requireFreeSpace", () => {
+  it("names the folder, the free space and the floor when the volume is too full", async () => {
+    const error = await Effect.runPromise(
+      Effect.flip(requireFreeSpace(tmpdir(), Number.MAX_SAFE_INTEGER)),
+    );
+    assert.ok(error instanceof OpsError);
+    assert.ok(error.message.includes(tmpdir()));
+    assert.match(error.message, /has [\d.]+ GiB free/);
+    assert.match(error.message, /needs [\d.]+ GiB/);
+    assert.match(error.message, /TMPDIR/);
+  });
+
+  it("passes when the floor is met", async () => {
+    await Effect.runPromise(requireFreeSpace(tmpdir(), 0));
+  });
 });
 
 describe("deployPushes", () => {
@@ -123,6 +146,24 @@ describe("ops signoff", () => {
       assert.match(error.message, /scripts\/verify exited 1/);
       assert.ok(!sent(log));
     } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
+  it("leaves no export or archive in the temporary folder when verify fails", async () => {
+    const repo = gitFixture("#!/bin/sh\nexit 1\n");
+    const scratch = mkdtempSync(join(tmpdir(), "ops-signoff-tmp-"));
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    try {
+      const { error } = await execute(run(repo));
+      assert.ok(error instanceof OpsError);
+      assert.match(error.message, /scripts\/verify exited 1/);
+      assert.deepEqual(readdirSync(scratch), []);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+      rmSync(scratch, { recursive: true, force: true });
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
   });

@@ -12,6 +12,8 @@
  * branches. Main's current migrations are checked even when its tree has a signoff.
  */
 import { createHash } from "node:crypto";
+import { statfs } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
@@ -203,6 +205,7 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
     `${commit}^{commit}`,
   ])).trim();
   const tree = (yield* output("git", ["-C", folder, "rev-parse", `${sha}^{tree}`])).trim();
+  yield* requireFreeSpace(tmpdir());
   const exported = yield* fs.makeTempDirectoryScoped();
   const archive = `${yield* fs.makeTempDirectoryScoped()}/tree.tar`;
   yield* Git.exportArchive(folder, sha, archive, "to verify");
@@ -232,6 +235,34 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
     archive,
     cartridge,
   };
+});
+
+const gibibyte = 1024 ** 3;
+
+/** Free space `verify` needs on the temporary volume: an export with its dependencies reached 1.6 GB. */
+export const exportFloorBytes = 4 * gibibyte;
+
+/**
+ * Fail unless the volume holding `directory` has `floorBytes` free, so a full disk stops the
+ * export before it starts. `directory` is the folder `makeTempDirectoryScoped` uses.
+ */
+export const requireFreeSpace = Effect.fn("Signoff.requireFreeSpace")(function* (
+  directory: string,
+  floorBytes: number = exportFloorBytes,
+) {
+  const stats = yield* Effect.tryPromise({
+    try: () => statfs(directory),
+    catch: (cause) =>
+      new OpsError({
+        message: `read the free space of ${directory}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
+  });
+  const free = stats.bavail * stats.bsize;
+  if (free < floorBytes) {
+    return yield* new OpsError({
+      message: `${directory} has ${(free / gibibyte).toFixed(1)} GiB free and the signoff export needs ${(floorBytes / gibibyte).toFixed(1)} GiB; free space there or set TMPDIR to a larger volume`,
+    });
+  }
 });
 
 const TrivyVulnerability = S.Struct({
