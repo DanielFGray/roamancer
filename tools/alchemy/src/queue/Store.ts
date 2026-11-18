@@ -705,4 +705,8 @@ const migrations: ReadonlyArray<
         WHERE command = 'reconcile' AND json_extract(payload, '$.app') IS NOT NULL
       `;
     }),
+
+  // `dev-db` was a job until dev databases moved to the workstation. Its rows record one-time
+  // provisioning, and the schema can no longer decode them.
+  (sql) => sql`DELETE FROM jobs WHERE command = 'dev-db'`,
 ];

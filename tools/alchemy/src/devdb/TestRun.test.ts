@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import * as Effect from "effect/Effect";
-import { runTests, testLockPath, tryLock, withTestLock } from "./TestRun.ts";
+import { tryLock } from "./FileLock.ts";
+import { runTests, testLockPath, withTestLock } from "./TestRun.ts";
 
 const homes: string[] = [];
 const home = () => {

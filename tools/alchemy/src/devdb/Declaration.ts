@@ -1,11 +1,11 @@
 /**
  * The developer databases of one app, as both ends of `ops dev db` derive them.
  *
- * Each cartridge database gets a dev instance on the app's Postgres server, named by
+ * Each cartridge database gets a dev instance in the workstation's dev cluster, named by
  * `instanceDatabaseName(app, "dev", database)`: giglist's `giglist` becomes `giglist_dev`.
  * Each dev database also gets `<dev>_shadow` (graphile-migrate) and `<dev>_test` (app test
- * suites), with the dev database's roles and extensions. The workstation sends only the app
- * name and its entries (DevDbRequest); the host derives every name itself, so a request can
+ * suites), with the dev database's roles and extensions. A request holds only the app name
+ * and its entries (DevDbRequest); the actions derive every name from it, so a request can
  * name no live database.
  *
  * Managed env writes SHADOW_DATABASE_URL and TEST_DATABASE_URL as the migration login on
@@ -31,9 +31,9 @@ import * as Redacted from "effect/Redacted";
 import { Verifier } from "./Scram.ts";
 import { type DevDbCartridge, isPostgresCredentials } from "./DevDbCartridge.ts";
 
-/** Where the workstation reaches the dev databases: the local end of the SSH tunnel. */
-export const tunnelHost = "127.0.0.1";
-export const tunnelPort = 5417;
+/** Where the workstation's dev Postgres container listens, and the address apps' .env files hold. */
+export const devPostgresHost = "127.0.0.1";
+export const devPostgresPort = 5417;
 
 /** What `ops dev db` sends the host: the app, its cartridge's postgres entries, and their logins. */
 export const DevDbRequest = S.Struct({
@@ -199,9 +199,9 @@ export type ManagedEnvKey =
 /**
  * Every env binding that names a cartridge database, unique by env name, pointed at that
  * database's dev instance: PostgresCredentials across services and migrate tasks, and the
- * environment entries that carry a database name or one of its roles. The dev roles live on
- * the same server as the live ones, so a migration that read a live role name would grant
- * to the live database's roles. Every other environment entry stays the app's own.
+ * environment entries that carry a database name or one of its roles. A dev role carries the
+ * `_dev` name, so a migration that read a live role name would grant to a role that does not
+ * exist in the dev cluster. Every other environment entry stays the app's own.
  */
 export const managedEnvKeys = (cartridge: DevDbCartridge): ReadonlyArray<ManagedEnvKey> => {
   const dev = (database: string) => devDatabaseNames(cartridge.name, database).live;
@@ -272,7 +272,7 @@ export const connectionUrl = (input: {
   /** PostgreSQL startup options, such as `-c role=none`. */
   readonly options?: string;
 }) =>
-  `postgresql://${encodeURIComponent(input.username)}:${encodeURIComponent(input.password)}@${tunnelHost}:${tunnelPort}/${input.database}?sslmode=disable${input.options === undefined ? "" : `&options=${encodeURIComponent(input.options)}`}`;
+  `postgresql://${encodeURIComponent(input.username)}:${encodeURIComponent(input.password)}@${devPostgresHost}:${devPostgresPort}/${input.database}?sslmode=disable${input.options === undefined ? "" : `&options=${encodeURIComponent(input.options)}`}`;
 
 /** Values to write for the managed keys, from login role names and passwords. */
 export const managedEnvValues = (
@@ -330,14 +330,6 @@ export const DevDbAction = S.Union([
   S.TaggedStruct("List", {}),
 ]);
 export type DevDbAction = typeof DevDbAction.Type;
-
-/** dev-db: one action on an app's dev databases (devdb/Host.ts runs it). */
-export const DevDbSubmit = S.Struct({
-  command: S.Literals(["dev-db"]),
-  request: DevDbRequest,
-  action: DevDbAction,
-});
-export type DevDbSubmit = typeof DevDbSubmit.Type;
 
 /**
  * An action on every app's dev databases, found by their markers. `Drop` removes the app's

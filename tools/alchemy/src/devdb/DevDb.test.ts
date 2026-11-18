@@ -9,7 +9,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { BunServices } from "@effect/platform-bun";
 import { TestConsole } from "effect/testing";
 import { DevDbRequest } from "./Declaration.ts";
-import { runDevDbAction, runDevDbClusterAction } from "./Host.ts";
+import { runDevDbAction, runDevDbClusterAction } from "./Actions.ts";
 import { scramVerifier } from "./Scram.ts";
 
 const PORT = 55418;

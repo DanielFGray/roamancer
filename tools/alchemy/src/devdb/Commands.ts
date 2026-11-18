@@ -1,8 +1,9 @@
 /**
- * `ops dev db` subcommands: up, reset, test, list and psql, on the dev instances of the cartridge in
- * the current directory, and stale and drop, on every app's dev databases. The databases live
- * on the dev Postgres server (DevServer.ts); a host job provisions them (Host.ts) and an SSH
- * tunnel brings them to 127.0.0.1:5417 (Tunnel.ts).
+ * `ops dev db` subcommands: up, reset, test, list, psql and import, on the dev instances of
+ * the cartridge in the current directory, and stale and drop, on every app's dev databases.
+ * The databases live in one Postgres container on this workstation (DevPostgres.ts); the
+ * actions run here, through its admin connection (Actions.ts). Only `import` and the
+ * `--remote` flag reach the platform's dev Postgres server, where the databases lived before.
  */
 import { Config, Console, Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -13,24 +14,32 @@ import { postgresLoginRole } from "../Cartridge.ts";
 import { OpsError } from "../Exec.ts";
 import * as Exec from "../Exec.ts";
 import { Remote } from "../Remote.ts";
+import { runDevDbAction, runDevDbClusterAction } from "./Actions.ts";
 import {
   type DevDbAction,
+  type DevDbClusterAction,
   type DevDbRequest,
   devDatabaseNames,
   devLoginRoles,
+  devPostgresHost,
   managedEnvKeys,
   managedEnvValues,
   ownedDatabases,
-  tunnelHost,
-  tunnelPort,
 } from "./Declaration.ts";
 import { type DevDbCartridge, decodeDevDbFile } from "./DevDbCartridge.ts";
+import {
+  adminRole,
+  devPostgresSettings,
+  ensureDevPostgres,
+  removeTunnelUnit,
+  withClusterLock,
+} from "./DevPostgres.ts";
 import { applyManagedKeys } from "./EnvFile.ts";
 import { devValkeyEnvironment, ensureDevValkey } from "./DevValkey.ts";
+import { copyDatabase, migrationLogin, withDevServerForward } from "./Import.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
 import { runTests } from "./TestRun.ts";
-import { ensureTunnel } from "./Tunnel.ts";
 
 const cwd = ".";
 
@@ -42,7 +51,7 @@ const up = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Provision this app's dev databases, start the tunnel and local Valkey, and write .env",
+    "Start the local dev Postgres, provision this app's dev databases, start the local Valkey, and write .env",
   ),
 );
 
@@ -97,7 +106,7 @@ const list = Command.make(
   Effect.fn(function* () {
     yield* runAction({ _tag: "List" });
   }),
-).pipe(Command.withDescription("List this app's dev databases on the server"));
+).pipe(Command.withDescription("List this app's dev databases in the local cluster"));
 
 const psql = Command.make(
   "psql",
@@ -132,23 +141,71 @@ const psql = Command.make(
       },
     );
     const role = postgresLoginRole(owner.live, "migration");
-    const passwords = yield* ensurePasswords([role]);
-    yield* ensureTunnel();
-    yield* Exec.run("psql", ["-h", tunnelHost, "-p", String(tunnelPort), "-U", role, "-d", name], {
-      PGPASSWORD: Redacted.value(passwords.forRole(role)),
-    });
+    const { cluster, passwords } = yield* startCluster([role]);
+    yield* Exec.run(
+      "psql",
+      ["-h", devPostgresHost, "-p", String(cluster.port), "-U", role, "-d", name],
+      {
+        PGPASSWORD: Redacted.value(passwords.forRole(role)),
+      },
+    );
   }),
-).pipe(Command.withDescription("psql as the migration login, through the tunnel"));
+).pipe(Command.withDescription("psql as the migration login, in the local cluster"));
 
-const stale = Command.make(
-  "stale",
-  {},
-  Effect.fn(function* () {
-    yield* (yield* Remote).run({ command: "dev-db-cluster", action: { _tag: "Stale" } });
+const importApp = Command.make(
+  "import",
+  {
+    app: Argument.String("app").pipe(
+      Argument.withDescription("The app's name; it must match cartridge.json in this directory"),
+    ),
+  },
+  Effect.fn(function* ({ app }) {
+    const cartridge = yield* readCartridge();
+    if (cartridge.name !== app) {
+      return yield* new OpsError({
+        message: `cartridge.json here is '${cartridge.name}', not '${app}'; run import in the app's checkout`,
+      });
+    }
+    const { cluster, passwords, settings } = yield* runAction({ _tag: "Up" });
+    const databases = cartridge.postgres.map((entry) => devDatabaseNames(app, entry.database).live);
+    yield* withDevServerForward((sourcePort) =>
+      Effect.forEach(
+        databases,
+        (database) =>
+          copyDatabase({
+            database,
+            source: migrationLogin(database, sourcePort, passwords),
+            target: migrationLogin(database, cluster.port, passwords),
+            settings,
+          }),
+        { discard: true },
+      ),
+    );
+    yield* Console.log(
+      `the dev server still holds the source; \`ops dev db drop --remote ${app}\` removes it`,
+    );
   }),
 ).pipe(
   Command.withDescription(
-    "List every app's dev databases on the server, the one `up` reached least recently first",
+    "Copy this app's _dev databases from the platform's dev server into the local cluster, check row counts, and keep the source",
+  ),
+);
+
+const remote = Flag.Boolean("remote").pipe(
+  Flag.withDescription(
+    "Act on the platform's dev Postgres server, where dev databases lived before the local cluster",
+  ),
+);
+
+const stale = Command.make(
+  "stale",
+  { remote },
+  Effect.fn(function* ({ remote }) {
+    yield* runClusterAction({ _tag: "Stale" }, remote);
+  }),
+).pipe(
+  Command.withDescription(
+    "List every app's dev databases in the local cluster, the one `up` reached least recently first",
   ),
 );
 
@@ -163,14 +220,15 @@ const drop = Command.make(
       Argument.variadic(),
     ),
     yes: Flag.Boolean("yes").pipe(Flag.withDescription("Drop without asking")),
+    remote,
   },
-  Effect.fn(function* ({ app, databases, yes }) {
+  Effect.fn(function* ({ app, databases, yes, remote }) {
     const what = databases.length === 0 ? `every dev database of ${app}` : databases.join(", ");
-    yield* confirm(`Drop ${what}, with the data?`, yes);
-    yield* (yield* Remote).run({
-      command: "dev-db-cluster",
-      action: { _tag: "Drop", app, databases },
-    });
+    yield* confirm(
+      `Drop ${what}${remote ? " on the platform dev server" : ""}, with the data?`,
+      yes,
+    );
+    yield* runClusterAction({ _tag: "Drop", app, databases }, remote);
   }),
 ).pipe(
   Command.withDescription(
@@ -181,7 +239,7 @@ const drop = Command.make(
 /** The `db` command under `ops dev`. */
 export const db = Command.make("db").pipe(
   Command.withDescription("Dev databases and local Valkey for cartridge apps"),
-  Command.withSubcommands([up, reset, test, list, psql, stale, drop]),
+  Command.withSubcommands([up, reset, test, list, psql, importApp, stale, drop]),
 );
 
 /** The `dev` command under `ops`. */
@@ -193,21 +251,39 @@ export const commands = [
 ];
 
 /**
- * Sends `action` to the host as a dev-db job. An action that provisions also starts the
- * tunnel and writes the managed .env keys, because only then do the logins exist.
+ * Makes the local cluster run, with its superuser password and the `roles` logins' passwords
+ * in the password file. It removes the old SSH tunnel unit first, because that unit holds the
+ * cluster's port.
+ */
+const startCluster = Effect.fn("devdb.startCluster")(function* (roles: ReadonlyArray<string>) {
+  const settings = yield* devPostgresSettings();
+  const passwords = yield* ensurePasswords([adminRole, ...roles]);
+  const home = yield* Config.String("HOME");
+  const cluster = yield* withClusterLock(
+    home,
+    removeTunnelUnit().pipe(
+      Effect.andThen(ensureDevPostgres(settings, passwords.forRole(adminRole))),
+    ),
+  );
+  return { settings, passwords, cluster };
+});
+
+/**
+ * Runs `action` on this cartridge's dev databases in the local cluster. An action that
+ * provisions also starts the local Valkey and writes the managed .env keys, because only
+ * then do the logins exist.
  */
 const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
   const cartridge = yield* readCartridge();
-  const passwords = yield* ensurePasswords(
+  const started = yield* startCluster(
     cartridge.postgres.flatMap((entry) =>
       devLoginRoles(devDatabaseNames(cartridge.name, entry.database).live),
     ),
   );
+  const { cluster, passwords } = started;
   const request = yield* devDbRequest(cartridge, passwords);
-  const remote = yield* Remote;
-  yield* remote.run({ command: "dev-db", request, action });
-  if (action._tag === "List") return;
-  yield* ensureTunnel();
+  yield* runDevDbAction(request, action, cluster.adminLayer);
+  if (action._tag === "List") return started;
   const valkeyPort = yield* ensureDevValkey();
   yield* writeEnv({
     ...managedEnvValues(managedEnvKeys(cartridge), (role) =>
@@ -216,13 +292,27 @@ const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
     ...devValkeyEnvironment(cartridge.name, valkeyPort),
   });
   yield* Console.log(
-    `${ownedDatabases(request).length} dev databases on ${tunnelHost}:${tunnelPort}; .env updated`,
+    `${ownedDatabases(request).length} dev databases on ${devPostgresHost}:${cluster.port}; .env updated`,
   );
+  return started;
+});
+
+/** Runs a cluster-wide action here, or on the platform's dev server through the control host. */
+const runClusterAction = Effect.fn("devdb.runClusterAction")(function* (
+  action: DevDbClusterAction,
+  onPlatform: boolean,
+) {
+  if (onPlatform) {
+    yield* (yield* Remote).run({ command: "dev-db-cluster", action });
+    return;
+  }
+  const { cluster } = yield* startCluster([]);
+  yield* runDevDbClusterAction(action, cluster.adminLayer);
 });
 
 const readCartridge = Effect.fn("devdb.readCartridge")(function* () {
   const cartridge = yield* decodeDevDbFile(`${cwd}/cartridge.json`);
-  // The dev server runs the platform Postgres image, so it serves only databases whose live
+  // The dev cluster runs the platform Postgres image, so it serves only databases whose live
   // copy is on the platform server, which runs the same image and extensions.
   const elsewhere = cartridge.postgres.filter((entry) => entry.server !== undefined);
   if (elsewhere.length > 0) {

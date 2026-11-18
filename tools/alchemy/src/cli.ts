@@ -610,8 +610,6 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* Retire.retire(submit.app, job.id);
         case "build":
           return yield* buildJob(submit, job.id);
-        case "dev-db":
-          return yield* DevDbHost.devDbJob(submit);
         case "dev-db-cluster":
           return yield* DevDbHost.devDbClusterJob(submit);
         case "db-query":

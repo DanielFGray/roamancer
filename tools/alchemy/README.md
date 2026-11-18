@@ -2,12 +2,18 @@
 
 This package deploys app cartridges and shared platform services through Alchemy and Nomad. NixOS owns hosts, rootless Podman, and host volumes. Recorded proofs cover Noneuclid on a disposable VM and shared PostgreSQL and Valkey on cynic.
 
-`ops dev db up` provisions an app's dev databases, starts the SSH tunnel, and ensures a shared
-workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
-`127.0.0.1`. It writes `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's `.env`; app prefixes
-end in `-dev:`. The container uses `valkey/valkey:8-alpine` and restarts unless stopped.
+`ops dev db up` starts one Postgres 17 container on the workstation, `ops-dev-pg17`, which holds
+every app's `<db>_dev`, `<db>_dev_shadow` and `<db>_dev_test` databases. It runs the image that
+`platform/data/cartridge.json` pins, listens on `127.0.0.1:5417`, and keeps its data in the Docker
+volume `ops-dev-pg17-data`. `up` also provisions the app's dev databases and logins, ensures a
+shared workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
+`127.0.0.1`, and writes the database URLs, `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's
+`.env`; app prefixes end in `-dev:`. The Valkey container uses `valkey/valkey:8-alpine`; both
+containers restart unless stopped. `ops dev db import <app>` copies the app's `_dev` databases
+from the platform's dev Postgres server, where dev databases lived before; `stale` and `drop`
+take `--remote` to list or remove those older copies.
 `ops dev db test -- <cmd>` runs a test command while it holds the app's test-database lock;
-`docs/design/dev-databases.md` describes the commands and the locks.
+`docs/design/dev-databases.md` describes the commands, the cluster and the locks.
 
 ## Operator commands
 
