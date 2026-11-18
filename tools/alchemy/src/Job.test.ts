@@ -630,3 +630,52 @@ describe("Nomad workload rendering", () => {
     assert.doesNotMatch(main.Templates[0].EmbeddedTmpl, /secret\/data\/proof-app\/migrate/);
   });
 });
+
+describe("canary updates", () => {
+  const fields = {
+    workload,
+    name: "web",
+    image: "registry.cluster:5000/web@sha256:0",
+    hostPort: "dynamic",
+    containerPort: 3000,
+    cpu: 100,
+    memoryMB: 128,
+    networkMode: "bridge",
+    environment: [],
+    connections: [],
+    routes: [{ host: "web.example.test" }],
+  };
+  // What Nomad receives: JSON drops undefined, so an absent key and an undefined one are the same.
+  const wire = (extra: object) => {
+    const spec = toJobSpec(S.decodeUnknownSync(Job)({ ...fields, ...extra }), "o");
+    return {
+      update: JSON.parse(JSON.stringify(spec.Update)),
+      group: JSON.parse(JSON.stringify(spec.TaskGroups[0])),
+    };
+  };
+
+  it("gives an eligible job a canary, auto-promotion, canary tags and a shutdown delay", () => {
+    const { update, group } = wire({});
+    assert.equal(update.Canary, 1);
+    assert.equal(update.AutoPromote, true);
+    assert.equal(update.AutoRevert, true);
+    assert.deepEqual(group.Services[0].CanaryTags, ["canary"]);
+    assert.equal(group.ShutdownDelay, 15_000_000_000);
+    assert.ok(group.Services[0].Tags.includes("traefik.enable=true"));
+  });
+
+  for (const [why, extra] of [
+    ["has storage", { storage: { volume: "web-data", mountPath: "/data" } }],
+    ["has a fixed hostPort", { hostPort: 8080, networkMode: "host", containerPort: 8080 }],
+    ["has no route", { routes: [] }],
+    ["runs on every node", { placement: { _tag: "EveryNode" } }],
+  ] as const) {
+    it(`leaves a job that ${why} on stop-then-start`, () => {
+      const { update, group } = wire(extra);
+      assert.equal(update.Canary, undefined);
+      assert.equal(update.AutoPromote, undefined);
+      assert.equal(group.ShutdownDelay, undefined);
+      assert.equal(group.Services[0].CanaryTags, undefined);
+    });
+  }
+});
