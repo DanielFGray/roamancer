@@ -39,6 +39,8 @@ The file lives at the root of the noneuclid repository. A release reads it from 
 
 This is a project-owned declaration, not project-authored Alchemy code. It does not run app code in the deployment process. A cartridge describes a set of Nomad jobs plus declared Postgres and Valkey needs; the platform expands it into a resource plan and provisions databases, access, and credentials. `connections` can name another service declared in the same cartridge. A service may set `placement`: `{"_tag": "Node", "name": "atheist"}` runs it only on that Nomad node, such as for a job that needs that machine's public address, and `{"_tag": "EveryNode"}` runs one copy on each node, such as the telemetry collector that serves its own node. Without it, Nomad places the job on any eligible node, and host volumes still keep stateful jobs on the machine that holds them.
 
+A job may add `memoryMaxMB` beside `memoryMB`. Nomad reserves `memoryMB` and lets the task burst to `memoryMaxMB` when the node has free memory. A `memoryMaxMB` below `memoryMB` is refused when the cartridge decodes. Without it, the task cannot burst.
+
 ## Synthesis decision
 
 Choose a validated JSON cartridge over a TypeScript module or a full app-authored Alchemy stack. JSON does not execute project code in the control process and does not require each app to install the platform's Alchemy and Effect versions. The platform validates one versioned data shape before it can reach the Nomad adapter.
