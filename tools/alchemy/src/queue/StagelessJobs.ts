@@ -23,33 +23,39 @@ export const listDeployments = Effect.fn("queue.listDeployments")(function* (nam
   );
 });
 
-/** Each service's three newest allocations and their task states. */
+/**
+ * Each service's three newest allocations and their task states. For `<app>-staged` the
+ * services are the app's, under their staged job names.
+ */
 export const status = Effect.fn("queue.status")(function* (name: string) {
-  const cartridge = yield* Cartridge.resolve(Package.root, name);
+  const cartridge = yield* Cartridge.resolveLive(Package.root, name);
+  const suffix = Option.isSome(Cartridge.baseName(name)) ? Cartridge.stagedSuffix : "";
   const nomad = yield* Nomad;
-  yield* Effect.forEach(cartridge.services, (service) =>
-    nomad.allocations(service.name).pipe(
-      Effect.flatMap((allocations) =>
-        Console.log(
-          [
-            service.name,
-            ...(allocations.length === 0 ? ["  no allocations"] : []),
-            ...Arr.sort(allocations, TaskLog.newestFirst)
-              .slice(0, 3)
-              .map((allocation) => {
-                const tasks = Object.entries(allocation.TaskStates ?? {})
-                  .map(
-                    ([task, state]) =>
-                      `${task}=${state.State}${state.Failed ? " (failed)" : ""}` +
-                      (state.Restarts > 0 ? ` restarts=${state.Restarts}` : ""),
-                  )
-                  .join(" ");
-                return `  ${allocation.ID.slice(0, 8)} v${allocation.JobVersion} ${allocation.ClientStatus} ${tasks}`;
-              }),
-          ].join("\n"),
+  yield* Effect.forEach(
+    cartridge.services.map((service) => `${service.name}${suffix}`),
+    (job) =>
+      nomad.allocations(job).pipe(
+        Effect.flatMap((allocations) =>
+          Console.log(
+            [
+              job,
+              ...(allocations.length === 0 ? ["  no allocations"] : []),
+              ...Arr.sort(allocations, TaskLog.newestFirst)
+                .slice(0, 3)
+                .map((allocation) => {
+                  const tasks = Object.entries(allocation.TaskStates ?? {})
+                    .map(
+                      ([task, state]) =>
+                        `${task}=${state.State}${state.Failed ? " (failed)" : ""}` +
+                        (state.Restarts > 0 ? ` restarts=${state.Restarts}` : ""),
+                    )
+                    .join(" ");
+                  return `  ${allocation.ID.slice(0, 8)} v${allocation.JobVersion} ${allocation.ClientStatus} ${tasks}`;
+                }),
+            ].join("\n"),
+          ),
         ),
       ),
-    ),
   );
 });
 

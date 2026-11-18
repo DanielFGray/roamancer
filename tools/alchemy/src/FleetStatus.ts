@@ -46,7 +46,7 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const state = yield* yield* State;
   // Both sections read the stages: where jobs answer, and where dashboards open.
   const stages = yield* Effect.cached(DeployedStages.readStages(state));
-  const [jobs, nodes, apps, runner, reconciles, dashboards, endpoints] = yield* Effect.all(
+  const [read, nodes, apps, runner, reconciles, dashboards, endpoints] = yield* Effect.all(
     [
       available(readJobs(nomad, allocations)),
       available(readNodes(nomad, allocations)),
@@ -58,6 +58,12 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
     ],
     { concurrency: "unbounded" },
   );
+  // Without the state no job's connections are known; the endpoints section says why.
+  const connected = yield* Effect.flatMap(stages, DeployedStages.connections).pipe(
+    Effect.orElseSucceed(() => new Map<string, ReadonlyArray<string>>()),
+  );
+  const jobs =
+    read._tag === "Available" ? { ...read, items: withDependencies(read.items, connected) } : read;
   return {
     takenAt: new Date().toISOString(),
     jobs,
@@ -137,6 +143,31 @@ export const health = (job: {
   if (job.checks.some((check) => check.status !== "success")) return "degraded";
   return "healthy";
 };
+
+/**
+ * Marks a job degraded when it is healthy itself but a job it connects to is down or
+ * stopped, and names each such job. One level: each dependency's health is read as the
+ * list gives it, so a dependency's own dependencies do not propagate. A job that is not
+ * healthy keeps its health.
+ */
+export const withDependencies = (
+  jobs: ReadonlyArray<JobStatus>,
+  connections: ReadonlyMap<string, ReadonlyArray<string>>,
+): ReadonlyArray<JobStatus> =>
+  jobs.map((job) => {
+    const dependencies = (connections.get(job.name) ?? []).flatMap((service) =>
+      jobs.flatMap((other) =>
+        other.name === service && (other.health === "down" || other.health === "stopped")
+          ? [{ service, health: other.health }]
+          : [],
+      ),
+    );
+    return {
+      ...job,
+      dependencies,
+      health: job.health === "healthy" && dependencies.length > 0 ? "degraded" : job.health,
+    };
+  });
 
 /** The reasons in a job's newest evaluation that failed to place allocations. */
 export const blockedBy = (evaluations: ReadonlyArray<Evaluation>): ReadonlyArray<string> =>
@@ -266,6 +297,7 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
     ...counts,
     blockedBy: counts.queued > 0 ? blockedBy(yield* nomad.evaluations(job.ID)) : [],
     checks,
+    dependencies: [],
     allocations: live.map(allocationStatus),
   } satisfies JobStatus;
 });
@@ -328,6 +360,9 @@ export const render = (snapshot: Snapshot): string =>
         `  ${job.health.padEnd(8)} ${job.name.padEnd(24)} ${job.type.padEnd(7)} ${counts}${version}  ${job.images.join(" ")}`,
         ...job.blockedBy.map((reason) => `           waiting: ${reason}`),
         ...failing.map((check) => `           check ${check.service}: ${check.status}`),
+        ...job.dependencies.map(
+          (dependency) => `           needs ${dependency.service}: ${dependency.health}`,
+        ),
         ...job.allocations.flatMap((allocation) =>
           allocation.tasks.map(
             (task) =>
@@ -351,7 +386,8 @@ export const render = (snapshot: Snapshot): string =>
     `reconcile`,
     ...renderSection(snapshot.reconciles, (outcome) => [
       `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
-        (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : ""),
+        (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : "") +
+        stagedAddresses(snapshot.endpoints, outcome),
     ]),
     ``,
     `apps`,
@@ -379,6 +415,23 @@ export const render = (snapshot: Snapshot): string =>
       ...node.disks.map((disk) => `               disk ${disk.mount} ${usage(disk.bytes, gib)}`),
     ]),
   ].join("\n");
+
+/**
+ * The tailnet addresses of a staged copy, for the end of its reconcile line. A staged deploy
+ * records no deployment, so the address comes from the stage's deployed jobs; the reconcile
+ * job itself reads no Alchemy state.
+ */
+const stagedAddresses = (endpoints: Snapshot["endpoints"], outcome: ReconcileOutcome) => {
+  if (endpoints._tag !== "Available" || outcome.status !== "staged") return "";
+  const urls = [
+    ...new Set(
+      endpoints.items.flatMap((endpoint) =>
+        endpoint.stage === outcome.stage ? [endpoint.url] : [],
+      ),
+    ),
+  ];
+  return urls.length === 0 ? "" : `  ${urls.join(" ")}`;
+};
 
 const renderSection = <A>(
   section:

@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
+import { Console, Context, Effect, FileSystem, Layer, Option, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
@@ -239,17 +239,24 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
 
 const gibibyte = 1024 ** 3;
 
-/** Free space `verify` needs on the temporary volume: an export with its dependencies reached 1.6 GB. */
-export const exportFloorBytes = 4 * gibibyte;
+/**
+ * Free space, in bytes, that `verify` needs on the temporary volume before it exports a tree:
+ * an export with its dependencies reached 1.6 GB.
+ */
+export class ExportFloor extends Context.Reference<number>("ops/Signoff/ExportFloor", {
+  defaultValue: () => 4 * gibibyte,
+}) {
+  static readonly layer = (bytes: number) => Layer.succeed(ExportFloor, bytes);
+}
 
 /**
- * Fail unless the volume holding `directory` has `floorBytes` free, so a full disk stops the
- * export before it starts. `directory` is the folder `makeTempDirectoryScoped` uses.
+ * Fail unless the volume holding `directory` has the export floor free, so a full disk stops
+ * the export before it starts. `directory` is the folder `makeTempDirectoryScoped` uses.
  */
 export const requireFreeSpace = Effect.fn("Signoff.requireFreeSpace")(function* (
   directory: string,
-  floorBytes: number = exportFloorBytes,
 ) {
+  const floorBytes = yield* ExportFloor;
   const stats = yield* Effect.tryPromise({
     try: () => statfs(directory),
     catch: (cause) =>

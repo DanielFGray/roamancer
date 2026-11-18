@@ -102,6 +102,22 @@ export const endpoints = (stages: ReadonlyArray<DeployedStage>) =>
     ).pipe(Effect.map((perJob) => perJob.flat())),
   ).pipe(Effect.map((perStage) => perStage.flat()));
 
+/**
+ * The jobs each deployed job connects to, by job name: a record's `connections` name the
+ * provider job. A job with no record has no entry.
+ */
+export const connections = (stages: ReadonlyArray<DeployedStage>) =>
+  Effect.forEach(stages, (stage) =>
+    Effect.forEach(ofType(stage, "Nomad.Job"), (record) =>
+      S.decodeUnknownEffect(DeployedJob)(record).pipe(
+        Effect.map(({ props }): readonly [string, ReadonlyArray<string>] => [
+          props.name,
+          (props.connections ?? []).map((connection) => connection.service),
+        ]),
+      ),
+    ),
+  ).pipe(Effect.map((perStage) => new Map(perStage.flat())));
+
 /** Each deployed dashboard, opened through the Tailscale Serve URL of the job that serves it. */
 export const dashboards = (stages: ReadonlyArray<DeployedStage>) =>
   Effect.forEach(stages, (stage) =>
@@ -148,6 +164,7 @@ const DeployedJob = S.Struct({
     routes: S.optionalKey(S.Array(Route)),
     // GIT_COMMIT is the app commit a release or stage sent (Cartridge.expand).
     environment: S.Array(S.Struct({ name: S.String, value: S.optionalKey(S.String) })),
+    connections: S.optionalKey(S.Array(S.Struct({ service: S.String }))),
   }),
 });
 const DeployedServe = S.Struct({ attr: S.Struct({ url: S.String }) });

@@ -46,6 +46,9 @@ export const JobStatus = S.Struct({
   // Why the scheduler cannot place the queued allocations, one entry per reason.
   blockedBy: S.Array(S.String),
   checks: S.Array(S.Struct({ service: S.String, status: S.String })),
+  // The jobs it connects to that are down or stopped. A job whose own state is healthy
+  // is degraded while any is listed.
+  dependencies: S.Array(S.Struct({ service: S.String, health: Health })),
   allocations: S.Array(AllocationStatus),
 });
 export type JobStatus = typeof JobStatus.Type;
