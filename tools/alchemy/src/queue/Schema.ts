@@ -5,6 +5,7 @@
 import { Effect, Option, Schema as S } from "effect";
 import { DevDbClusterSubmit, DevDbSubmit } from "../devdb/Declaration.ts";
 import { BuildMemoryMB } from "../BuildLimits.ts";
+import { isPlatformStage } from "../Workload.ts";
 import { JobState } from "./Kinds.ts";
 
 /**
@@ -130,6 +131,20 @@ export const ReconcileSubmit = S.Struct({
 });
 export type ReconcileSubmit = typeof ReconcileSubmit.Type;
 
+/**
+ * retire: empty the host volumes of an app whose jobs `destroy` removed, then forget its
+ * deployment records (src/Retire.ts). It names the app only; the runner takes the volumes from
+ * the app's recorded cartridge. The pattern is an app name's, which no platform stage has.
+ */
+export const RetireSubmit = S.Struct({
+  command: S.Literals(["retire"]),
+  app: S.String.check(
+    S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
+    S.makeFilter((app) => (isPlatformStage(app) ? "names a platform stage" : undefined)),
+  ),
+});
+export type RetireSubmit = typeof RetireSubmit.Type;
+
 export const StagelessSubmit = S.Union([
   StateListSubmit,
   StateReadSubmit,
@@ -139,6 +154,7 @@ export const StagelessSubmit = S.Union([
   PlaceQueuedSubmit,
   BuildSubmit,
   ReconcileSubmit,
+  RetireSubmit,
   DevDbSubmit,
   DevDbClusterSubmit,
   DbQuerySubmit,
@@ -188,6 +204,8 @@ export const subject = (submit: JobSubmit): string | null => {
       return submit.stage;
     case "build":
       return submit.repository;
+    case "retire":
+      return submit.app;
     case "dev-db":
       return submit.request.app;
     case "dev-db-cluster":

@@ -42,6 +42,7 @@ import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
+import * as Retire from "./Retire.ts";
 import { Nomad } from "./Nomad.ts";
 import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
@@ -236,16 +237,23 @@ const signoffs = Command.make(
 
 const repository = Command.make(
   "repository",
-  { app: Argument.String("app").pipe(Argument.withDescription("The cartridge name of the app")) },
-  Effect.fn(function* ({ app }) {
-    const made = yield* Repositories.create(QueuePaths.production.repositories, app).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
-    );
-    yield* Console.log(made ? "created" : "exists");
+  {
+    app: Argument.String("app").pipe(Argument.withDescription("The cartridge name of the app")),
+    delete: Flag.Boolean("delete").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Delete the repository instead, so reconcile stops releasing the app"),
+    ),
+  },
+  Effect.fn(function* ({ app, delete: remove }) {
+    const repositories = QueuePaths.production.repositories;
+    const changed = yield* (
+      remove ? Repositories.remove(repositories, app) : Repositories.create(repositories, app)
+    ).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
+    yield* Console.log(remove ? (changed ? "deleted" : "absent") : changed ? "created" : "exists");
   }),
 ).pipe(
   Command.withDescription(
-    "Make an app's bare repository on this host, as the operator; reconcile then releases its pushes to main",
+    "Make an app's bare repository on this host, as the operator, so reconcile releases its pushes to main; with --delete, remove it",
   ),
 );
 
@@ -598,6 +606,8 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* StagelessJobs.stageImage(submit.name, submit.stable);
         case "place-queued":
           return yield* StagelessJobs.placeQueued();
+        case "retire":
+          return yield* Retire.retire(submit.app, job.id);
         case "build":
           return yield* buildJob(submit, job.id);
         case "dev-db":
