@@ -319,7 +319,7 @@ const version = Command.make(
     }
     yield* Console.log(revision.value);
   }),
-).pipe(Command.withDescription("Print the server-ansible commit this runner was built from"));
+).pipe(Command.withDescription("Print the roamancer commit this runner was built from"));
 
 const openBaoSetup = Command.make(
   "openbao-setup",

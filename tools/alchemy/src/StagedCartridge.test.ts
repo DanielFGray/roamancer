@@ -326,7 +326,7 @@ describe("staged cartridge", () => {
     // A database that extends the live app identifier must land under the staged one, or
     // the staged copy would fail Cartridge's own prefix check.
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "giglist",
       postgres: [{ database: "giglist" }, { database: "giglist_reports" }],
       services: [
@@ -372,7 +372,7 @@ describe("staged cartridge", () => {
 
   it("retargets a connection to a service of the same cartridge", async () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
-      apiVersion: "server-ansible/v2",
+      apiVersion: "roamancer/v2",
       name: "app-needs",
       postgres: [{ database: "app_needs" }],
       services: [

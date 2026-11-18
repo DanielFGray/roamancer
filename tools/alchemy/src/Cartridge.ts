@@ -94,7 +94,7 @@ const DashboardsEntry = S.Struct({
 });
 
 export const Cartridge = S.Struct({
-  apiVersion: S.Literals(["server-ansible/v2"]),
+  apiVersion: S.Literals(["roamancer/v2"]),
   name: AppName,
   servers: cartridgeArray(
     S.Union([PostgresServerDeclaration, ValkeyServerDeclaration, GarageServerDeclaration]),

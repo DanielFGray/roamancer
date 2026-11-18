@@ -99,7 +99,7 @@ describe("Remote", () => {
       { output: host, reply: (line) => (line.includes(" diff ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
-    assert.match(messages.join("\n"), /ctl runs server-ansible abc123, .* `ops rebuild`/);
+    assert.match(messages.join("\n"), /ctl runs roamancer abc123, .* `ops rebuild`/);
     assert.ok(log.includes("ssh ctl alchemy-runner submit"));
   });
 
@@ -216,7 +216,7 @@ describe("rebuild", () => {
     ]);
     assert.equal(
       log[8],
-      `ssh -t root@z rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/server-ansible" rev-parse HEAD > "$HOME/build-info/rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/server-ansible#cynic" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
+      `ssh -t root@z rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/roamancer" rev-parse HEAD > "$HOME/build-info/rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/roamancer#cynic" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
     );
     assert.equal(log[log.length - 1], "ssh ctl 'alchemy-runner' 'wait' '7'");
   });
@@ -252,7 +252,7 @@ describe("install", () => {
 
   it("builds in the container from the committed trees and the site folder", async () => {
     const { log, site, home } = await execute(install(options));
-    assert.equal(log[0], "docker volume inspect server-ansible-nix");
+    assert.equal(log[0], "docker volume inspect roamancer-nix");
     const archives = log.filter((line) => line.includes(" archive "));
     assert.match(
       archives[0],
@@ -267,7 +267,7 @@ describe("install", () => {
     assert.ok(tree !== undefined);
     assert.ok(extractions[1].endsWith(` -C ${tree}/nixos/site`));
     const docker = log[log.length - 1];
-    assert.ok(docker.startsWith("docker run --rm --network host --volume server-ansible-nix:/nix"));
+    assert.ok(docker.startsWith("docker run --rm --network host --volume roamancer-nix:/nix"));
     assert.ok(docker.includes(`--volume ${tree}:/src:ro`));
     assert.ok(docker.includes(`--volume ${home}/.ssh/id_ed25519:/key:ro`));
     assert.ok(!docker.includes("/extra"));
@@ -291,7 +291,7 @@ describe("install", () => {
     });
     assert.match(
       log[1],
-      /^docker volume create --opt type=none --opt o=bind --opt device=\S+\/\.cache\/server-ansible-nix server-ansible-nix$/,
+      /^docker volume create --opt type=none --opt o=bind --opt device=\S+\/\.cache\/roamancer-nix roamancer-nix$/,
     );
   });
 
@@ -340,12 +340,9 @@ const execute = <A, E>(
       '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\n',
     );
     if (options.extraFiles !== undefined) {
-      yield* fs.makeDirectory(
-        `${home}/.local/state/server-ansible/extra-files/${options.extraFiles}`,
-        {
-          recursive: true,
-        },
-      );
+      yield* fs.makeDirectory(`${home}/.local/state/roamancer/extra-files/${options.extraFiles}`, {
+        recursive: true,
+      });
     }
     const log: Array<string> = [];
     const inputs: Array<string> = [];

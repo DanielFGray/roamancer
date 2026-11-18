@@ -48,7 +48,7 @@ scp /tmp/registry-ca.crt atheist:/tmp/registry-ca.crt
 ssh -t atheist "sudo install -D -m 0644 /tmp/registry-ca.crt /var/lib/registry-ca/ca.crt && rm /tmp/registry-ca.crt"
 ```
 
-For a first install, put it at `~/.local/state/server-ansible/extra-files/<host>/var/lib/registry-ca/ca.crt` before `ops install`, which copies it onto the new root. Copy it again only when the CA changes (every 5 years).
+For a first install, put it at `~/.local/state/roamancer/extra-files/<host>/var/lib/registry-ca/ca.crt` before `ops install`, which copies it onto the new root. Copy it again only when the CA changes (every 5 years).
 
 ## Push images from the workstation
 

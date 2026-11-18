@@ -19,7 +19,7 @@ import { OpenBao, OpenBaoError } from "./OpenBao.ts";
 import { LoginRequired } from "./queue/Errors.ts";
 
 const tinyCartridge = JSON.stringify({
-  apiVersion: "server-ansible/v2",
+  apiVersion: "roamancer/v2",
   name: "tiny",
   services: [
     {

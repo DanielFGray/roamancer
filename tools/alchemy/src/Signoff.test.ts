@@ -448,7 +448,7 @@ const promotionFixture = (options: { sql?: boolean; failure?: string; layout?: s
 
 const cartridgeJson = JSON.stringify(
   {
-    apiVersion: "server-ansible/v2",
+    apiVersion: "roamancer/v2",
     name: "signoff-probe",
     postgres: [],
     services: [

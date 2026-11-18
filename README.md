@@ -1,4 +1,4 @@
-# server-ansible
+# roamancer
 
 A small deployment platform for self-hosted apps on a few NixOS machines. You describe an app in a
 `cartridge.json` file in its repository. One command builds its image, pushes it to a private
@@ -179,13 +179,13 @@ what you committed. For a direct build of the root flake, pass the site folder y
 nix build .#nixosConfigurations.cynic.config.system.build.toplevel --override-input site path:$OPS_SITE
 ```
 
-Each host keeps its checkouts in the operator's home folder: `~/server-ansible` and `~/site`.
+Each host keeps its checkouts in the operator's home folder: `~/roamancer` and `~/site`.
 `nixos/modules/deploy-repos.nix` creates them at boot when they are missing. Git pushes to
 them with `receive.denyCurrentBranch=updateInstead`, which refuses a push when someone has
 edited a tracked file on the host. On the control host, `~/alchemy` is a link to
-`~/server-ansible/tools/alchemy`, so Alchemy's state stays at `~/alchemy/.alchemy`.
+`~/roamancer/tools/alchemy`, so Alchemy's state stays at `~/alchemy/.alchemy`.
 A control host from the earlier layout has `~/alchemy` as a real folder: move its `.alchemy` and
-`node_modules` into `~/server-ansible/tools/alchemy` and remove it. The next rebuild then links it.
+`node_modules` into `~/roamancer/tools/alchemy` and remove it. The next rebuild then links it.
 
 `ops` reaches each machine by its host name, the same name as its `nixosConfigurations` entry
 (`ssh cynic`). Put the address, port, and user in

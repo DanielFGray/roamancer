@@ -199,7 +199,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
     ]);
     if (!known) {
       return yield* Console.error(
-        `Note: ${host} runs server-ansible ${short}, which this checkout does not have.`,
+        `Note: ${host} runs roamancer ${short}, which this checkout does not have.`,
       );
     }
     const same = yield* Exec.succeeds("git", [
@@ -215,7 +215,7 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
     ]);
     if (same) return;
     yield* Console.error(
-      `Note: ${host} runs server-ansible ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until \`ops rebuild\`.`,
+      `Note: ${host} runs roamancer ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until \`ops rebuild\`.`,
     );
     // A platform stage's cartridge is read from the runner's own tree, and ops sends none
     // (Cartridge.resolve), so a plan or deploy of an edited one applies the old copy and

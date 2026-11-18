@@ -10,7 +10,7 @@ A cartridge is a versioned JSON file that describes services and their data need
 
 ```json
 {
-  "apiVersion": "server-ansible/v2",
+  "apiVersion": "roamancer/v2",
   "name": "noneuclid",
   "services": [
     {

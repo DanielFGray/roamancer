@@ -1,5 +1,5 @@
 {
-  description = "NixOS hosts and Alchemy runtime for server-ansible";
+  description = "NixOS hosts and Alchemy runtime for roamancer";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/cd4ea8d57de16f4810bc5f14207bac45fbf19f67";
@@ -19,7 +19,7 @@
     # here holds placeholder values; pass yours with `--override-input site path:<folder>`.
     # `ops rebuild` and `ops install` override this input with your site folder.
     site = { url = "path:./nixos/site"; flake = false; };
-    # The server-ansible commit this build is from, in the folder's `rev` file. Nix hides
+    # The roamancer commit this build is from, in the folder's `rev` file. Nix hides
     # self.rev once an input is overridden, and `ops rebuild` overrides site, so rebuild
     # overrides this input too, with the commit it switches to. Empty here: no revision.
     build = { url = "path:./nixos/build"; flake = false; };

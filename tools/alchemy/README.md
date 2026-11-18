@@ -128,7 +128,7 @@ Nix installs `alchemy-runner` on the control host (`nixos/modules/alchemy-runner
 
 ## Composed services and OpenBao secrets
 
-The cartridge declares an `apiVersion: "server-ansible/v2"` document with `name`, optional `servers`, `postgres`, `valkey`, and a `services` array. Each service becomes its own Alchemy-managed job. Services can refer to other services in the cartridge by job name, in any declaration order. `Cartridge.ts` uses `effect/Graph` to place providers before consumers; the schema rejects duplicate names, undeclared connections, and dependency cycles. PostgreSQL database and Valkey access resources are derived from `postgres` and `valkey`; their outputs supply credential paths to dependent jobs. A cartridge either provides servers or requests PostgreSQL and Valkey access. Shared-server dependencies across cartridges are not part of this graph. Network mode is explicit per service. Ports can be fixed or dynamic, and each service can use an HTTP or TCP health check.
+The cartridge declares an `apiVersion: "roamancer/v2"` document with `name`, optional `servers`, `postgres`, `valkey`, and a `services` array. Each service becomes its own Alchemy-managed job. Services can refer to other services in the cartridge by job name, in any declaration order. `Cartridge.ts` uses `effect/Graph` to place providers before consumers; the schema rejects duplicate names, undeclared connections, and dependency cycles. PostgreSQL database and Valkey access resources are derived from `postgres` and `valkey`; their outputs supply credential paths to dependent jobs. A cartridge either provides servers or requests PostgreSQL and Valkey access. Shared-server dependencies across cartridges are not part of this graph. Network mode is explicit per service. Ports can be fixed or dynamic, and each service can use an HTTP or TCP health check.
 
 Use `secrets` on each service to request runtime credentials. Each job logs in to OpenBao with one of two fixed roles: `app-workload` for an app, `platform-workload` for a platform stage. No role field is declared by hand. A secret reference names either an OpenBao KV-v2 path and key or a declared PostgreSQL or Valkey need, plus destination environment-variable names. Nomad authenticates its workload identity to OpenBao and renders the secret into the task environment. Secret values are not inputs to Alchemy and are not included in its state or operation journal. The runner puts the app and stage names in each job's meta (`alchemy.app`, `alchemy.stage`), Nomad copies them into the workload identity, and the role's templated policy reads them. `ops openbao-setup` writes both roles and their policies once with the root token, and `ops login` checks them, so a deploy writes no policy (`docs/design/narrow-job-token.md`). Do not put secret values in the cartridge's ordinary `environment` entries.
 
@@ -171,7 +171,7 @@ An app declares its needs and refers to them in secrets, without `connections` t
 
 ```json
 {
-  "apiVersion": "server-ansible/v2",
+  "apiVersion": "roamancer/v2",
   "name": "app-needs",
   "postgres": [{ "database": "app_needs" }],
   "valkey": {},

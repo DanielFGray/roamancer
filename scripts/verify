@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// How foreman decides server-ansible works: it runs this in the proving ground
+// How foreman decides roamancer works: it runs this in the proving ground
 // on each side of a landing, so it checks the merged tree, not only a branch.
 //
 // The NixOS host configurations are not evaluated here: the workstation has no

@@ -18,7 +18,7 @@ readonly EXIT_LOW_DISK=4
 readonly POLL_SECONDS=2
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-builder_dir="${NIX_BUILDER_DIR:-$HOME/.cache/server-ansible-builder}"
+builder_dir="${NIX_BUILDER_DIR:-$HOME/.cache/roamancer-builder}"
 image="${NIX_BUILDER_IMAGE:-nixos/nix:latest}"
 # A flake reference inside the source snapshot, such as path:/src#testground-vm.
 build_target="${NIX_BUILD_TARGET:-path:/src#alchemy-runner}"
