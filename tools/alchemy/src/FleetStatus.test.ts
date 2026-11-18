@@ -8,10 +8,12 @@ import {
   nodeStatus,
   render,
   runnerJob,
+  withDependencies,
 } from "./FleetStatus.ts";
 import {
   jobDashboard,
   jobDashboardUrl,
+  type JobStatus,
   type ReconcileOutcome,
   type Snapshot,
 } from "./fleet/Snapshot.ts";
@@ -286,5 +288,61 @@ describe("jobDashboardUrl", () => {
 
   it("gives no link while the job dashboard is not deployed", () => {
     assert.equal(jobDashboardUrl([{ ...nomad, name: "services" }], "giglist-api"), undefined);
+  });
+});
+
+describe("withDependencies", () => {
+  const status = (name: string, health: JobStatus["health"]): JobStatus => ({
+    name,
+    type: "service",
+    version: 1,
+    images: [],
+    health,
+    running: health === "down" ? 0 : 1,
+    starting: 0,
+    queued: 0,
+    blockedBy: [],
+    checks: [],
+    dependencies: [],
+    allocations: [],
+  });
+
+  it("degrades a healthy job whose connected job is down, and names it", () => {
+    const [collector, openobserve] = withDependencies(
+      [status("otel-collector", "healthy"), status("openobserve", "down")],
+      new Map([["otel-collector", ["openobserve"]]]),
+    );
+    assert.equal(collector.health, "degraded");
+    assert.deepEqual(collector.dependencies, [{ service: "openobserve", health: "down" }]);
+    assert.equal(openobserve.health, "down");
+    const empty = { _tag: "Available" as const, items: [] };
+    const text = render({
+      takenAt: "2026-11-18T10:00:00.000Z",
+      nodes: empty,
+      apps: empty,
+      runner: empty,
+      reconciles: empty,
+      dashboards: empty,
+      endpoints: empty,
+      jobs: { _tag: "Available", items: [collector, openobserve] },
+    });
+    assert.match(text, /needs openobserve: down/);
+  });
+
+  it("leaves a job with no connections unchanged", () => {
+    const jobs = [status("traefik", "healthy"), status("openobserve", "down")];
+    assert.deepEqual(withDependencies(jobs, new Map()), jobs);
+  });
+
+  it("does not propagate: a degraded dependency is not a down one", () => {
+    const [, middle, top] = withDependencies(
+      [status("db", "down"), status("api", "healthy"), status("web", "healthy")],
+      new Map([
+        ["api", ["db"]],
+        ["web", ["api"]],
+      ]),
+    );
+    assert.equal(middle.health, "degraded");
+    assert.equal(top.health, "healthy");
   });
 });
