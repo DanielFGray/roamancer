@@ -329,6 +329,15 @@ describe("withDependencies", () => {
     assert.match(text, /needs openobserve: down/);
   });
 
+  it("counts a connected job missing from the list as down", () => {
+    const [collector] = withDependencies(
+      [status("otel-collector", "healthy")],
+      new Map([["otel-collector", ["openobserve"]]]),
+    );
+    assert.equal(collector.health, "degraded");
+    assert.deepEqual(collector.dependencies, [{ service: "openobserve", health: "down" }]);
+  });
+
   it("leaves a job with no connections unchanged", () => {
     const jobs = [status("traefik", "healthy"), status("openobserve", "down")];
     assert.deepEqual(withDependencies(jobs, new Map()), jobs);

@@ -145,22 +145,26 @@ export const health = (job: {
 };
 
 /**
- * Marks a job degraded when it is healthy itself but a job it connects to is down or
- * stopped, and names each such job. One level: each dependency's health is read as the
- * list gives it, so a dependency's own dependencies do not propagate. A job that is not
- * healthy keeps its health.
+ * Marks a job degraded when it is healthy itself but a job it connects to is down,
+ * stopped or absent from the list, and names each such job. Nomad drops a deregistered
+ * job from the list, so a missing provider counts as down. The caller passes the list
+ * only when the jobs section answered: an unavailable list says nothing about one job.
+ * One level: each dependency's health is read as the list gives it, so a dependency's own
+ * dependencies do not propagate. A job that is not healthy keeps its health.
  */
 export const withDependencies = (
   jobs: ReadonlyArray<JobStatus>,
   connections: ReadonlyMap<string, ReadonlyArray<string>>,
 ): ReadonlyArray<JobStatus> =>
   jobs.map((job) => {
-    const dependencies = (connections.get(job.name) ?? []).flatMap((service) =>
-      jobs.flatMap((other) =>
-        other.name === service && (other.health === "down" || other.health === "stopped")
-          ? [{ service, health: other.health }]
-          : [],
-      ),
+    const dependencies = (connections.get(job.name) ?? []).flatMap(
+      (service): ReadonlyArray<{ service: string; health: Health }> => {
+        const provider = jobs.find((other) => other.name === service);
+        if (provider === undefined) return [{ service, health: "down" }];
+        return provider.health === "down" || provider.health === "stopped"
+          ? [{ service, health: provider.health }]
+          : [];
+      },
     );
     return {
       ...job,

@@ -9,7 +9,7 @@ import {
   type ResourceState,
 } from "alchemy/State";
 import { dashboardResourceId, serveResourceId } from "./Compose.ts";
-import { dashboards, endpoints, readStages } from "./DeployedStages.ts";
+import { connections, dashboards, endpoints, readStages } from "./DeployedStages.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import * as Package from "./Package.ts";
 import { type AppRelease, appRows, type Endpoint } from "./fleet/Snapshot.ts";
@@ -160,6 +160,38 @@ describe("endpoints", () => {
   it("fails on a finished job record it cannot read, so the page says why", async () => {
     const broken = created("giglist-api", "Nomad.Job", { name: "giglist-api" }, {});
     await assert.rejects(read({ giglist: [broken] }, endpoints));
+  });
+});
+
+describe("connections", () => {
+  it("maps each deployed job to the providers its record connects to", async () => {
+    const connection = (service: string) => ({
+      service,
+      hostEnv: "OTEL_HOST",
+      portEnv: "OTEL_PORT",
+    });
+    const withConnections = (name: string, connected: ReadonlyArray<string>) => {
+      const record = job(name, []);
+      return { ...record, props: { ...record.props, connections: connected.map(connection) } };
+    };
+    const found = await read(
+      {
+        fleet: [
+          withConnections("otel-collector", ["openobserve", "tempo"]),
+          withConnections("openobserve", []),
+          job("traefik", []),
+        ],
+      },
+      connections,
+    );
+    assert.deepEqual(
+      [...found].sort(([a], [b]) => a.localeCompare(b)),
+      [
+        ["openobserve", []],
+        ["otel-collector", ["openobserve", "tempo"]],
+        ["traefik", []],
+      ],
+    );
   });
 });
 
