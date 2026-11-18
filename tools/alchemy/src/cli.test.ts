@@ -255,6 +255,7 @@ const record = (options: {
         latest: () => Effect.succeed(Option.none()),
         newest: () => Effect.succeed([]),
         get: () => Effect.succeed(Option.none()),
+        forget: () => Effect.void,
         checkOrigin: (name) =>
           Effect.sync(() => {
             log.push(`deployment check ${name}`);

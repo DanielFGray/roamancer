@@ -61,6 +61,11 @@ export class Deployments extends Context.Service<
       name: string,
       origin: string,
     ) => Effect.Effect<void, DeploymentsError | OriginMismatch>;
+    /**
+     * Delete every record of `name`, so the app is no longer listed. Only a retirement does
+     * this, after its jobs and data are gone; a rollback needs the records it removes.
+     */
+    readonly forget: (name: string) => Effect.Effect<void, DeploymentsError>;
     readonly record: (
       deployment: Omit<Deployment, "id" | "deployedAt" | "signoff"> & {
         readonly signoff?: number | null;
@@ -111,6 +116,7 @@ const make = Effect.gen(function* () {
         Effect.map((found) => Option.fromNullishOr(found[0])),
       ),
     checkOrigin,
+    forget: (name) => sql`DELETE FROM deployments WHERE name = ${name}`.pipe(Effect.asVoid),
     record: Effect.fn("Deployments.record")(function* (deployment) {
       yield* checkOrigin(deployment.name, deployment.origin);
       const deployedAt = new Date(

@@ -20,6 +20,7 @@ export const JobCommand = S.Literals([
   "db-query",
   "build",
   "reconcile",
+  "retire",
 ]);
 export type JobCommand = typeof JobCommand.Type;
 

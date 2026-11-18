@@ -42,6 +42,7 @@ import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
+import * as Retire from "./Retire.ts";
 import { Nomad } from "./Nomad.ts";
 import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
@@ -605,6 +606,8 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* StagelessJobs.stageImage(submit.name, submit.stable);
         case "place-queued":
           return yield* StagelessJobs.placeQueued();
+        case "retire":
+          return yield* Retire.retire(submit.app);
         case "build":
           return yield* buildJob(submit, job.id);
         case "dev-db":

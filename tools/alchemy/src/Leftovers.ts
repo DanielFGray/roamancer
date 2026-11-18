@@ -36,7 +36,7 @@ export const leftovers = (
 };
 
 /** The tracked files of this repository, by path, as text. */
-const trackedFiles = Effect.fn("Leftovers.trackedFiles")(function* () {
+export const trackedFiles = Effect.fn("Leftovers.trackedFiles")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const paths = (yield* output("git", ["-C", Git.repository, "ls-files", "-z"]))
     .split("\0")
@@ -58,7 +58,7 @@ const trackedFiles = Effect.fn("Leftovers.trackedFiles")(function* () {
 
 const app = Argument.String("app").pipe(Argument.withDescription("The retired app's name"));
 
-const check = Command.make(
+export const check = Command.make(
   "check",
   { app },
   Effect.fn(function* ({ app }) {
@@ -70,10 +70,3 @@ const check = Command.make(
     });
   }),
 ).pipe(Command.withDescription("List the lines of this repository that still name a retired app"));
-
-const retire = Command.make("retire").pipe(
-  Command.withDescription("Retire an app: find what still names it"),
-  Command.withSubcommands([check]),
-);
-
-export const commands = [retire];
