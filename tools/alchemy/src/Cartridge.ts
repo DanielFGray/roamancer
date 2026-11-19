@@ -103,6 +103,9 @@ export const Cartridge = S.Struct({
   valkey: S.optionalKey(ValkeyEntry),
   // Only an app builds an image; the memory cap is for its build job (default 2048 MB).
   build: S.optionalKey(S.Struct({ memoryMB: BuildMemoryMB })),
+  // false turns off the app's tailnet-only staged copy: reconcile skips its `develop` push and
+  // `ops stage` refuses. The live release is unchanged. An app with one deployment sets it.
+  stagedCopy: S.Boolean.pipe(S.withDecodingDefaultKey(Effect.succeed(true))),
   objectStore: S.optionalKey(ObjectStoreEntry),
   services: S.Array(CartridgeJob),
   dashboards: S.optionalKey(DashboardsEntry),

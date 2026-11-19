@@ -190,6 +190,14 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
   }
   const seen = head.value;
   const state: Saved = { ...before, seenCommit: seen.commit, seenTree: seen.tree };
+  if (!target.live && !(yield* stagedCopyOn(app, seen.commit, deps))) {
+    yield* note(
+      state,
+      "staging-off",
+      `the cartridge at commit ${short(seen.commit)} sets "stagedCopy": false; develop deploys no staged copy`,
+    );
+    return;
+  }
   const signoff = Option.fromNullishOr(
     (yield* store.listSignoffs(app)).find((row) => row.tree === seen.tree),
   );
@@ -245,6 +253,19 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
     }
   }
 });
+
+/**
+ * Whether the cartridge at `commit` allows a staged copy. A cartridge that cannot be read or
+ * decoded counts as on: the deploy then fails with the real error once the tree is signed off.
+ */
+const stagedCopyOn = (app: string, commit: string, deps: ReconcileDeps) =>
+  Exec.output("git", [
+    ...["-C", repositoryOf(deps.repositories, app), "show", `${commit}:cartridge.json`],
+  ]).pipe(
+    Effect.flatMap((text) => Cartridge.decodeText(text, Cartridge.AppCartridge)),
+    Effect.map((cartridge) => cartridge.stagedCopy),
+    Effect.orElseSucceed(() => true),
+  );
 
 /**
  * Export the tree, find or build its image, and plan then deploy the cartridge pinned to it.

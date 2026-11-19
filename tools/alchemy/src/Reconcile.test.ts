@@ -336,6 +336,31 @@ describe("reconcileStage", () => {
     }
   });
 
+  it("skips a develop push of an app whose cartridge sets stagedCopy false, and still releases main", async () => {
+    const h = harness();
+    try {
+      const off = JSON.stringify({
+        ...JSON.parse(cartridge("registry.cluster:5000/shop")),
+        stagedCopy: false,
+      });
+      const one = h.repo.push("one", { "cartridge.json": off });
+      await h.signOff(one.tree, one.commit);
+      await h.reconcile();
+      assert.equal((await h.status()).status, "released");
+
+      const two = h.repo.push("two", { "a.txt": "x" }, "develop");
+      await h.signOff(two.tree, two.commit);
+      await h.reconcile({}, "shop-staged");
+      const row = await h.status("shop-staged");
+      assert.equal(row.status, "staging-off");
+      assert.match(row.detail, /stagedCopy/);
+      assert.equal(row.triedTree, null, "a skip is not a try");
+      assert.equal(h.calls.deployed.length, 1, "only the release deployed");
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("stages develop's signed-off tree, and a merge of that tree to main releases its image without a build", async () => {
     const h = harness();
     try {
