@@ -20,8 +20,9 @@ const interruptedResults = new Set([
 /**
  * When the row is still queued, starting, or running, mark it failed (or interrupted when
  * SERVICE_RESULT says killed/signal), then send `next` on the submit socket.
- * A failed `next` fails this hook so journald records it; the front end also runs
- * tryStart on a schedule so progress never depends on one notification.
+ * A failed `next` is logged as a warning and the hook still succeeds: the job ended, so its
+ * unit must not read as failed because the front end was restarting. The front end runs
+ * tryStart every 30 s, so a lost `next` only delays the next job.
  */
 export const finished = Effect.fn("queue.finished")(function* (id: number, paths: Paths) {
   const store = yield* Store;
@@ -36,5 +37,12 @@ export const finished = Effect.fn("queue.finished")(function* (id: number, paths
     const interrupted = Option.isSome(result) && interruptedResults.has(result.value.toLowerCase());
     yield* store.abandon(id, interrupted ? "interrupted" : "failed", 1);
   }
-  yield* request(paths.socket, { _tag: "next" }).pipe(Effect.asVoid);
+  yield* request(paths.socket, { _tag: "next" }).pipe(
+    Effect.asVoid,
+    Effect.catch((error) =>
+      Effect.logWarning("next to the queue front end failed; its timer starts the next job").pipe(
+        Effect.annotateLogs({ jobId: id, error: String(error) }),
+      ),
+    ),
+  );
 });
