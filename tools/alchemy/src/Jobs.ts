@@ -205,6 +205,29 @@ const db = Command.make("db").pipe(
   ]),
 );
 
+const execCommand = Command.make(
+  "exec",
+  {
+    stage: Argument.String("stage").pipe(
+      Argument.withDescription("A staged stage, such as rfchat-staged"),
+    ),
+    job: Argument.String("job").pipe(
+      Argument.withDescription("The stage's Nomad job, as `ops status` lists it"),
+    ),
+    argv: Argument.String("argv").pipe(
+      Argument.withDescription("After `--`: the command and its arguments, run without a shell"),
+      Argument.variadic({ min: 1 }),
+    ),
+  },
+  Effect.fn(function* ({ stage, job, argv }) {
+    yield* (yield* Remote).run({ command: "exec", stage, job, argv });
+  }),
+).pipe(
+  Command.withDescription(
+    "Run one command once in a staged job's image with its environment and secrets; prints the output and exits with the command's code",
+  ),
+);
+
 const dash = Command.make(
   "dash",
   {},
@@ -348,6 +371,7 @@ export const commands = [
   status,
   stageImage,
   db,
+  execCommand,
   dash,
   placeQueued,
   reconcile,

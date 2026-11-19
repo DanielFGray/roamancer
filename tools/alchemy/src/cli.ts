@@ -43,6 +43,7 @@ import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
 import * as Retire from "./Retire.ts";
+import * as StagedExec from "./StagedExec.ts";
 import { Nomad } from "./Nomad.ts";
 import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
@@ -606,6 +607,8 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* StagelessJobs.stageImage(submit.name, submit.stable);
         case "place-queued":
           return yield* StagelessJobs.placeQueued();
+        case "exec":
+          return yield* StagedExec.exec(submit, job.id);
         case "retire":
           return yield* Retire.retire(submit.app, job.id);
         case "build":
@@ -707,7 +710,10 @@ export const mapQueuedFailure = <
 ): Effect.Effect<A, QueueRun.JobExit | QueueRun.JobCommandError | LoginRequired, R> =>
   effect.pipe(
     Effect.mapError((error): QueueRun.JobExit | QueueRun.JobCommandError | LoginRequired => {
-      if (error._tag === "AlchemyFailed" && typeof error.code === "number") {
+      if (
+        (error._tag === "AlchemyFailed" || error._tag === "TaskExited") &&
+        typeof error.code === "number"
+      ) {
         return new QueueRun.JobExit({ code: error.code });
       }
       // Only the token check at the job's start means the login ended; any later OpenBao

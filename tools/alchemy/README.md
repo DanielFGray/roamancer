@@ -52,6 +52,7 @@ ops dash                                   # the fleet service's snapshot: each 
 ops place-queued                           # ask Nomad to place jobs with queued allocations again; `ops rebuild` runs it last
 ops status giglist                         # each service's newest allocations
 ops db query giglist --file count.sql      # one SQL statement as the database owner, read-only, then rolled back; rows print as JSON lines and stay in the host job journal
+ops exec rfchat-staged rfchat-staged -- bin/rfchat rpc "IO.puts(1)"   # run one command once in a staged job's image with its env and secrets; prints the output, exits with its code (docs/design/staged-exec.md)
 ops rebuild                                # host config (with your OPS_SITE folder) for every host in the root flake.nix, one at a time; `ops rebuild cynic` for one. sudo asks for your password on each. It pushes the committed repository and site folder to the host and builds from them; the switch makes a new system generation to roll back to.
 ops install cynic root@10.0.0.9         # erase that machine's disk and install the host; asks you to type the host name, or pass --yes. Arguments for nixos-anywhere follow --
 ops image garage-image                     # build a platform image (a container image output of the root flake.nix) with Nix in Docker, push it to the cluster registry, and print the reference to pin in its platform cartridge

@@ -113,7 +113,13 @@ export const AllocationChecksSchema = S.Record(S.String, AllocationCheck);
 export type AllocationChecks = typeof AllocationChecksSchema.Type;
 
 // Time is nanoseconds since the Unix epoch.
-const TaskEvent = S.Struct({ Type: S.String, DisplayMessage: S.String, Time: S.Number });
+const TaskEvent = S.Struct({
+  Type: S.String,
+  DisplayMessage: S.String,
+  Time: S.Number,
+  // A `Terminated` event carries `exit_code`.
+  Details: S.optionalKey(S.NullOr(S.Record(S.String, S.String))),
+});
 
 const TaskState = S.Struct({
   State: S.String,
@@ -214,6 +220,10 @@ export class Nomad extends Context.Service<
   {
     readonly jobs: () => Effect.Effect<ReadonlyArray<JobListItem>, NomadError>;
     readonly job: (name: string) => Effect.Effect<Option.Option<JobSnapshot>, NomadError>;
+    /** A registered job's whole spec as Nomad stores it, or none when Nomad has no such job. */
+    readonly jobSpec: (
+      name: string,
+    ) => Effect.Effect<Option.Option<Readonly<Record<string, unknown>>>, NomadError>;
     readonly plan: (job: Job, owner: string) => Effect.Effect<typeof PlanResponse.Type, NomadError>;
     readonly register: (
       job: Job,
@@ -340,6 +350,8 @@ export const layer = () =>
             Effect.flatMap((response) => decode("jobs", response, S.Array(JobListItemSchema))),
           ),
         job: (name) => lookup("job", `/v1/job/${encodeURIComponent(name)}`, JobSnapshot),
+        jobSpec: (name) =>
+          lookup("job spec", `/v1/job/${encodeURIComponent(name)}`, S.Record(S.String, S.Unknown)),
         plan: (job, owner) =>
           requestJson("plan", "POST", `/v1/job/${encodeURIComponent(job.name)}/plan`, {
             Job: toJobSpec(job, owner),

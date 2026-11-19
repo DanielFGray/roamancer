@@ -8,14 +8,14 @@
  * volume such as `postgres-data`. The wipe runs the app's recorded image, which is the user
  * and filesystem that wrote the files, so it can delete them.
  */
-import { Array as Arr, Console, Effect, Option, Schedule, Schema as S } from "effect";
+import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
+import { untilEnded } from "./BatchRun.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { Deployments } from "./Deployments.ts";
 import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
 
 const wipeTask = "wipe";
-const placementLimit = "2 minutes";
 const runLimit = "5 minutes";
 
 /**
@@ -160,33 +160,7 @@ const runWipe = Effect.fn("Retire.runWipe")(function* (nomadJob: string, wipe: W
 
 /** Wait for the wipe's allocation to end; fails unless it completed, which means the volume is empty. */
 const waitForWipe = Effect.fn("Retire.waitForWipe")(function* (nomadJob: string) {
-  const nomad = yield* Nomad;
-  const newest = nomad
-    .allocations(nomadJob)
-    .pipe(Effect.map((all) => Option.fromNullishOr(all[0])));
-  const untilSome = <A, E, R>(effect: Effect.Effect<Option.Option<A>, E, R>) =>
-    effect.pipe(Effect.repeat({ schedule: Schedule.spaced("3 seconds"), until: Option.isSome }));
-
-  const placed = yield* untilSome(newest).pipe(Effect.timeoutOption(placementLimit));
-  if (Option.isNone(placed) || Option.isNone(placed.value)) {
-    return yield* new JobCommandError({
-      message: `${nomadJob} was not placed within ${placementLimit}`,
-    });
-  }
-  const ended = yield* untilSome(
-    newest.pipe(
-      Effect.map(
-        Option.filter(
-          (allocation) =>
-            allocation.ClientStatus !== "pending" && allocation.ClientStatus !== "running",
-        ),
-      ),
-    ),
-  ).pipe(Effect.timeoutOption(runLimit));
-  if (Option.isNone(ended) || Option.isNone(ended.value)) {
-    return yield* new JobCommandError({ message: `${nomadJob} did not end within ${runLimit}` });
-  }
-  const allocation = ended.value.value;
+  const allocation = yield* untilEnded(nomadJob, runLimit);
   if (allocation.ClientStatus !== "complete") {
     const events = (allocation.TaskStates?.[wipeTask]?.Events ?? []).map(
       (event) => `${event.Type}: ${event.DisplayMessage}`,
