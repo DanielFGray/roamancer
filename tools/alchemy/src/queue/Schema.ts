@@ -166,6 +166,8 @@ export const ExecSubmit = S.Struct({
     ),
   ),
   job: S.NonEmptyString,
+  /** Which task of the job to clone; null means `server`. */
+  task: S.NullOr(S.NonEmptyString),
   argv: S.Array(S.NonEmptyString).check(
     S.isMinLength(1),
     S.isMaxLength(maxExecWords),

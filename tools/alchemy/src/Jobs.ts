@@ -214,13 +214,25 @@ const execCommand = Command.make(
     job: Argument.String("job").pipe(
       Argument.withDescription("The stage's Nomad job, as `ops status` lists it"),
     ),
+    task: Flag.String("task").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Which task of the job to clone, default server; a task can hold another database login, such as migrate's",
+      ),
+    ),
     argv: Argument.String("argv").pipe(
       Argument.withDescription("After `--`: the command and its arguments, run without a shell"),
       Argument.variadic({ min: 1 }),
     ),
   },
-  Effect.fn(function* ({ stage, job, argv }) {
-    yield* (yield* Remote).run({ command: "exec", stage, job, argv });
+  Effect.fn(function* ({ stage, job, task, argv }) {
+    yield* (yield* Remote).run({
+      command: "exec",
+      stage,
+      job,
+      task: Option.getOrNull(task),
+      argv,
+    });
   }),
 ).pipe(
   Command.withDescription(

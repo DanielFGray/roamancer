@@ -53,9 +53,13 @@ const stagedSpec = {
 const record = (value: unknown) => value as Record<string, any>;
 
 describe("execJobSpec", () => {
-  const spec = (stage = "rfchat-staged", source: Record<string, unknown> = stagedSpec) =>
+  const spec = (
+    stage = "rfchat-staged",
+    source: Record<string, unknown> = stagedSpec,
+    task = "server",
+  ) =>
     Effect.runPromise(
-      Effect.flip(execJobSpec("exec-9", stage, source, ["bin/rfchat", "rpc", "X"])).pipe(
+      Effect.flip(execJobSpec("exec-9", stage, source, task, ["bin/rfchat", "rpc", "X"])).pipe(
         Effect.map((error) => error.message),
         Effect.catch(() => Effect.succeed("")),
       ),
@@ -63,7 +67,7 @@ describe("execJobSpec", () => {
 
   const built = () =>
     Effect.runPromise(
-      execJobSpec("exec-9", "rfchat-staged", stagedSpec, ["bin/rfchat", "rpc", "X"]),
+      execJobSpec("exec-9", "rfchat-staged", stagedSpec, "server", ["bin/rfchat", "rpc", "X"]),
     );
 
   it("runs argv once as a batch job in the server task's image with its env and secrets", async () => {
@@ -102,7 +106,22 @@ describe("execJobSpec", () => {
 
   it("refuses a job with no server task", async () => {
     const bare = { ...stagedSpec, TaskGroups: [{ ...stagedSpec.TaskGroups[0], Tasks: [] }] };
-    assert.match(await spec("rfchat-staged", bare), /no 'server' task/);
+    assert.match(await spec("rfchat-staged", bare), /no 'server' task; its tasks are none/);
+  });
+
+  it("clones the named task, and refuses an unknown one with the job's task names", async () => {
+    const job = record(
+      await Effect.runPromise(
+        execJobSpec("exec-9", "rfchat-staged", stagedSpec, "migrate", ["bin/migrate"]),
+      ),
+    );
+    const task = job["TaskGroups"][0].Tasks[0];
+    assert.equal(task.Name, "migrate");
+    assert.deepEqual(task.Config, { image: "img:1", entrypoint: ["bin/migrate"] });
+    assert.match(
+      await spec("rfchat-staged", stagedSpec, "nope"),
+      /no 'nope' task; its tasks are migrate, server/,
+    );
   });
 });
 
@@ -123,6 +142,7 @@ describe("ExecSubmit", () => {
       command: "exec",
       stage: "rfchat-staged",
       job: "rfchat-staged",
+      task: null,
       argv: ["bin/rfchat", "rpc"],
       ...fields,
     }).pipe(Option.isSome);
@@ -133,6 +153,8 @@ describe("ExecSubmit", () => {
     assert.equal(decode({ stage: "platform-data-staged" }), false);
     assert.equal(decode({ argv: [] }), false);
     assert.equal(decode({ argv: [""] }), false);
+    assert.equal(decode({ task: "migrate" }), true);
+    assert.equal(decode({ task: "" }), false);
   });
 
   it("passes the front end's decoder, which refuses undeclared keys", () => {
@@ -141,6 +163,7 @@ describe("ExecSubmit", () => {
       command: "exec",
       stage: "rfchat-staged",
       job: "rfchat-staged",
+      task: null,
       argv: ["bin/rfchat", "rpc"],
     };
     assert.doesNotThrow(() => decodeRequest(submit));
@@ -187,6 +210,7 @@ describe("exec", () => {
       command: "exec" as const,
       stage: "rfchat-staged",
       job: "rfchat-staged",
+      task: null,
       argv: ["bin/rfchat", "rpc"],
     };
     return exec(submit, 9)
