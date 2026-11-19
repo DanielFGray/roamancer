@@ -131,7 +131,7 @@ const harness = () => {
     deployed: [] as Array<{ stage: string; env: Record<string, string>; cartridge: string }>,
     registered: 0,
   };
-  const knobs = { token: true, deployFails: false, buildDigest: digest };
+  const knobs = { token: true, deployFails: false, registryDigest: Option.some(digest) };
   const allocation: AllocationSummary = {
     ID: "alloc-1",
     TaskGroup: "build",
@@ -149,12 +149,7 @@ const harness = () => {
       ),
     allocations: () => Effect.succeed([allocation]),
     evaluations: () => Effect.succeed([]),
-    logs: (_id, _task, stream) =>
-      Effect.succeed(
-        stream === "stdout"
-          ? `2026-11-09T19:20:41.834870449+00:00 stdout P ${knobs.buildDigest}`
-          : "",
-      ),
+    logs: () => Effect.succeed(""),
     stop: () => Effect.void,
   });
   const garage = BuildStore.of({
@@ -162,7 +157,7 @@ const harness = () => {
     getUrl: (object) => Effect.succeed(`http://garage/${object}`),
     remove: () => Effect.void,
   });
-  const registry = Registry.of({ has: () => Effect.succeed(true) });
+  const registry = Registry.of({ digest: () => Effect.succeed(knobs.registryDigest) });
 
   const deps = (patch: Partial<ReconcileDeps> = {}): ReconcileDeps => ({
     jobId: 11,
@@ -475,7 +470,7 @@ describe("reconcileStage", () => {
         "cartridge.json": cartridge("registry.cluster:5000/shop"),
       });
       await h.signOff(main.tree, main.commit);
-      h.knobs.buildDigest = "no digest here";
+      h.knobs.registryDigest = Option.none();
       const failed = await h.reconcile();
       assert.equal(failed._tag, "Failure");
       assert.equal((await h.status()).status, "failed");
