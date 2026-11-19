@@ -35,7 +35,7 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   yield* destroyStage(app, true);
   yield* destroyStage(`${app}${Cartridge.stagedSuffix}`, true);
   yield* remote.run({ command: "retire", app });
-  const found = leftovers(app, yield* trackedFiles());
+  const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(
     found.length === 0
       ? `Retired ${app}. Nothing in this repository names it.`
