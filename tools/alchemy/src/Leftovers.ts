@@ -8,7 +8,6 @@ import { Console, Effect, FileSystem } from "effect";
 import * as RegExpEscape from "effect/RegExp";
 import { Argument, Command } from "effect/cli";
 import { OpsError, output } from "./Exec.ts";
-import * as Git from "./Git.ts";
 
 /** Dated research notes record what was true when they were written; they are not edited. */
 const historical = ["docs/research/"];
@@ -36,16 +35,21 @@ export const leftovers = (
   );
 };
 
-/** The tracked files of this repository, by path, as text. */
-export const trackedFiles = Effect.fn("Leftovers.trackedFiles")(function* () {
+/**
+ * The tracked files, by path, as text, of the repository that holds `directory`. The caller
+ * passes its working directory, not the checkout `ops` runs from, so a check in a worktree
+ * reads the worktree.
+ */
+export const trackedFiles = Effect.fn("Leftovers.trackedFiles")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
-  const paths = (yield* output("git", ["-C", Git.repository, "ls-files", "-z"]))
+  const root = (yield* output("git", ["-C", directory, "rev-parse", "--show-toplevel"])).trim();
+  const paths = (yield* output("git", ["-C", root, "ls-files", "-z"]))
     .split("\0")
     .filter((path) => path !== "");
   const entries = yield* Effect.forEach(
     paths,
     (path) =>
-      fs.readFileString(`${Git.repository}/${path}`).pipe(
+      fs.readFileString(`${root}/${path}`).pipe(
         // A tracked file deleted in the working tree has no line to report.
         Effect.catchTag("PlatformError", (error) =>
           error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error),
@@ -63,7 +67,7 @@ export const check = Command.make(
   "check",
   { app },
   Effect.fn(function* ({ app }) {
-    const found = leftovers(app, yield* trackedFiles());
+    const found = leftovers(app, yield* trackedFiles(process.cwd()));
     if (found.length === 0) return yield* Console.log(`Nothing in this repository names ${app}.`);
     yield* Effect.forEach(found, (hit) => Console.log(`${hit.path}:${hit.line}: ${hit.text}`));
     return yield* new OpsError({
