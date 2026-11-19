@@ -186,7 +186,7 @@ const db = Command.make("db").pipe(
         ),
         database: Flag.String("database").pipe(
           Flag.optional,
-          Flag.withDescription("Which database, when the stage declares more than one"),
+          Flag.withDescription("Which database, when the stage has deployed more than one"),
         ),
       },
       Effect.fn(function* ({ stage, file, database }) {
