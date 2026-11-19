@@ -422,9 +422,11 @@ const logs = Command.make(
         });
       }
       const allocation = newest.value;
-      // A job that never started has no output; its task events say why, such as a
-      // template blocked on a missing secret or a failed image pull.
+      // A job that is not running has task events, which say why a task never started,
+      // such as a template blocked on a missing secret or a failed image pull, and the
+      // output of the tasks that did start, which says why one failed.
       if (allocation.ClientStatus !== "running") {
+        const output = yield* TaskLog.ofAllocation(nomad, allocation, lines);
         return yield* Console.log(
           [
             `${job}: newest allocation ${allocation.ID.slice(0, 8)} is ${allocation.ClientStatus}`,
@@ -434,6 +436,7 @@ const logs = Command.make(
                   `${new Date(event.Time / 1e6).toISOString()} ${task} ${event.Type}: ${event.DisplayMessage}`,
               ),
             ),
+            ...output.map((line) => `${line.timestamp.toISOString()} ${line.message}`),
           ].join("\n"),
         );
       }
