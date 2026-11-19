@@ -15,8 +15,8 @@ import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import type { ExecSubmit } from "./queue/Schema.ts";
 
-/** The task of a service job that the command runs in; its `migrate` task shares the image. */
-export const execTask = "server";
+/** The task the command clones when the request names none. */
+export const defaultExecTask = "server";
 const runLimit = "5 minutes";
 /** The most log bytes the job prints from each stream. */
 const maxLogBytes = 1024 * 1024;
@@ -47,13 +47,15 @@ const Cloneable = S.Struct({
 });
 
 /**
- * The batch job that runs `argv` once as `execTask` of `spec`, a staged job's Nomad spec.
- * Fails when `spec` does not belong to `stage` or has no such task.
+ * The batch job that runs `argv` once as a clone of task `taskName` of `spec`, a staged job's
+ * Nomad spec. Fails when `spec` does not belong to `stage` or has no such task; the failure
+ * lists the job's task names.
  */
 export const execJobSpec = (
   nomadJob: string,
   stage: string,
   spec: Spec,
+  taskName: string,
   argv: ReadonlyArray<string>,
 ): Effect.Effect<Spec, JobCommandError> =>
   Effect.gen(function* () {
@@ -68,12 +70,15 @@ export const execJobSpec = (
       });
     }
     const group = source.TaskGroups.find((candidate) =>
-      candidate.Tasks.some((task) => task["Name"] === execTask),
+      candidate.Tasks.some((task) => task["Name"] === taskName),
     );
-    const task = group?.Tasks.find((candidate) => candidate["Name"] === execTask);
+    const task = group?.Tasks.find((candidate) => candidate["Name"] === taskName);
     if (group === undefined || task === undefined) {
+      const names = source.TaskGroups.flatMap((candidate) =>
+        candidate.Tasks.map((each) => String(each["Name"])),
+      );
       return yield* new JobCommandError({
-        message: `Nomad job '${String(spec["ID"])}' has no '${execTask}' task.`,
+        message: `Nomad job '${String(spec["ID"])}' has no '${taskName}' task; its tasks are ${names.join(", ") || "none"}.`,
       });
     }
     const { ports: _ports, command: _command, args: _args, ...config } = recordOf(task["Config"]);
@@ -104,7 +109,7 @@ export const execJobSpec = (
           ),
           Tasks: [
             {
-              Name: execTask,
+              Name: taskName,
               Driver: task["Driver"],
               // `entrypoint` replaces the image's entrypoint and its default command.
               Config: { ...config, entrypoint: argv },
@@ -136,23 +141,24 @@ export const exec = Effect.fn("StagedExec.exec")(function* (submit: ExecSubmit, 
   if (Option.isNone(source)) {
     return yield* new JobCommandError({ message: `Nomad has no job '${submit.job}'.` });
   }
-  const spec = yield* execJobSpec(nomadJob, submit.stage, source.value, submit.argv);
+  const taskName = submit.task ?? defaultExecTask;
+  const spec = yield* execJobSpec(nomadJob, submit.stage, source.value, taskName, submit.argv);
   yield* nomad.registerBatch(spec).pipe(
-    Effect.andThen(finish(nomadJob)),
+    Effect.andThen(finish(nomadJob, taskName)),
     // A job that never registered makes the stop fail; the original failure is the one to show.
     Effect.ensuring(nomad.stop(nomadJob).pipe(Effect.ignore)),
   );
 });
 
 /** Print the ended allocation's output, then fail with the command's exit code unless it is 0. */
-const finish = Effect.fn("StagedExec.finish")(function* (nomadJob: string) {
+const finish = Effect.fn("StagedExec.finish")(function* (nomadJob: string, taskName: string) {
   const nomad = yield* Nomad;
   const allocation = yield* untilEnded(nomadJob, runLimit);
-  const events = allocation.TaskStates?.[execTask]?.Events ?? [];
+  const events = allocation.TaskStates?.[taskName]?.Events ?? [];
   yield* Effect.forEach(
     ["stdout", "stderr"] as const,
     (stream) =>
-      nomad.logs(allocation.ID, execTask, stream, maxLogBytes).pipe(
+      nomad.logs(allocation.ID, taskName, stream, maxLogBytes).pipe(
         Effect.flatMap((text) =>
           text === ""
             ? Effect.void
