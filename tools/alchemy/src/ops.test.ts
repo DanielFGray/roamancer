@@ -484,3 +484,33 @@ const recordingSpawner = (
       }),
     ),
   );
+
+describe("exec job request", () => {
+  it("submits the stage, the Nomad job and the argv as one JSON request, then waits", async () => {
+    const { log, inputs, error } = await execute(
+      Effect.flatMap(Remote, (remote) =>
+        remote.run({
+          command: "exec",
+          stage: "rfchat-staged",
+          job: "rfchat-staged",
+          argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+        }),
+      ),
+      { output: host },
+    );
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        {
+          _tag: "submit",
+          command: "exec",
+          stage: "rfchat-staged",
+          job: "rfchat-staged",
+          argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+        },
+      ],
+    );
+    assert.equal(log.at(-1), "ssh ctl 'alchemy-runner' 'wait' '7'");
+  });
+});

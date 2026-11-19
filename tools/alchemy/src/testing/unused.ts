@@ -16,6 +16,7 @@ const unused =
 export const unusedNomad = Nomad.of({
   jobs: unused("Nomad", "jobs"),
   job: unused("Nomad", "job"),
+  jobSpec: unused("Nomad", "jobSpec"),
   plan: unused("Nomad", "plan"),
   register: unused("Nomad", "register"),
   registerBatch: unused("Nomad", "registerBatch"),

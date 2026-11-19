@@ -145,6 +145,35 @@ export const RetireSubmit = S.Struct({
 });
 export type RetireSubmit = typeof RetireSubmit.Type;
 
+/** The most argv words, and characters in all, one exec job carries; the job row stores them. */
+export const maxExecWords = 64;
+export const maxExecChars = 16 * 1024;
+
+/**
+ * exec: run one command once in the task image of a staged stage's Nomad job, with that job's
+ * environment and secrets (src/StagedExec.ts). `stage` is `<app>-staged`: a live stage or a
+ * platform stage cannot be named. `job` is that stage's Nomad job, such as `rfchat-staged`.
+ * `argv` is never run through a shell.
+ */
+export const ExecSubmit = S.Struct({
+  command: S.Literals(["exec"]),
+  stage: S.String.check(
+    S.isPattern(/^[a-z][a-z0-9-]{0,62}$/),
+    S.makeFilter((stage) =>
+      !stage.endsWith("-staged") || isPlatformStage(stage)
+        ? "is not an app's -staged stage"
+        : undefined,
+    ),
+  ),
+  job: S.NonEmptyString,
+  argv: S.Array(S.NonEmptyString).check(
+    S.isMinLength(1),
+    S.isMaxLength(maxExecWords),
+    S.makeFilter((argv) => (argv.join("").length > maxExecChars ? "is too long" : undefined)),
+  ),
+});
+export type ExecSubmit = typeof ExecSubmit.Type;
+
 export const StagelessSubmit = S.Union([
   StateListSubmit,
   StateReadSubmit,
@@ -155,6 +184,7 @@ export const StagelessSubmit = S.Union([
   BuildSubmit,
   ReconcileSubmit,
   RetireSubmit,
+  ExecSubmit,
   DevDbClusterSubmit,
   DbQuerySubmit,
 ]);
@@ -205,6 +235,8 @@ export const subject = (submit: JobSubmit): string | null => {
       return submit.repository;
     case "retire":
       return submit.app;
+    case "exec":
+      return submit.stage;
     case "dev-db-cluster":
       return submit.action._tag === "Drop" ? submit.action.app : null;
     case "place-queued":
