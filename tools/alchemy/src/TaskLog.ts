@@ -33,6 +33,27 @@ export const recent = Effect.fn("TaskLog.recent")(function* (
   );
 });
 
+/**
+ * The last `limit` lines every started task of one allocation wrote, oldest first, whatever
+ * the allocation's state. Nomad keeps a stopped allocation's logs until garbage collection,
+ * so this shows why a task failed. A log that is already gone reads as empty.
+ */
+export const ofAllocation = Effect.fn("TaskLog.ofAllocation")(function* (
+  nomad: typeof Nomad.Service,
+  allocation: AllocationSummary,
+  limit: number,
+) {
+  const lines = yield* Effect.forEach(
+    taskSources(allocation, (state) => state !== "pending"),
+    (source) =>
+      nomad.logs(source.allocation, source.task, source.stream, limit * bytesPerLine).pipe(
+        Effect.map((text) => Arr.filterMap(text.split("\n"), parse(source.task))),
+        Effect.orElseSucceed((): LogLine[] => []),
+      ),
+  );
+  return Arr.takeRight(Arr.sort(lines.flat(), byTimestamp), limit);
+});
+
 /** A Nomad job's current output as it is written, from the same tasks as `recent`. */
 export const follow = (nomad: typeof Nomad.Service, job: string) =>
   Stream.unwrap(
@@ -105,19 +126,22 @@ const sources = Effect.fn("TaskLog.sources")(function* (nomad: typeof Nomad.Serv
     ),
     {
       onNone: () => [],
-      onSome: (allocation) =>
-        Object.entries(allocation.TaskStates ?? {})
-          .filter(([, state]) => state.State === "running")
-          .flatMap(([task]) =>
-            (["stdout", "stderr"] as const).map((stream) => ({
-              allocation: allocation.ID,
-              task,
-              stream,
-            })),
-          ),
+      onSome: (allocation) => taskSources(allocation, (state) => state === "running"),
     },
   );
 });
+
+/** Both output streams of each task of the allocation whose state passes `include`. */
+const taskSources = (allocation: AllocationSummary, include: (state: string) => boolean) =>
+  Object.entries(allocation.TaskStates ?? {})
+    .filter(([, state]) => include(state.State))
+    .flatMap(([task]) =>
+      (["stdout", "stderr"] as const).map((stream) => ({
+        allocation: allocation.ID,
+        task,
+        stream,
+      })),
+    );
 
 export const newestFirst = Order.flip(
   Order.mapInput(Order.Number, (allocation: AllocationSummary) => allocation.CreateTime),
