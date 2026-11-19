@@ -127,6 +127,26 @@ describe("nodeStatus", () => {
     ]);
   });
 
+  it("leaves out a task that has exited, such as a finished prestart migration", () => {
+    const withMigration = S.decodeUnknownSync(PlacedAllocationSchema)({
+      ...allocation("dev", "running", 512),
+      TaskStates: {
+        migrate: { State: "dead", Failed: false, Restarts: 0, Events: null },
+        server: { State: "running", Failed: false, Restarts: 0, Events: null },
+      },
+      AllocatedResources: {
+        Shared: {},
+        Tasks: {
+          migrate: { Cpu: { CpuShares: 100 }, Memory: { MemoryMB: 256, MemoryMaxMB: 0 } },
+          server: { Cpu: { CpuShares: 500 }, Memory: { MemoryMB: 512, MemoryMaxMB: 0 } },
+        },
+      },
+    });
+    const status = nodeStatus(node, [withMigration], stats);
+    assert.deepEqual(status.reservedMemoryMB, { used: 512, total: 15506 });
+    assert.deepEqual(status.reservedCpuShares, { used: 500, total: 15000 });
+  });
+
   it("shows no measurements for a node that did not answer", () => {
     const status = nodeStatus(node, [], null);
     assert.equal(status.cpuPercent, null);
