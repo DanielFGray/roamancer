@@ -26,6 +26,18 @@ import { join } from "node:path";
 import * as S from "effect/Schema";
 
 describe("cartridge v2", () => {
+  it("allows a staged copy unless the cartridge sets stagedCopy to false", () => {
+    const decode = (extra: object) =>
+      S.decodeUnknownSync(Cartridge)({
+        apiVersion: "roamancer/v2",
+        name: "private",
+        services: [],
+        ...extra,
+      });
+    assert.equal(decode({}).stagedCopy, true);
+    assert.equal(decode({ stagedCopy: false }).stagedCopy, false);
+  });
+
   it("derives names for a database and Valkey access", () => {
     const cartridge = S.decodeUnknownSync(Cartridge)({
       apiVersion: "roamancer/v2",

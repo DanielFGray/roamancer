@@ -32,6 +32,11 @@ const stage = Command.make(
   Effect.fn(function* ({ folder, yes }) {
     const { tree, archive } = yield* committedTree(folder);
     const image = yield* headImage(folder, tree);
+    if (!image.stagedCopy) {
+      return yield* new OpsError({
+        message: `${image.name} sets "stagedCopy": false in cartridge.json, so it has no staged copy; remove the key to stage it`,
+      });
+    }
     const pinned = yield* (yield* Builder).findOrBuild(archive, image.image, image.memoryMaxMB);
     const stageName = `${image.name}-staged`;
     const cartridge = yield* (yield* FileSystem.FileSystem).readFileString(cartridgePath(tree));
@@ -76,7 +81,13 @@ const headImage = Effect.fn("headImage")(function* (folder: string, tree: string
   const commit = (yield* output("git", ["-C", folder, "rev-parse", "--short", "HEAD"])).trim();
   const key = (yield* output("git", ["-C", folder, "rev-parse", "HEAD^{tree}"])).trim();
   const memoryMaxMB = cartridge.build?.memoryMB ?? defaultBuildMemoryMB;
-  return { name: cartridge.name, commit, image: { repository, key }, memoryMaxMB };
+  return {
+    name: cartridge.name,
+    stagedCopy: cartridge.stagedCopy,
+    commit,
+    image: { repository, key },
+    memoryMaxMB,
+  };
 });
 
 /** The one registry repository the cartridge's images come from, without tag or digest. */

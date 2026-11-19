@@ -43,6 +43,17 @@ describe("stage and the image key", () => {
     assert.deepEqual(builds, [{ repository: repositoryName, key: tree }]);
     assert.deepEqual(records, []);
   });
+
+  it("stage refuses an app whose cartridge sets stagedCopy false, naming the key, before it builds", async () => {
+    const { builds, lookups, submitted, error } = await runOps("stage", {
+      recorded: Option.none(),
+      stagedCopy: false,
+    });
+    assert.match(String((error as { message?: string }).message), /"stagedCopy": false/);
+    assert.deepEqual(builds, []);
+    assert.deepEqual(lookups, []);
+    assert.deepEqual(submitted, []);
+  });
 });
 
 /** The git tree hash of HEAD in `repository`. */
@@ -50,9 +61,13 @@ const treeOf = (repository: string) =>
   execFileSync("git", ["-C", repository, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
 
 /** A committed app repository holding the giglist example cartridge. */
-const appRepository = () => {
+const appRepository = (stagedCopy: boolean) => {
   const dir = mkdtempSync(join(tmpdir(), "release-app-"));
-  copyFileSync(giglist, join(dir, "cartridge.json"));
+  if (stagedCopy) copyFileSync(giglist, join(dir, "cartridge.json"));
+  else {
+    const off = { ...JSON.parse(readFileSync(giglist, "utf8")), stagedCopy: false };
+    writeFileSync(join(dir, "cartridge.json"), JSON.stringify(off));
+  }
   writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
   const git = (...args: Array<string>) => execFileSync("git", ["-C", dir, ...args]);
   git("init", "-q");
@@ -67,8 +82,11 @@ const appRepository = () => {
  * the committed tree; ssh and git against the platform checkout (the runner revision check)
  * are recorded and answered.
  */
-const runOps = (command: string, options: { readonly recorded: Option.Option<string> }) => {
-  const repository = appRepository();
+const runOps = (
+  command: string,
+  options: { readonly recorded: Option.Option<string>; readonly stagedCopy?: boolean },
+) => {
+  const repository = appRepository(options.stagedCopy ?? true);
   const tree = treeOf(repository);
   const site = mkdtempSync(join(tmpdir(), "release-site-"));
   writeFileSync(join(site, "site.toml"), '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\n');
