@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Redacted, Schema as S, Stream } from "effect";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { Job, toJobSpec } from "./Job.ts";
 import * as NomadConfig from "./NomadConfig.ts";
 
@@ -9,6 +9,13 @@ export class NomadError extends S.TaggedError<NomadError>()("NomadError", {
 }) {
   override get message() {
     return `Nomad ${this.op} failed: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}`;
+  }
+
+  /** Whether Nomad answered 404, as for a log that client garbage collection already removed. */
+  get notFound() {
+    return (
+      this.cause instanceof HttpClientError.HttpClientError && this.cause.response?.status === 404
+    );
   }
 }
 

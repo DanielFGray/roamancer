@@ -1,9 +1,10 @@
 /**
- * The cluster image registry, as the runner asks it. The runner never trusts a digest that a
- * build job printed: it records one only after the registry answers for it.
+ * The cluster image registry, as the runner asks it. A build job pushes `<repository>:<key>`,
+ * so the registry is the record of a finished build: the runner reads the digest from it.
  */
-import { Context, Effect, Layer, Schema as S } from "effect";
+import { Context, Effect, Layer, Option, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import { ImageDigest } from "./queue/Protocol.ts";
 
 export class RegistryError extends S.TaggedError<RegistryError>()("RegistryError", {
   detail: S.String,
@@ -16,8 +17,11 @@ export class RegistryError extends S.TaggedError<RegistryError>()("RegistryError
 export class Registry extends Context.Service<
   Registry,
   {
-    /** Whether the registry holds a manifest for `repository@digest`. */
-    readonly has: (repository: string, digest: string) => Effect.Effect<boolean, RegistryError>;
+    /** The digest the registry holds for `repository:tag`; none when the tag is not there. */
+    readonly digest: (
+      repository: string,
+      tag: string,
+    ) => Effect.Effect<Option.Option<string>, RegistryError>;
   }
 >()("ops/Registry") {}
 
@@ -38,25 +42,32 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
     return Registry.of({
-      has: (repository, digest) => {
+      digest: (repository, tag) => {
         const slash = repository.indexOf("/");
         const host = repository.slice(0, slash);
         const name = repository.slice(slash + 1);
         return http
           .execute(
-            HttpClientRequest.head(`https://${host}/v2/${name}/manifests/${digest}`).pipe(
+            HttpClientRequest.head(`https://${host}/v2/${name}/manifests/${tag}`).pipe(
               HttpClientRequest.setHeader("Accept", accept),
             ),
           )
           .pipe(
             Effect.mapError((cause) => new RegistryError({ detail: cause.message })),
-            Effect.flatMap((response) =>
-              response.status === 200
-                ? Effect.succeed(true)
-                : response.status === 404
-                  ? Effect.succeed(false)
-                  : Effect.fail(new RegistryError({ detail: `answered ${response.status}` })),
-            ),
+            Effect.flatMap((response) => {
+              if (response.status === 404) return Effect.succeed(Option.none<string>());
+              if (response.status !== 200) {
+                return Effect.fail(new RegistryError({ detail: `answered ${response.status}` }));
+              }
+              const header = response.headers["docker-content-digest"];
+              return S.is(ImageDigest)(header)
+                ? Effect.succeed(Option.some(header))
+                : Effect.fail(
+                    new RegistryError({
+                      detail: `${repository}:${tag} answered with no usable Docker-Content-Digest`,
+                    }),
+                  );
+            }),
           );
       },
     });

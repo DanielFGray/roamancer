@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { Context, Effect, Fiber, Layer } from "effect";
+import { Context, Effect, Fiber, Layer, Option } from "effect";
+import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock, TestConsole } from "effect/testing";
 import { BuildFailed, buildJobSpec, buildahImage, cacheFolder, runBuild } from "./BuildJob.ts";
 import { BuildStore } from "./BuildStore.ts";
@@ -21,13 +22,6 @@ const digest = `sha256:${"d".repeat(64)}`;
 /** A line of the task log in the Podman driver's k8s-file format (TaskLog.entry). */
 const logLine = (stream: "stdout" | "stderr", text: string, mark = "F") =>
   `2026-11-09T19:20:41.834870449+00:00 ${stream} ${mark} ${text}`;
-// A successful build's log: it starts mid-line at the read offset, then Buildah's progress
-// on stderr, then the digest, which `cat` writes with no newline.
-const builtLog = [
-  "870449+00:00 stderr F Copying config",
-  logLine("stderr", "Writing manifest to image destination"),
-  logLine("stdout", digest, "P"),
-].join("\n");
 
 describe("buildJobSpec", () => {
   const spec = buildJobSpec({
@@ -64,7 +58,7 @@ describe("buildJobSpec", () => {
     assert.deepEqual(spec.TaskGroups[0].RestartPolicy.Attempts, 0);
   });
 
-  it("builds with chroot isolation and overlay storage, pushes the tag, and prints the digest", () => {
+  it("builds with chroot isolation and overlay storage, and pushes the tag with no digest channel", () => {
     const script = task.Config.args[1];
     assert.match(
       script,
@@ -73,10 +67,10 @@ describe("buildJobSpec", () => {
     assert.match(
       script,
       new RegExp(
-        `buildah push --storage-driver overlay .*--digestfile /tmp/digest ${request.repository}:${request.key}`,
+        `buildah push --storage-driver overlay [^&]*${request.repository}:${request.key} >&2$`,
       ),
     );
-    assert.match(script, /&& cat \/tmp\/digest$/);
+    assert.doesNotMatch(script, /digestfile|cat /);
   });
 
   it("keeps Buildah's storage in the app's own cache folder, which a fixed first task makes", () => {
@@ -99,36 +93,28 @@ describe("buildJobSpec", () => {
 });
 
 describe("runBuild", () => {
-  it("records the digest under the repository and key it chose, then removes the tree and the job", async () => {
-    const run = await build({ printed: builtLog, registryHas: true });
+  it("records the digest the registry holds for its tag, reading no Nomad log, then removes the tree and the job", async () => {
+    const run = await build({ registryHas: true });
     assert.equal(run.error, undefined);
     assert.deepEqual(run.recorded, [{ repository: request.repository, key: request.key, digest }]);
+    assert.deepEqual(run.asked, [{ repository: request.repository, tag: request.key }]);
+    assert.equal(run.logReads, 0);
     assert.deepEqual(run.uploaded, ["7-" + request.key + ".tar"]);
     assert.deepEqual(run.removed, ["7-" + request.key + ".tar"]);
     assert.deepEqual(run.stopped, ["build-7"]);
   });
 
-  it("refuses a digest the registry does not have, records nothing, and still removes the tree", async () => {
-    const run = await build({ printed: builtLog, registryHas: false });
+  it("fails a complete build whose tag the registry lacks, records nothing, and still removes the tree", async () => {
+    const run = await build({ registryHas: false });
     assert.ok(run.error instanceof BuildFailed);
-    assert.match(run.error.message, /registry has no/);
+    assert.match(run.error.message, /is not in the registry/);
     assert.deepEqual(run.recorded, []);
     assert.deepEqual(run.removed, ["7-" + request.key + ".tar"]);
-  });
-
-  it("takes the digest only from stdout, and refuses text that is no digest", async () => {
-    for (const printed of [logLine("stdout", "sha256:short"), logLine("stderr", digest)]) {
-      const bad = await build({ printed, registryHas: true });
-      assert.ok(bad.error instanceof BuildFailed);
-      assert.match(bad.error.message, /printed no image digest/);
-      assert.deepEqual(bad.recorded, []);
-    }
   });
 
   it("fails a build whose allocation failed, and prints its stderr lines and task events", async () => {
     const run = await build({
       printed: logLine("stderr", "Error: stat /local/tree/Dockerfile: permission denied"),
-      registryHas: true,
       status: "failed",
     });
     assert.ok(run.error instanceof BuildFailed);
@@ -137,37 +123,37 @@ describe("runBuild", () => {
       "Error: stat /local/tree/Dockerfile: permission denied\nTerminated: Exit Code: 125",
     ]);
     assert.deepEqual(run.recorded, []);
+    assert.deepEqual(run.asked, []);
+  });
+
+  it("prints the task events and says so when Nomad already removed a failed build's log", async () => {
+    const run = await build({ status: "failed", logGone: true });
+    assert.ok(run.error instanceof BuildFailed);
+    assert.match(run.error.message, /ended failed/);
+    assert.deepEqual(run.errors, ["Nomad removed the buildah log\nTerminated: Exit Code: 125"]);
   });
 
   it("prints a failed cache-folder task's events without reading the unstarted build's log", async () => {
-    const run = await build({
-      printed: "",
-      registryHas: true,
-      status: "failed",
-      cacheFailed: true,
-    });
+    const run = await build({ status: "failed", cacheFailed: true });
     assert.ok(run.error instanceof BuildFailed);
+    assert.equal(run.logReads, 0);
     assert.deepEqual(run.errors, ["cache-folder Driver Failure: no such file or directory"]);
   });
 
   it("refuses a repository outside the cluster registry before it uploads anything", async () => {
-    const run = await build({
-      printed: `${digest}\n`,
-      registryHas: true,
-      repository: "evil.example/shop",
-    });
+    const run = await build({ repository: "evil.example/shop" });
     assert.ok(run.error instanceof BuildFailed);
     assert.deepEqual(run.uploaded, []);
   });
 
   it("deletes the tree even when stopping the Nomad job fails", async () => {
-    const run = await build({ printed: builtLog, registryHas: true, stopFails: true });
+    const run = await build({ stopFails: true });
     assert.equal(run.error, undefined);
     assert.deepEqual(run.removed, ["7-" + request.key + ".tar"]);
   });
 
   it("fails a job that nothing places, naming the scheduler's reason", async () => {
-    const run = await build({ printed: "", registryHas: true, unplaced: true });
+    const run = await build({ unplaced: true });
     assert.ok(run.error instanceof BuildFailed);
     assert.match(
       run.error.message,
@@ -177,10 +163,25 @@ describe("runBuild", () => {
   });
 });
 
+/** What Nomad's HTTP client reports for a status 404. */
+const notFound = new HttpClientError.HttpClientError({
+  reason: new HttpClientError.StatusCodeError({
+    request: HttpClientRequest.get("http://nomad/v1/client/fs/logs/alloc-1"),
+    response: HttpClientResponse.fromWeb(
+      HttpClientRequest.get("http://nomad/v1/client/fs/logs/alloc-1"),
+      new Response("", { status: 404 }),
+    ),
+  }),
+});
+
 /** Run a build against fake Garage, Nomad, registry and store; report what each was asked. */
 const build = async (options: {
-  readonly printed: string;
-  readonly registryHas: boolean;
+  /** What the build task's log holds when a failed build's log is read. */
+  readonly printed?: string;
+  /** Whether the registry holds the tag the build pushed. */
+  readonly registryHas?: boolean;
+  /** Nomad answers 404 for the log, as after client garbage collection. */
+  readonly logGone?: boolean;
   readonly status?: string;
   readonly repository?: string;
   readonly unplaced?: boolean;
@@ -190,6 +191,8 @@ const build = async (options: {
   const uploaded: Array<string> = [];
   const removed: Array<string> = [];
   const stopped: Array<string> = [];
+  const asked: Array<{ repository: string; tag: string }> = [];
+  let logReads = 0;
   const recorded: Array<{ repository: string; key: string; digest: string }> = [];
   const allocation = {
     ID: "alloc-1",
@@ -227,10 +230,14 @@ const build = async (options: {
     allocations: () => Effect.succeed(options.unplaced ? [] : [allocation]),
     evaluations: () => Effect.succeed([evaluation]),
     // Nomad has no log for a task that never started.
-    logs: (_id: string, _task: string, stream: string) =>
-      options.cacheFailed
+    logs: (_id: string, _task: string, stream: string) => {
+      logReads += 1;
+      return options.cacheFailed
         ? Effect.fail(new NomadError({ op: "logs", cause: "task not started" }))
-        : Effect.succeed(stream === "stdout" ? options.printed : ""),
+        : options.logGone
+          ? Effect.fail(new NomadError({ op: "logs", cause: notFound }))
+          : Effect.succeed(stream === "stdout" ? (options.printed ?? "") : "");
+    },
     stop: (name: string) =>
       options.stopFails
         ? Effect.fail(new NomadError({ op: "stop", cause: "no such job" }))
@@ -241,9 +248,13 @@ const build = async (options: {
     getUrl: (object: string) => Effect.succeed(`http://garage/builds/${object}?sig`),
     remove: (object: string) => Effect.sync(() => void removed.push(object)),
   } as Context.Service.Shape<typeof BuildStore>;
-  const registry = { has: () => Effect.succeed(options.registryHas) } as Context.Service.Shape<
-    typeof Registry
-  >;
+  const registry = {
+    digest: (repository: string, tag: string) =>
+      Effect.sync(() => {
+        asked.push({ repository, tag });
+        return options.registryHas === false ? Option.none() : Option.some(digest);
+      }),
+  } as Context.Service.Shape<typeof Registry>;
   const queue = {
     recordImage: (image: { repository: string; key: string; digest: string }) =>
       Effect.sync(() => void recorded.push(image)),
@@ -272,5 +283,5 @@ const build = async (options: {
     ),
   );
   const { error, errors } = await Effect.runPromise(Effect.scoped(program));
-  return { error, errors, uploaded, removed, stopped, recorded };
+  return { error, errors, uploaded, removed, stopped, recorded, asked, logReads };
 };
