@@ -17,6 +17,37 @@ The Postgres dump runs as `nomad`, the only user that can reach Postgres's rootl
 
 The Garage backup also runs as `nomad`, and asks the running Garage server for a database snapshot first. A failed snapshot stops the backup. Garage keeps its two newest snapshots under `meta/snapshots`. The backup skips the live database, `meta/db.lmdb`, because a copy taken during a write can be torn. The keys' secrets are also in OpenBao, which is not backed up yet: a restored Garage has its keys, and OpenBao must still hold their secrets.
 
+## Restore checks
+
+A backup that never restored is a guess. After each cynic backup succeeds, systemd starts a check that restores what the backup just wrote and records the result. A failed check fails its own unit, `restore-check-<name>`, never the backup. The units run as `nomad` (`nixos/cynic/restore-check.nix`, scripts in `nixos/cynic/restore-check/`).
+
+| Unit | What it proves |
+| --- | --- |
+| `restore-check-postgres` | The newest `postgres.sql` snapshot ends with the dump-complete marker, restores without unexpected errors into a throwaway container of the image the live server runs (no network, data in the container), holds as many databases as the dump has `CREATE DATABASE` lines, and holds every database and table the live server has. Row counts that differ from live are listed, not failed: the live server may be ahead of the snapshot. |
+| `restore-check-garage` | The newest Garage snapshot holds a database snapshot (`meta/snapshots/*/db.lmdb/data.mdb`) and `meta/node_key`; both restore, the key is not empty, and the database file starts with the LMDB magic number. |
+| `restore-check-alchemy` | The newest Alchemy snapshot lists files under the state folder, and the journal copy restores and passes `pragma integrity_check`. |
+
+Each check also runs `restic check --no-lock` (repository structure and every snapshot's trees; the backup unit's own check samples data packs). The checks never write to the live Postgres or Garage.
+
+Each check writes `/var/lib/restore-check/<name>.json` (folder mode 0750, owner `nomad`: only `nomad` and root read it) and one journal line, `restore-check <name>: ok|failed: <detail>`:
+
+```json
+{ "check": "postgres", "status": "ok", "detail": "...", "startedAt": "...", "finishedAt": "...",
+  "data": { "snapshot": "...", "snapshotTime": "...", "databases": 3, "tables": 41, "differences": ["db/schema.table: live 55, restored 50"] } }
+```
+
+`status` is `failed` when the check failed or died part-way. The file keeps its last result, so a reader that wants "a check passed in the last 36 hours" compares `finishedAt` with the clock. A backup that fails to run also leaves the file stale.
+
+Run a check now, and read its result:
+
+```sh
+sudo systemctl start restore-check-postgres restore-check-garage restore-check-alchemy
+journalctl -u 'restore-check-*' --since -10min
+sudo jq . /var/lib/restore-check/*.json
+```
+
+A Postgres check that fails with a missing table right after a deploy that created it is worth one rerun after the next backup. Anything else is a backup you cannot rely on: use the restore sections below.
+
 ## Set up a host
 
 1. Copy cynic's environment file to the new host, mode 0600, owned by the backup's user (`nomad` on cynic, `root` on atheist). From the laptop:
