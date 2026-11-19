@@ -8,6 +8,7 @@
     ./openbao.nix
     ../modules/herdr.nix
     ./backups.nix
+    ./restore-check.nix
     ./cluster-tls.nix
   ];
 
