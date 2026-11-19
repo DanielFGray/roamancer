@@ -906,7 +906,7 @@ describe("queue stop hook", () => {
     }
   });
 
-  it("failed next from finished is not swallowed", async () => {
+  it("failed next from finished is a warning, not a failure", async () => {
     const { root, paths } = tempRoot();
     // A front end that hangs up without an answer; a missing one would be dialled for 30 s.
     const hangUp = createServer((connection) => connection.destroy()).listen(paths.socket);
@@ -926,8 +926,8 @@ describe("queue stop hook", () => {
           });
           yield* store.reserveNext();
           yield* store.claim(job.id, null);
-          const error = yield* Effect.flip(finished(job.id, paths));
-          assert.ok(error._tag !== undefined);
+          yield* finished(job.id, paths);
+          assert.equal(Option.getOrThrow(yield* store.getOption(job.id)).state, "failed");
         }),
       );
     } finally {
