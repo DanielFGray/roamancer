@@ -73,7 +73,7 @@ describe("RetireSubmit", () => {
     S.decodeUnknownOption(RetireSubmit)({ command: "retire", app }).pipe(Option.isSome);
 
   it("accepts an app name and refuses a platform stage, a path and an empty name", () => {
-    assert.equal(decode("twitter-bookmarks"), true);
+    assert.equal(decode("sample-app"), true);
     assert.equal(decode("platform-data"), false);
     assert.equal(decode("../shop"), false);
     assert.equal(decode(""), false);

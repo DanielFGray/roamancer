@@ -128,7 +128,6 @@ jobs.
 | Control host (cynic) | Nomad server, OpenBao, image registry (`registry.cluster:5000`), cluster CA, Alchemy job runner (`bun`), restic backups | `nixos/cynic/` |
 | Ingress host (atheist) | Caddy for static sites, restic backups | `nixos/atheist/`, `nixos/modules/static-sites.nix` |
 | Nomad job | PostgreSQL 17 (Nix-built image with pg_hashids, pgTAP, pgvector, pgsodium), Valkey | `tools/alchemy/platform/data` |
-| Nomad job | PostgreSQL 17 for `ops dev db` (the same image), on the node that `[devdb] node` names | `tools/alchemy/platform/dev-data` |
 | Nomad job | Traefik | `tools/alchemy/platform/ingress` |
 | Nomad job | OpenObserve, OpenTelemetry Collector (one per node) | `tools/alchemy/platform/observability` |
 
@@ -148,9 +147,7 @@ the minimum:
 | Ingress host | Traefik 256, OpenObserve 768, collector 256: 1280 MB | 512 MB (Nomad, journald, Caddy, Tailscale) | 2 GB plus the apps' `memoryMB` |
 
 The two-host layout therefore needs about 4 GB before any app; one host that runs everything needs
-about 3 GB. When you use `ops dev db`, the dev Postgres server (`platform-dev-data`, 1536 MB) adds
-to the host that `[devdb] node` names, the control host by default. Valkey stops accepting writes
-at 48 MB (`maxmemory`, `noeviction`), so a log rewrite, which can briefly double its data, stays
+about 3 GB. Valkey stops accepting writes at 48 MB (`maxmemory`, `noeviction`), so a log rewrite, which can briefly double its data, stays
 under its 128 MB limit. Measured on 2026-11-01.
 
 Nomad reads a host's memory when its agent starts. On a virtual machine with memory ballooning,

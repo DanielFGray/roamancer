@@ -64,8 +64,6 @@ let
   '';
 in
 {
-  imports = [ ./dev-postgres-volume.nix ];
-
   options.services.nomadNode = {
     config = lib.mkOption {
       type = lib.types.lines;

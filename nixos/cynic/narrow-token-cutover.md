@@ -13,7 +13,7 @@ BAO_TOKEN_FILE=<file holding the root token> nixos/cynic/openbao-platform.sh
 nixos/cynic/narrow-token-cutover.sh copy
 ```
 
-`copy` prints each `secret/` path it copied and the `platform/` path it wrote. It keeps a `platform/` entry that already exists, and says so, so a second run is safe. Check the list holds every server (`postgres`, `postgres-dev`, `valkey`, `garage`), each app and staged copy with Valkey or Garage, `platform-builds`, and OpenObserve.
+`copy` prints each `secret/` path it copied and the `platform/` path it wrote. It keeps a `platform/` entry that already exists, and says so, so a second run is safe. Check the list holds every server (`postgres`, `valkey`, `garage`), each app and staged copy with Valkey or Garage, `platform-builds`, and OpenObserve.
 
 The new runner reads credentials only at `platform/`. It makes again, with a new value, each one it does not find there: a Valkey user's or Garage key's password, which the running app does not have, and a server's admin password, which the running server does not have. So this copy must come before the rebuild.
 
@@ -63,7 +63,6 @@ Deploy each platform stage first, then each app and each staged copy:
 
 ```sh
 ops deploy --stage platform-data
-ops deploy --stage platform-dev-data
 ops deploy --stage platform-builds
 ops deploy --stage platform-ingress
 ops deploy --stage platform-observability

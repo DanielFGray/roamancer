@@ -34,10 +34,6 @@ let
       capabilities = ["mount-readwrite"]
     }
 
-    host_volume "twitter-bookmarks-data" {
-      capabilities = ["mount-readwrite"]
-    }
-
     host_volume "znc-data" {
       capabilities = ["mount-readwrite"]
     }
@@ -47,10 +43,6 @@ let
     }
 
     host_volume "garage-data" {
-      capabilities = ["mount-readwrite"]
-    }
-
-    host_volume "postgres-dev-data" {
       capabilities = ["mount-readwrite"]
     }
 

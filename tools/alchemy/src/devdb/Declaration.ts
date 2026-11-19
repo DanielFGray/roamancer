@@ -341,13 +341,6 @@ export const DevDbClusterAction = S.Union([
 ]);
 export type DevDbClusterAction = typeof DevDbClusterAction.Type;
 
-/** dev-db-cluster: an action that needs no cartridge, so it may name an app that is gone. */
-export const DevDbClusterSubmit = S.Struct({
-  command: S.Literals(["dev-db-cluster"]),
-  action: DevDbClusterAction,
-});
-export type DevDbClusterSubmit = typeof DevDbClusterSubmit.Type;
-
 /**
  * The comment `up` and `reset` write on each dev database: whose it is and when `up` last
  * provisioned it. Postgres records no last-login time, so this date is what says a dev

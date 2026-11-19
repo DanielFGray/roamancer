@@ -9,9 +9,7 @@ volume `ops-dev-pg17-data`. `up` also provisions the app's dev databases and log
 shared workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
 `127.0.0.1`, and writes the database URLs, `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's
 `.env`; app prefixes end in `-dev:`. The Valkey container uses `valkey/valkey:8-alpine`; both
-containers restart unless stopped. `ops dev db import <app>` copies the app's `_dev` databases
-from the platform's dev Postgres server, where dev databases lived before; `stale` and `drop`
-take `--remote` to list or remove those older copies.
+containers restart unless stopped.
 `ops dev db test -- <cmd>` runs a test command while it holds the app's test-database lock;
 `docs/design/dev-databases.md` describes the commands, the cluster and the locks.
 

@@ -7,8 +7,7 @@ command except `stale` and `drop` reads `cartridge.json` in the working director
 
 Dev databases live on the workstation because a round trip to the platform costs 50 to 230 ms
 from there, and a test suite makes thousands of them (rfchat's took 1210 s). The platform's
-dev Postgres server (`platform/dev-data`) held them before; it keeps the old copies until
-`drop --remote` removes them.
+dev Postgres server held them before; it was destroyed on 2026-11-19.
 
 ## The cluster
 
@@ -38,8 +37,7 @@ One container, `ops-dev-pg17`, holds every app's dev databases (`devdb/DevPostgr
 ## Provisioning
 
 `devdb/Actions.ts` runs the actions against a cluster through an admin connection it is given.
-The workstation runs them against its own cluster. The control host runs `stale` and `drop`
-against the platform's dev server (`devdb/Host.ts`). Both use the same database, role and
+The workstation runs them against its own cluster. They use the same database, role and
 extension operation as the Alchemy provider (`PostgresProvisioning.ts`), so role names, visitor
 roles, login rules and extensions are production's, with `_dev` in the names.
 
@@ -52,8 +50,7 @@ roles, login rules and extensions are production's, with `_dev` in the names.
   `stale` and `drop` act only on databases whose marker derives their name and owner.
 - `up` and `reset` act only on databases they derive from `cartridge.json`, and only when the
   database is absent or owned by that dev database's owner role or migration login.
-- Passwords are in `~/.local/state/roamancer/dev-db.json` (0600). The same file serves the
-  platform's dev server, so a login has one password in both places.
+- Passwords are in `~/.local/state/roamancer/dev-db.json` (0600).
 
 ## Commands
 
@@ -65,41 +62,7 @@ roles, login rules and extensions are production's, with `_dev` in the names.
 - `list` and `psql` read.
 - `stale` lists every app's dev databases, the one `up` reached least recently first. `drop <app>
   [database...]` drops an app's dev databases and, once an app database has none left, its
-  roles. Both act on the local cluster. With `--remote` they act on the platform's dev server,
-  through the control host: this is how the old copies are listed and removed after `import`.
-- `import <app>` copies the app's `_dev` databases from the platform's dev server (below).
-
-## Import
-
-`import <app>` runs in the app's checkout and provisions the local databases first (`up`). For
-each `<db>_dev` of the cartridge it:
-
-1. Refuses when the local database already has tables. `reset <db>_dev` first, so an import
-   never overwrites data.
-2. Opens an SSH forward from a random loopback port through the control host to the dev
-   server, signs in as the database's migration login with the same password the local cluster
-   uses, and counts the rows of every user table. The forward lives only while the import runs.
-   The login is no superuser and cannot bypass row-level security, so the import refuses a
-   table with security enabled (forced, or not owned by the login's roles) unless a permissive
-   policy for the login admits every row (`USING (true)`) and no restrictive policy applies.
-   Otherwise the dump and the counts would both leave hidden rows out and agree with each other.
-3. Dumps with the image's own `pg_dump` (custom format) with `--enable-row-security`, leaving
-   out the schemas extensions install into, whose tables a non-superuser cannot read.
-4. Restores with the image's `pg_restore` as the migration login, without the extension,
-   database-comment and superuser-owned entries, which `up` already created or a dev login
-   cannot create. Owners come from the login's default role, so objects belong to the owner role.
-   Import prints each left-out entry that is not an extension's, because the counts check
-   tables only. The restore runs in three steps: `pre-data` (tables, functions), the data as a
-   script run by `psql` in one transaction, then `post-data` (indexes, constraints, triggers,
-   policies). `pg_restore` loads with an empty `search_path`, so a stored generated column
-   whose function names an extension's type without a schema (`citext[]`) fails to compute;
-   the script has that one statement removed and runs under the database's default path.
-5. Counts rows again on the local side and fails on any difference. Counts exclude tables an
-   extension owns.
-
-The source is never changed. After the copy checks out, `ops dev db drop --remote <app>` removes
-the platform copies. What import does not carry: shadow and test databases (`up` makes them
-empty), and the data in an extension's own tables, such as pgsodium's key table.
+  roles. Both act on the local cluster.
 
 ## Locks
 

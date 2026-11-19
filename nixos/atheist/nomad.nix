@@ -29,7 +29,6 @@ in
     "d /var/lib/nomad/traefik-acme 0770 nomad nomad -"
     # Volumes of jobs that fit here and not on cynic, whose memory holds the shared
     # PostgreSQL and Valkey.
-    "d /var/lib/nomad/twitter-bookmarks-data 0770 nomad nomad -"
     "d /var/lib/nomad/openobserve-data 0770 nomad nomad -"
     "d /var/lib/nomad/znc-data 0770 nomad nomad -"
   ];
@@ -88,10 +87,6 @@ in
       }
       host_volume "traefik-acme" {
         path = "/var/lib/nomad/traefik-acme"
-        read_only = false
-      }
-      host_volume "twitter-bookmarks-data" {
-        path = "/var/lib/nomad/twitter-bookmarks-data"
         read_only = false
       }
       host_volume "openobserve-data" {

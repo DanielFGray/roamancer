@@ -149,12 +149,9 @@ describe("endpoints", () => {
   });
 
   it("fails, naming the lease, when a finished tailnet job has no Serve record", async () => {
-    await assert.rejects(
-      read({ "twitter-bookmarks": [job("twitter-bookmarks", [tailnet])] }, endpoints),
-      {
-        message: /no tailscale-serve-twitter-bookmarks in stage twitter-bookmarks/,
-      },
-    );
+    await assert.rejects(read({ "sample-app": [job("sample-app", [tailnet])] }, endpoints), {
+      message: /no tailscale-serve-sample-app in stage sample-app/,
+    });
   });
 
   it("fails on a finished job record it cannot read, so the page says why", async () => {

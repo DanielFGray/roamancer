@@ -8,8 +8,8 @@ import type { JobSnapshot } from "./Nomad.ts";
 import { verify } from "./RunningJob.ts";
 
 const planned = S.decodeUnknownSync(Job)({
-  name: "postgres-dev",
-  workload: { app: "platform-dev-data", stage: "platform-dev-data" },
+  name: "postgres-sample",
+  workload: { app: "platform-data", stage: "platform-data" },
   image:
     "registry.cluster:5000/postgres@sha256:93e68fec29e3a1a7c16cbd5c4926a89f467d3220eb813ae3bbc8b96cd5cdabe1",
   hostPort: "dynamic",
@@ -28,8 +28,8 @@ const snapshot = (overrides: Partial<JobSnapshot> = {}): JobSnapshot => ({
   Status: "running",
   Stable: true,
   JobModifyIndex: 12,
-  Meta: { "alchemy.owner": "platform/dev-data/postgres-dev", "alchemy.provider": "Nomad.Job" },
-  TaskGroups: toJobSpec(planned, "platform/dev-data/postgres-dev").TaskGroups.map((group) => ({
+  Meta: { "alchemy.owner": "platform/data/postgres-sample", "alchemy.provider": "Nomad.Job" },
+  TaskGroups: toJobSpec(planned, "platform/data/postgres-sample").TaskGroups.map((group) => ({
     Name: group.Name,
     Tasks: group.Tasks.map((task) => ({
       Name: task.Name,

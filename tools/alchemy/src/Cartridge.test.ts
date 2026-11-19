@@ -834,7 +834,6 @@ describe("cartridge v2", () => {
     ["../platform/observability/cartridge.json", PlatformCartridge],
     ["../platform/ingress/cartridge.json", PlatformCartridge],
     ["../platform/data/cartridge.json", PlatformCartridge],
-    ["../platform/dev-data/cartridge.json", PlatformCartridge],
     ["../platform/builds/cartridge.json", PlatformCartridge],
     ["../examples/app-needs/cartridge.json", AppCartridge],
     ["../examples/apps/giglist/cartridge.json", AppCartridge],

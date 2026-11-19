@@ -15,7 +15,6 @@ export const JobCommand = S.Literals([
   "status",
   "stage-image",
   "place-queued",
-  "dev-db-cluster",
   "db-query",
   "build",
   "reconcile",

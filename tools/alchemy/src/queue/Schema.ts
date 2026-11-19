@@ -3,7 +3,6 @@
  * command-specific payload. No free argv reaches a child process.
  */
 import { Effect, Option, Schema as S } from "effect";
-import { DevDbClusterSubmit } from "../devdb/Declaration.ts";
 import { BuildMemoryMB } from "../BuildLimits.ts";
 import { isPlatformStage } from "../Workload.ts";
 import { JobState } from "./Kinds.ts";
@@ -185,7 +184,6 @@ export const StagelessSubmit = S.Union([
   ReconcileSubmit,
   RetireSubmit,
   ExecSubmit,
-  DevDbClusterSubmit,
   DbQuerySubmit,
 ]);
 export type StagelessSubmit = typeof StagelessSubmit.Type;
@@ -237,8 +235,6 @@ export const subject = (submit: JobSubmit): string | null => {
       return submit.app;
     case "exec":
       return submit.stage;
-    case "dev-db-cluster":
-      return submit.action._tag === "Drop" ? submit.action.app : null;
     case "place-queued":
       return null;
   }

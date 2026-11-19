@@ -9,16 +9,18 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as S from "effect/Schema";
 import * as PgClient from "@effect/sql-pg/PgClient";
+import * as Cartridge from "../Cartridge.ts";
 import * as Exec from "../Exec.ts";
 import { OpsError } from "../Exec.ts";
+import * as Package from "../Package.ts";
 import type { PostgresAdminLayer } from "../PostgresProvisioning.ts";
 import type { SqlError } from "effect/sql/SqlError";
 import { devPostgresHost, devPostgresPort } from "./Declaration.ts";
-import { platformPostgresServer } from "./DevServer.ts";
 import { LoopbackPort } from "./DevValkey.ts";
 import { withFileLock } from "./FileLock.ts";
 import { stateDir } from "./Passwords.ts";
@@ -223,3 +225,26 @@ export const withClusterLock = <A, E, R>(home: string, body: Effect.Effect<A, E,
     "waiting for another ops dev db command to start the cluster",
     body,
   );
+
+/** Refused when the platform cartridge is missing or declares no Postgres server. */
+export class PlatformServerMissing extends S.TaggedError<PlatformServerMissing>()(
+  "PlatformServerMissing",
+  { reason: S.String },
+) {
+  override get message() {
+    return this.reason;
+  }
+}
+
+/** The PostgresServer of the platform cartridge `name`. */
+const platformPostgresServer = Effect.fn("devdb.platformPostgresServer")(function* (name: string) {
+  const cartridge = yield* Option.match(yield* Cartridge.findPlatform(Package.root, name), {
+    onNone: () => Effect.fail(new PlatformServerMissing({ reason: `${name} is not in platform/` })),
+    onSome: Effect.succeed,
+  });
+  const server = cartridge.servers.find((server) => server._tag === "PostgresServer");
+  if (server === undefined) {
+    return yield* new PlatformServerMissing({ reason: `${name} declares no PostgresServer` });
+  }
+  return server;
+});

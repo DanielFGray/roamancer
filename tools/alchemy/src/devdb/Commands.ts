@@ -1,9 +1,8 @@
 /**
- * `ops dev db` subcommands: up, reset, test, list, psql and import, on the dev instances of
- * the cartridge in the current directory, and stale and drop, on every app's dev databases.
+ * `ops dev db` subcommands: up, reset, test, list and psql, on the dev instances of the
+ * cartridge in the current directory, and stale and drop, on every app's dev databases.
  * The databases live in one Postgres container on this workstation (DevPostgres.ts); the
- * actions run here, through its admin connection (Actions.ts). Only `import` and the
- * `--remote` flag reach the platform's dev Postgres server, where the databases lived before.
+ * actions run here, through its admin connection (Actions.ts).
  */
 import { Config, Console, Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -13,7 +12,6 @@ import * as Redacted from "effect/Redacted";
 import { postgresLoginRole } from "../Cartridge.ts";
 import { OpsError } from "../Exec.ts";
 import * as Exec from "../Exec.ts";
-import { Remote } from "../Remote.ts";
 import { runDevDbAction, runDevDbClusterAction } from "./Actions.ts";
 import {
   type DevDbAction,
@@ -36,7 +34,6 @@ import {
 } from "./DevPostgres.ts";
 import { applyManagedKeys } from "./EnvFile.ts";
 import { devValkeyEnvironment, ensureDevValkey } from "./DevValkey.ts";
-import { copyDatabase, migrationLogin, withDevServerForward } from "./Import.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
 import { runTests } from "./TestRun.ts";
@@ -152,56 +149,11 @@ const psql = Command.make(
   }),
 ).pipe(Command.withDescription("psql as the migration login, in the local cluster"));
 
-const importApp = Command.make(
-  "import",
-  {
-    app: Argument.String("app").pipe(
-      Argument.withDescription("The app's name; it must match cartridge.json in this directory"),
-    ),
-  },
-  Effect.fn(function* ({ app }) {
-    const cartridge = yield* readCartridge();
-    if (cartridge.name !== app) {
-      return yield* new OpsError({
-        message: `cartridge.json here is '${cartridge.name}', not '${app}'; run import in the app's checkout`,
-      });
-    }
-    const { cluster, passwords, settings } = yield* runAction({ _tag: "Up" });
-    const databases = cartridge.postgres.map((entry) => devDatabaseNames(app, entry.database).live);
-    yield* withDevServerForward((sourcePort) =>
-      Effect.forEach(
-        databases,
-        (database) =>
-          copyDatabase({
-            database,
-            source: migrationLogin(database, sourcePort, passwords),
-            target: migrationLogin(database, cluster.port, passwords),
-            settings,
-          }),
-        { discard: true },
-      ),
-    );
-    yield* Console.log(
-      `the dev server still holds the source; \`ops dev db drop --remote ${app}\` removes it`,
-    );
-  }),
-).pipe(
-  Command.withDescription(
-    "Copy this app's _dev databases from the platform's dev server into the local cluster, check row counts, and keep the source",
-  ),
-);
-
-const remote = Flag.Boolean("remote").pipe(
-  Flag.withDescription(
-    "Act on the platform's dev Postgres server, where dev databases lived before the local cluster",
-  ),
-);
-
 const stale = Command.make(
   "stale",
-  { remote },
-  Effect.fn(function* ({ remote }) {
-    yield* runClusterAction({ _tag: "Stale" }, remote);
+  {},
+  Effect.fn(function* () {
+    yield* runClusterAction({ _tag: "Stale" });
   }),
 ).pipe(
   Command.withDescription(
@@ -220,15 +172,11 @@ const drop = Command.make(
       Argument.variadic(),
     ),
     yes: Flag.Boolean("yes").pipe(Flag.withDescription("Drop without asking")),
-    remote,
   },
-  Effect.fn(function* ({ app, databases, yes, remote }) {
+  Effect.fn(function* ({ app, databases, yes }) {
     const what = databases.length === 0 ? `every dev database of ${app}` : databases.join(", ");
-    yield* confirm(
-      `Drop ${what}${remote ? " on the platform dev server" : ""}, with the data?`,
-      yes,
-    );
-    yield* runClusterAction({ _tag: "Drop", app, databases }, remote);
+    yield* confirm(`Drop ${what}, with the data?`, yes);
+    yield* runClusterAction({ _tag: "Drop", app, databases });
   }),
 ).pipe(
   Command.withDescription(
@@ -239,7 +187,7 @@ const drop = Command.make(
 /** The `db` command under `ops dev`. */
 export const db = Command.make("db").pipe(
   Command.withDescription("Dev databases and local Valkey for cartridge apps"),
-  Command.withSubcommands([up, reset, test, list, psql, importApp, stale, drop]),
+  Command.withSubcommands([up, reset, test, list, psql, stale, drop]),
 );
 
 /** The `dev` command under `ops`. */
@@ -297,15 +245,10 @@ const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
   return started;
 });
 
-/** Runs a cluster-wide action here, or on the platform's dev server through the control host. */
+/** Runs a cluster-wide action in the local cluster. */
 const runClusterAction = Effect.fn("devdb.runClusterAction")(function* (
   action: DevDbClusterAction,
-  onPlatform: boolean,
 ) {
-  if (onPlatform) {
-    yield* (yield* Remote).run({ command: "dev-db-cluster", action });
-    return;
-  }
   const { cluster } = yield* startCluster([]);
   yield* runDevDbClusterAction(action, cluster.adminLayer);
 });
