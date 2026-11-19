@@ -14,6 +14,7 @@ import {
   type CreatedResourceState,
   isResourceState,
   type PersistedState,
+  State,
   type StateService,
   type UpdatedResourceState,
 } from "alchemy/State";
@@ -46,29 +47,83 @@ export class MissingState extends S.TaggedError<MissingState>()("MissingState", 
 
 /** Every stage of the stack, read once for all the sections that need the state. */
 export const readStages = Effect.fn("DeployedStages.read")(function* (state: StateService) {
-  const stack = Package.stack;
   return yield* Effect.forEach(
-    yield* state.listStages(stack),
-    (stage) =>
-      state.list({ stack, stage }).pipe(
-        Effect.flatMap(
-          Effect.forEach((fqn) =>
-            state.get({ stack, stage, fqn }).pipe(Effect.map((record) => ({ fqn, record }))),
-          ),
-        ),
-        Effect.map((read): DeployedStage => {
-          const records = new Map<string, Deployed>();
-          const pending = new Set<string>();
-          for (const { fqn, record } of read) {
-            if (isDeployed(record)) records.set(fqn, record);
-            else pending.add(fqn);
-          }
-          return { stage, records, pending };
-        }),
-      ),
+    yield* state.listStages(Package.stack),
+    (stage) => readStage(state, stage),
     { concurrency: 4 },
   );
 });
+
+/** One stage's records from the Alchemy state of this host. */
+export const readStageHere = Effect.fn("DeployedStages.readHere")(function* (stage: string) {
+  const state = yield* yield* State;
+  return yield* readStage(state, stage);
+});
+
+/** One stage's records; a stage with none yields a `DeployedStage` with no records. */
+export const readStage = (state: StateService, stage: string) => {
+  const stack = Package.stack;
+  return state.list({ stack, stage }).pipe(
+    Effect.flatMap(
+      Effect.forEach((fqn) =>
+        state.get({ stack, stage, fqn }).pipe(Effect.map((record) => ({ fqn, record }))),
+      ),
+    ),
+    Effect.map((read): DeployedStage => {
+      const records = new Map<string, Deployed>();
+      const pending = new Set<string>();
+      for (const { fqn, record } of read) {
+        if (isDeployed(record)) records.set(fqn, record);
+        else pending.add(fqn);
+      }
+      return { stage, records, pending };
+    }),
+  );
+};
+
+/** Refused when a stage has no finished record, so no deploy of it has completed. */
+export class NothingDeployed extends S.TaggedError<NothingDeployed>()("NothingDeployed", {
+  stage: S.String,
+}) {
+  override get message() {
+    return `Alchemy state has no deployed resource in stage ${this.stage}; deploy it first`;
+  }
+}
+
+/**
+ * The names of the Nomad jobs a stage runs, sorted: what its deploys created, for a live or a
+ * staged stage alike. Fails with NothingDeployed for a stage with no finished record.
+ */
+export const jobNames = (stage: DeployedStage) =>
+  requireDeployed(stage).pipe(
+    Effect.flatMap(() =>
+      Effect.forEach(ofType(stage, "Nomad.Job"), (record) =>
+        S.decodeUnknownEffect(DeployedJobName)(record).pipe(Effect.map(({ props }) => props.name)),
+      ),
+    ),
+    Effect.map((names) => names.toSorted()),
+  );
+
+/** A database a stage deployed: its name, its server, and the role of its migration login. */
+export type DeployedDatabase = typeof DeployedDatabaseProps.Type;
+
+/**
+ * The databases a stage deployed, under the names the stage gave them (a staged copy's are not
+ * the live app's). Fails with NothingDeployed for a stage with no finished record.
+ */
+export const databases = (stage: DeployedStage) =>
+  requireDeployed(stage).pipe(
+    Effect.flatMap(() =>
+      Effect.forEach(ofType(stage, "Postgres.Database"), (record) =>
+        S.decodeUnknownEffect(DeployedPostgres)(record).pipe(Effect.map(({ props }) => props)),
+      ),
+    ),
+  );
+
+const requireDeployed = (stage: DeployedStage): Effect.Effect<DeployedStage, NothingDeployed> =>
+  stage.records.size === 0
+    ? Effect.fail(new NothingDeployed({ stage: stage.stage }))
+    : Effect.succeed(stage);
 
 /**
  * Where each job answers: `https://<host>/` for each public route, and the Tailscale Serve
@@ -167,6 +222,13 @@ const DeployedJob = S.Struct({
     connections: S.optionalKey(S.Array(S.Struct({ service: S.String }))),
   }),
 });
+const DeployedJobName = S.Struct({ props: S.Struct({ name: S.String }) });
+const DeployedDatabaseProps = S.Struct({
+  name: S.String,
+  server: S.String,
+  migrationCredentialRole: S.String,
+});
+const DeployedPostgres = S.Struct({ props: DeployedDatabaseProps });
 const DeployedServe = S.Struct({ attr: S.Struct({ url: S.String }) });
 const DeployedDashboard = S.Struct({
   props: S.Struct({

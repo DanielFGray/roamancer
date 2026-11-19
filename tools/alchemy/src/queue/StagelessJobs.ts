@@ -4,6 +4,7 @@
  */
 import { Array as Arr, Console, Effect, Option } from "effect";
 import * as Cartridge from "../Cartridge.ts";
+import * as DeployedStages from "../DeployedStages.ts";
 import * as Deployments from "../Deployments.ts";
 import * as FleetStatus from "../FleetStatus.ts";
 import { Nomad } from "../Nomad.ts";
@@ -24,38 +25,36 @@ export const listDeployments = Effect.fn("queue.listDeployments")(function* (nam
 });
 
 /**
- * Each service's three newest allocations and their task states. For `<app>-staged` the
- * services are the app's, under their staged job names.
+ * Each job's three newest allocations and their task states. The jobs are the ones the stage's
+ * own Alchemy state holds, so a staged copy that was never released, or that differs from the
+ * live app's cartridge, reads the same way as a live stage.
  */
 export const status = Effect.fn("queue.status")(function* (name: string) {
-  const cartridge = yield* Cartridge.resolveLive(Package.root, name);
-  const suffix = Option.isSome(Cartridge.baseName(name)) ? Cartridge.stagedSuffix : "";
+  const jobs = yield* DeployedStages.jobNames(yield* DeployedStages.readStageHere(name));
   const nomad = yield* Nomad;
-  yield* Effect.forEach(
-    cartridge.services.map((service) => `${service.name}${suffix}`),
-    (job) =>
-      nomad.allocations(job).pipe(
-        Effect.flatMap((allocations) =>
-          Console.log(
-            [
-              job,
-              ...(allocations.length === 0 ? ["  no allocations"] : []),
-              ...Arr.sort(allocations, TaskLog.newestFirst)
-                .slice(0, 3)
-                .map((allocation) => {
-                  const tasks = Object.entries(allocation.TaskStates ?? {})
-                    .map(
-                      ([task, state]) =>
-                        `${task}=${state.State}${state.Failed ? " (failed)" : ""}` +
-                        (state.Restarts > 0 ? ` restarts=${state.Restarts}` : ""),
-                    )
-                    .join(" ");
-                  return `  ${allocation.ID.slice(0, 8)} v${allocation.JobVersion} ${allocation.ClientStatus} ${tasks}`;
-                }),
-            ].join("\n"),
-          ),
+  yield* Effect.forEach(jobs, (job) =>
+    nomad.allocations(job).pipe(
+      Effect.flatMap((allocations) =>
+        Console.log(
+          [
+            job,
+            ...(allocations.length === 0 ? ["  no allocations"] : []),
+            ...Arr.sort(allocations, TaskLog.newestFirst)
+              .slice(0, 3)
+              .map((allocation) => {
+                const tasks = Object.entries(allocation.TaskStates ?? {})
+                  .map(
+                    ([task, state]) =>
+                      `${task}=${state.State}${state.Failed ? " (failed)" : ""}` +
+                      (state.Restarts > 0 ? ` restarts=${state.Restarts}` : ""),
+                  )
+                  .join(" ");
+                return `  ${allocation.ID.slice(0, 8)} v${allocation.JobVersion} ${allocation.ClientStatus} ${tasks}`;
+              }),
+          ].join("\n"),
         ),
       ),
+    ),
   );
 });
 

@@ -19,13 +19,11 @@ import * as S from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import * as Cartridge from "./Cartridge.ts";
+import * as DeployedStages from "./DeployedStages.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
-import * as Package from "./Package.ts";
 import { loginCredentialPath, serverLocation } from "./PostgresDatabase.ts";
 import type { DbQuerySubmit } from "./queue/Schema.ts";
-import { credentialRole } from "./Workload.ts";
 
 /** A statement or a lock wait longer than these is cancelled; the job runs against live data. */
 const statementTimeout = "1min";
@@ -37,15 +35,17 @@ export class DbQueryError extends S.TaggedError<DbQueryError>()("DbQueryError", 
 
 /** The job body: print each result row as one JSON object per line. */
 export const dbQueryJob = Effect.fn("DbQuery.job")(function* (submit: DbQuerySubmit) {
-  const entries = yield* stageDatabases(submit.stage);
+  const entries = yield* DeployedStages.databases(
+    yield* DeployedStages.readStageHere(submit.stage),
+  );
   const entry = yield* chooseDatabase(submit.stage, entries, submit.database);
-  const location = yield* serverLocation(Cartridge.postgresAdmin(entry).server, yield* Nomad);
-  const role = credentialRole(submit.stage, entry.database, "migration");
+  const location = yield* serverLocation(entry.server, yield* Nomad);
+  const role = entry.migrationCredentialRole;
   const login = yield* (yield* OpenBao).postgresLogin(loginCredentialPath(role)).pipe(
     Effect.mapError(
       () =>
         new DbQueryError({
-          message: `OpenBao gave no login for ${role}; is ${submit.stage}'s database '${entry.database}' deployed?`,
+          message: `OpenBao gave no login for ${role}; is ${submit.stage}'s database '${entry.name}' deployed?`,
         }),
     ),
   );
@@ -55,7 +55,7 @@ export const dbQueryJob = Effect.fn("DbQuery.job")(function* (submit: DbQuerySub
         PgClient.makeClient({
           host: location.Address,
           port: location.Port,
-          database: entry.database,
+          database: entry.name,
           username: login.username,
           password: login.password,
           applicationName: "ops-db-query",
@@ -72,24 +72,6 @@ export const renderRow = (row: object) =>
   JSON.stringify(row, (_key, value: unknown) =>
     typeof value === "bigint" ? value.toString() : value,
   );
-
-/**
- * The databases `stage` declares. A staged copy (`<app>-staged`) has no cartridge of its own:
- * the stack derives it from the app's at deploy time (alchemy.run.ts), so its databases are
- * the app's under the copy's names, never the live ones.
- */
-const stageDatabases = (stage: string) =>
-  Option.match(Cartridge.baseName(stage), {
-    onNone: () =>
-      Effect.map(Cartridge.resolve(Package.root, stage), (cartridge) => cartridge.postgres),
-    onSome: (app) =>
-      Effect.map(Cartridge.resolve(Package.root, app), (cartridge) =>
-        cartridge.postgres.map((entry) => ({
-          ...entry,
-          database: Cartridge.instanceDatabaseName(app, "staged", entry.database),
-        })),
-      ),
-  });
 
 /** Run `statement` read-only and roll it back; the seam the integration test drives. */
 export const runReadOnly = Effect.fn("DbQuery.runReadOnly")(
@@ -109,18 +91,18 @@ export const runReadOnly = Effect.fn("DbQuery.runReadOnly")(
 
 const chooseDatabase = (
   stage: string,
-  entries: ReadonlyArray<Cartridge.PostgresEntry>,
+  entries: ReadonlyArray<DeployedStages.DeployedDatabase>,
   database: string | null,
 ) => {
-  const names = entries.map((entry) => entry.database).join(", ");
+  const names = entries.map((entry) => entry.name).join(", ");
   if (database !== null) {
     return Option.match(
-      Arr.findFirst(entries, (entry) => entry.database === database),
+      Arr.findFirst(entries, (entry) => entry.name === database),
       {
         onNone: () =>
           Effect.fail(
             new DbQueryError({
-              message: `${stage} declares no database '${database}'; it declares: ${names || "none"}`,
+              message: `${stage} has no deployed database '${database}'; it has: ${names || "none"}`,
             }),
           ),
         onSome: Effect.succeed,
@@ -133,8 +115,8 @@ const chooseDatabase = (
     new DbQueryError({
       message:
         only === undefined
-          ? `${stage} declares no database`
-          : `${stage} declares ${entries.length} databases (${names}); pass --database`,
+          ? `${stage} has no deployed database`
+          : `${stage} has ${entries.length} databases (${names}); pass --database`,
     }),
   );
 };
