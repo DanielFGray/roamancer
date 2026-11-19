@@ -2,7 +2,7 @@
  * `alchemy-runner job run <id>`: claim the reserved row, run the submitted command, store
  * the exit code. Does not start the next job — ExecStopPost (`job finished`) does that.
  */
-import { Config, Effect, FileSystem, Option, Schema as S } from "effect";
+import { Config, Effect, FileSystem, Option, Path, Schema as S } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { JobNotFound, JobNotStarting, LoginRequired } from "./Errors.ts";
 import type { Paths } from "./Paths.ts";
@@ -25,7 +25,7 @@ export type Execute = (
 ) => Effect.Effect<
   void,
   LoginRequired | JobExit | JobCommandError,
-  FileSystem.FileSystem | ChildProcessSpawner | Store
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner | Store
 >;
 
 /** The `ops login` token the front end stored; fails with "run ops login" when there is none. */

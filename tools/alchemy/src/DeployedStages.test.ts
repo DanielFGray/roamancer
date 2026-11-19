@@ -9,7 +9,16 @@ import {
   type ResourceState,
 } from "alchemy/State";
 import { dashboardResourceId, serveResourceId } from "./Compose.ts";
-import { connections, dashboards, endpoints, readStages } from "./DeployedStages.ts";
+import {
+  connections,
+  dashboards,
+  databases,
+  endpoints,
+  jobNames,
+  NothingDeployed,
+  readStage,
+  readStages,
+} from "./DeployedStages.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import * as Package from "./Package.ts";
 import { type AppRelease, appRows, type Endpoint } from "./fleet/Snapshot.ts";
@@ -308,5 +317,106 @@ describe("appRows", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("what a stage deployed", () => {
+  const database = (name: string, stage: string) =>
+    created(
+      `database-${name}`,
+      "Postgres.Database",
+      {
+        name,
+        server: "postgres",
+        migrationCredentialRole: `${stage}.${name}.migration`,
+      },
+      {},
+    );
+
+  const readOne = <A, E>(
+    stages: Record<string, ReadonlyArray<ResourceState>>,
+    stage: string,
+    section: (found: Effect.Success<ReturnType<typeof readStage>>) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      InMemoryService({
+        [Package.stack]: Object.fromEntries(
+          Object.entries(stages).map(([name, records]) => [
+            name,
+            Object.fromEntries(records.map((record) => [record.fqn, record])),
+          ]),
+        ),
+      }).pipe(
+        Effect.flatMap((state) => readStage(state, stage)),
+        Effect.flatMap(section),
+      ),
+    );
+
+  it("reads a stage that only ever ran as a staged copy, with no app stage in the state", async () => {
+    const stages = {
+      "rfchat-staged": [
+        job("rfchat-web-staged", []),
+        job("rfchat-api-staged", []),
+        database("rfchat_staged", "rfchat-staged"),
+      ],
+    };
+    assert.deepEqual(await readOne(stages, "rfchat-staged", jobNames), [
+      "rfchat-api-staged",
+      "rfchat-web-staged",
+    ]);
+    assert.deepEqual(await readOne(stages, "rfchat-staged", databases), [
+      {
+        name: "rfchat_staged",
+        server: "postgres",
+        migrationCredentialRole: "rfchat-staged.rfchat_staged.migration",
+      },
+    ]);
+  });
+
+  it("gives each stage its own jobs and databases when the staged copy differs from the live app", async () => {
+    const stages = {
+      giglist: [job("giglist-api", []), database("giglist", "giglist")],
+      "giglist-staged": [
+        job("giglist-api-staged", []),
+        job("giglist-worker-staged", []),
+        database("giglist_staged", "giglist-staged"),
+        database("giglist_staged_reports", "giglist-staged"),
+      ],
+    };
+    assert.deepEqual(await readOne(stages, "giglist", jobNames), ["giglist-api"]);
+    assert.deepEqual(
+      (await readOne(stages, "giglist", databases)).map((entry) => entry.name),
+      ["giglist"],
+    );
+    assert.deepEqual(await readOne(stages, "giglist-staged", jobNames), [
+      "giglist-api-staged",
+      "giglist-worker-staged",
+    ]);
+    assert.deepEqual(
+      (await readOne(stages, "giglist-staged", databases)).map((entry) => entry.name),
+      ["giglist_staged", "giglist_staged_reports"],
+    );
+  });
+
+  it("ignores a job that a deploy is still creating", async () => {
+    const stages = {
+      "giglist-staged": [job("giglist-api-staged", []), creating(job("giglist-worker-staged", []))],
+    };
+    assert.deepEqual(await readOne(stages, "giglist-staged", jobNames), ["giglist-api-staged"]);
+  });
+
+  it("says a stage has nothing deployed when the state has no finished record of it", async () => {
+    const stages = { "giglist-staged": [creating(job("giglist-api-staged", []))] };
+    for (const stage of ["giglist-staged", "unknown"]) {
+      await assert.rejects(readOne(stages, stage, jobNames), NothingDeployed);
+      await assert.rejects(readOne(stages, stage, databases), {
+        message: `Alchemy state has no deployed resource in stage ${stage}; deploy it first`,
+      });
+    }
+  });
+
+  it("gives a deployed stage with no database an empty list", async () => {
+    const stages = { giglist: [job("giglist-api", [])] };
+    assert.deepEqual(await readOne(stages, "giglist", databases), []);
   });
 });

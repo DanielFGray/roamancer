@@ -142,10 +142,18 @@ const readOnlyNomad = (file: string) =>
     ),
   );
 
-/** OpenBao, Nomad, Deployments and the build services over `env`, for a job's body. */
+/** OpenBao, Nomad, Deployments, the Alchemy state and the build services over `env`, for a job's body. */
 const jobServices = (env: Record<string, string>) =>
   Layer.mergeAll(BuildStoreLive.layer, RegistryLive.layer).pipe(
-    Layer.provideMerge(Layer.mergeAll(OpenBao.layer, NomadLive.layer(), Deployments.layer())),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        OpenBao.layer,
+        NomadLive.layer(),
+        Deployments.layer(),
+        // The working directory's .alchemy/state, which the runner's deploys write.
+        Alchemy.localState(),
+      ),
+    ),
     Layer.provideMerge(FetchHttpClient.layer),
     Layer.provideMerge(
       ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord(env), {

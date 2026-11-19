@@ -9,7 +9,6 @@ import {
   PlatformCartridge,
   expand,
   resolve,
-  resolveLive,
   kvKeys,
   missingSecrets,
   decodeFile,
@@ -911,27 +910,6 @@ describe("cartridge v2", () => {
 
     it("refuses an app with neither", async () => {
       await assert.rejects(run(resolve(root, "giglist")), { message: /no recorded deployment/ });
-    });
-
-    it("gives a staged name the live app's cartridge, from the app's recorded deployment", async () => {
-      const found = await run(
-        Effect.gen(function* () {
-          const deployments = yield* Deployments.Deployments;
-          const cartridge = readFileSync(giglistFile, "utf8");
-          yield* deployments.record({ name: "giglist", origin: "o", revision: "r", cartridge });
-          return yield* resolveLive(root, "giglist-staged");
-        }),
-      );
-      assert.equal(found.name, "giglist");
-    });
-
-    it("tells a staged name with no recorded app to push develop, and a live name to push main", async () => {
-      await assert.rejects(run(resolveLive(root, "giglist-staged")), {
-        message: /repository's develop first/,
-      });
-      await assert.rejects(run(resolveLive(root, "giglist")), {
-        message: /repository's main first/,
-      });
     });
   });
 
