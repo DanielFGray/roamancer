@@ -111,7 +111,12 @@ const seed = (server: { readonly port: number }) => {
      CREATE INDEX items_label_trgm ON items USING gin (label gin_trgm_ops);
      CREATE TABLE ids (id text NOT NULL, made uuid DEFAULT uuid_generate_v4());
      INSERT INTO ids (id) SELECT id_encode(n) FROM generate_series(1, 7) n;
-     GRANT SELECT ON items TO shop_visitor`,
+     GRANT SELECT ON items TO shop_visitor;
+     CREATE TABLE vault (id int PRIMARY KEY, pw bytea NOT NULL, nonce bytea NOT NULL, boxed bytea NOT NULL);
+     INSERT INTO vault
+       SELECT 1, pgsodium.crypto_pwhash_str('open sesame'::bytea), n,
+              pgsodium.crypto_secretbox('the secret'::bytea, n, ${vaultKey})
+       FROM (SELECT pgsodium.crypto_secretbox_noncegen() AS n) AS x`,
   );
   psql(
     server,
@@ -119,6 +124,9 @@ const seed = (server: { readonly port: number }) => {
     "CREATE TABLE posts (id serial PRIMARY KEY, body text); INSERT INTO posts (body) SELECT md5(n::text) FROM generate_series(1, 40) n",
   );
 };
+
+/** pgsodium has no server key on the platform (no shared_preload_libraries), so the caller keys values. */
+const vaultKey = "decode(repeat('0b', 32), 'hex')";
 
 const hostLayer = (state: {
   readonly serving: Ref.Ref<{ readonly port: number }>;
@@ -188,6 +196,25 @@ describe("postgres upgrade", { skip }, () => {
       for (const extension of extensions)
         assert.ok(names.includes(extension), `${database}: ${extension}`);
     }
+    // pgsodium values written on 17 read on 18: a stored password hash verifies and a secretbox
+    // opens with the caller's key. The platform sets no pgsodium server key, so nothing else
+    // can be lost.
+    assert.equal(
+      psql(
+        newServer,
+        "shop",
+        "SELECT pgsodium.crypto_pwhash_str_verify(pw, 'open sesame'::bytea) FROM vault",
+      ),
+      "t",
+    );
+    assert.equal(
+      psql(
+        newServer,
+        "shop",
+        `SELECT convert_from(pgsodium.crypto_secretbox_open(boxed, nonce, ${vaultKey}), 'UTF8') FROM vault`,
+      ),
+      "the secret",
+    );
     // The role keeps its password hash, so the app's stored login still works on the new major.
     const login = spawnSync(
       "psql",

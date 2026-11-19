@@ -127,7 +127,7 @@ jobs.
 | Every host | Nomad client, rootless Podman, Tailscale, OpenSSH, git | `nixos/modules/base.nix`, `nomad-node.nix` |
 | Control host (cynic) | Nomad server, OpenBao, image registry (`registry.cluster:5000`), cluster CA, Alchemy job runner (`bun`), restic backups | `nixos/cynic/` |
 | Ingress host (atheist) | Caddy for static sites, restic backups | `nixos/atheist/`, `nixos/modules/static-sites.nix` |
-| Nomad job | PostgreSQL 17 (Nix-built image with pg_hashids, pgTAP, pgvector, pgsodium), Valkey | `tools/alchemy/platform/data` |
+| Nomad job | PostgreSQL (major in `tools/alchemy/platform/data/postgres.json`; Nix-built image with pg_hashids, pgTAP, pgvector, pgsodium), Valkey | `tools/alchemy/platform/data` |
 | Nomad job | Traefik | `tools/alchemy/platform/ingress` |
 | Nomad job | OpenObserve, OpenTelemetry Collector (one per node) | `tools/alchemy/platform/observability` |
 

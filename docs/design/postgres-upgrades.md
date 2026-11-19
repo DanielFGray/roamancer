@@ -32,7 +32,7 @@ The job reads the major the server answers with (the old major) and the major th
 2. **Extension check.** Start a one-off job of the new image that lists its extension files. Fail, changing nothing, when a database uses an extension that the new image lacks.
 3. **Stop the apps.** Save each app job's Nomad spec to the dump folder, then stop every service job whose `alchemy.stage` is not a platform stage, live and staged. Apps stop so no write reaches the old cluster after the dump.
 4. **Dump.** `pg_dumpall` from the old server into `/var/lib/alchemy/postgres-upgrades` (mode 0700; the file holds password hashes). The job fails unless the file ends with the dump's completion marker.
-5. **Point at the new major.** Deploy the `platform-data` stage with `POSTGRES_MAJOR=<new>`. Nomad starts the new image on `postgres-data-<new>`, which is empty, so the image initialises it.
+5. **Point at the new major.** Deploy the `platform-data` stage with the new major named as an argument of the deploy (`planOrDeploy`'s `postgresMajor`). Nomad starts the new image on `postgres-data-<new>`, which is empty, so the image initialises it.
 6. **Restore.** `psql` replays the dump. The job fails on any `ERROR` except `role "postgres" already exists`, which every fresh cluster prints.
 7. **Verify.** Read the inventory again. Every role, database, extension name and table row count must match. An extension's version may differ, because a newer image ships newer extension versions and the dump creates each extension at the image's default version; the job prints each change.
 8. **Start the apps** from the saved specs. Delete the dump.
@@ -41,13 +41,17 @@ The job reads the major the server answers with (the old major) and the major th
 
 A failure before step 5 changes nothing but the stopped apps: the job starts them again.
 
-A failure at step 5 or later deploys `platform-data` with `POSTGRES_MAJOR=<old>`, which points the job back at the old folder. The job reads the old inventory to show the old cluster is serving, starts the apps, keeps the dump file for diagnosis, and fails with the reason. The old folder was never written, so nothing is lost.
+A failure at step 5 or later deploys `platform-data` naming the old major, which points the job back at the old folder. The job reads the old inventory to show the old cluster is serving, starts the apps, keeps the dump file for diagnosis, and fails with the reason. The old folder was never written, so nothing is lost.
 
 If the rollback itself fails, the job fails with both errors and does not start the apps. The saved specs stay in the dump folder. Start from the runbook's recovery section.
 
 ### The deploy window
 
-After `postgres.json` names the new major, a plain deploy of `platform-data` would start the new image on an empty folder next to apps that expect their data. A queued `deploy` of `platform-data` therefore fails while the running Postgres job mounts another volume than the setting's, unless the job names `POSTGRES_MAJOR` (the upgrade job does). The error tells the operator to run `ops postgres upgrade`. A first deploy, with no Postgres job, passes.
+After `postgres.json` names the new major, a plain deploy of `platform-data` would start the new image on an empty folder next to apps that expect their data. Every deploy of a stage goes through `planOrDeploy` (queued deploys, rollbacks, reconcile, the upgrade job), and `planOrDeploy` fails a deploy of `platform-data` while the running Postgres job mounts the volume of another major than `postgres.json` names. The volume `postgres-data`, which the job mounts until its first upgrade, counts as major 17. Only the upgrade job passes a major to `planOrDeploy`, and that skips the check. A first deploy, with no Postgres job, passes. The error tells the operator to run `ops postgres upgrade`. A person who runs `alchemy deploy` by hand on the host is outside the queue and outside this guard.
+
+### `POSTGRES_MAJOR`
+
+The Alchemy child process cannot receive an argument, so the chosen major reaches `PostgresMajor.render` through the environment variable `POSTGRES_MAJOR`. `planOrDeploy` is the only code that sets it, and only from the major the upgrade job names. It drops a value that arrives in its own environment, and `runAlchemy` does not pass on one from the runner's environment.
 
 ## `forget`
 
@@ -63,7 +67,7 @@ The folder stays and the host volume stays declared. Remove the old major from `
 
 - **Dump and restore, not `pg_upgrade`.** The old folder stays untouched, so the way back is a deploy, not a restore from backup. `pg_upgrade` needs both majors' binaries in one container and changes the old folder when it links files.
 - **Apps stop for the whole upgrade.** The downtime is the dump plus the restore. The platform's data is small (a few hundred megabytes at the time of writing), so the window is minutes.
-- **`POSTGRES_MAJOR` is an environment override, not a second setting.** It exists only so the job can deploy a major that the file does not name, which the rollback needs when the file already names the new major.
+- **The upgrade job deploys a major the file may not name.** The rollback needs it when the file already names the new major; see `POSTGRES_MAJOR` above.
 - **Row counts, not checksums.** An exact `count(*)` of every table catches a dropped table or a cut-short restore. It does not compare cell values; the dump is text from the server's own `pg_dumpall`.
 
 ## Known limits

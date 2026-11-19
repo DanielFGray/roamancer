@@ -82,7 +82,7 @@ export class PostgresHost extends Context.Service<
 >()("alchemy/PostgresHost") {
   /** The host's own services; `deploy` runs Alchemy on the platform's data stage with `env`. */
   static readonly layerDeploying = (
-    deploy: (env: Record<string, string>) => Effect.Effect<void, JobCommandError>,
+    deploy: (major: number) => Effect.Effect<void, JobCommandError>,
   ) => Layer.effect(PostgresHost, makeHost(deploy));
 }
 
@@ -203,18 +203,20 @@ export const forget = Effect.fn("PostgresUpgrade.forget")(function* (major: numb
  */
 export const requireUpgraded = Effect.fn("PostgresUpgrade.requireUpgraded")(function* () {
   const setting = yield* PostgresMajor.readSetting(Package.root);
-  const wanted = PostgresMajor.dataVolume(yield* PostgresMajor.chosenMajor(setting));
   const mounted = yield* deployedVolume(yield* Nomad);
-  if (Option.isSome(mounted) && mounted.value !== wanted) {
+  if (
+    Option.isSome(mounted) &&
+    !Option.contains(PostgresMajor.volumeMajor(mounted.value), setting.major)
+  ) {
     return yield* new JobCommandError({
-      message: `the Postgres job mounts ${mounted.value}, and this deploy would mount ${wanted}, an empty folder. Run \`ops postgres upgrade\` to move the data.`,
+      message: `the Postgres job mounts ${mounted.value}, and this deploy would mount ${PostgresMajor.dataVolume(setting.major)}, an empty folder. Run \`ops postgres upgrade\` to move the data.`,
     });
   }
 });
 
 // --- the host: Nomad, OpenBao and Alchemy ----------------------------------------------------
 
-const makeHost = (deploy: (env: Record<string, string>) => Effect.Effect<void, JobCommandError>) =>
+const makeHost = (deploy: (major: number) => Effect.Effect<void, JobCommandError>) =>
   Effect.gen(function* () {
     const nomad = yield* Nomad;
     const bao = yield* OpenBao;
@@ -233,7 +235,7 @@ const makeHost = (deploy: (env: Record<string, string>) => Effect.Effect<void, J
         extensionsOf(nomad, setting, major).pipe(Effect.provideService(Nomad, nomad)),
       stopApps: stopApps(nomad),
       startApps: startApps(nomad),
-      pointAt: (major) => deploy({ POSTGRES_MAJOR: String(major) }),
+      pointAt: deploy,
     });
   });
 
@@ -294,7 +296,7 @@ export const appJobs = (
     ),
   );
 
-const stopApps = (nomad: typeof Nomad.Service) =>
+export const stopApps = (nomad: typeof Nomad.Service) =>
   Effect.gen(function* () {
     const running = (yield* nomad.jobs()).filter((job) => job.Status !== "dead");
     const specs = (yield* Effect.forEach(running, (job) => nomad.jobSpec(job.ID))).flatMap(
@@ -305,7 +307,7 @@ const stopApps = (nomad: typeof Nomad.Service) =>
     return apps;
   }).pipe(Effect.mapError(messageOf("stop the app jobs")));
 
-const startApps = (nomad: typeof Nomad.Service) => (apps: ReadonlyArray<StoppedApp>) =>
+export const startApps = (nomad: typeof Nomad.Service) => (apps: ReadonlyArray<StoppedApp>) =>
   Effect.forEach(apps, (app) =>
     nomad
       .registerBatch(app.spec)

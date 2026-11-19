@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { ConfigProvider, Effect } from "effect";
-import { dataVolume, majorsOf, readSetting, render } from "./PostgresMajor.ts";
+import { ConfigProvider, Effect, Option } from "effect";
+import { dataVolume, majorsOf, readSetting, render, volumeMajor } from "./PostgresMajor.ts";
 
 const setting = {
   major: 18,
@@ -61,6 +61,12 @@ describe("PostgresMajor", () => {
       /no entry for the running major 19/,
     );
     writeFileSync(join(root, "platform/data/postgres.json"), JSON.stringify(setting));
+  });
+
+  it("reads the major a volume holds, the unversioned legacy volume being 17", () => {
+    assert.deepEqual(volumeMajor("postgres-data"), Option.some(17));
+    assert.deepEqual(volumeMajor("postgres-data-18"), Option.some(18));
+    assert.deepEqual(volumeMajor("valkey-data"), Option.none());
   });
 
   it("names one volume per major and lists majors oldest first", () => {

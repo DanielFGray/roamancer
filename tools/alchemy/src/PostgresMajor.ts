@@ -45,6 +45,15 @@ export const readSetting = Effect.fn("PostgresMajor.readSetting")(function* (roo
 /** The Nomad host volume, and with it the data folder, of one major. */
 export const dataVolume = (major: number) => `postgres-data-${major}`;
 
+/**
+ * The major whose cluster a volume holds. The unversioned `postgres-data` held 17 before
+ * volumes carried a major (nixos/cynic/nomad.nix).
+ */
+export const volumeMajor = (volume: string) =>
+  volume === "postgres-data"
+    ? Option.some(17)
+    : Option.fromNullishOr(/^postgres-data-([0-9]{2})$/.exec(volume)?.[1]).pipe(Option.map(Number));
+
 /** The image of one major, or none when the setting does not list it. */
 export const imageOf = (setting: PostgresSetting, major: number) =>
   Option.fromNullishOr(setting.images[String(major)]);

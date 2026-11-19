@@ -33,18 +33,33 @@ in
   # when the folder is renamed. Delete this service after the upgrade that follows the move.
   systemd.services.postgres-data-legacy-folder = {
     description = "Rename the unversioned Postgres data folder to its major";
+    # requiredBy: when the move fails, Nomad does not start, so no job can start a new cluster
+    # in the folder the alias volume names.
     wantedBy = [ "multi-user.target" ];
+    requiredBy = [ "nomad.service" ];
     before = [ "nomad.service" ];
     after = [ "systemd-tmpfiles-setup.service" ];
     serviceConfig.Type = "oneshot";
+    # The unit fails, so the alias host volume never points at an empty folder, whenever the
+    # move should happen and cannot: a cluster in both folders, or tmpfiles' folder holding
+    # something. The job mounts the folder at /var/lib/postgresql/data and PGDATA is its
+    # pgdata subfolder (tools/alchemy/platform/data/cartridge.json), so a cluster shows as
+    # <folder>/pgdata/PG_VERSION.
     script = ''
+      set -eu
       legacy=${legacyFolder}
       versioned=${postgres.folder 17}
-      if [ -d "$legacy" ] && [ ! -e "$versioned/pgdata/PG_VERSION" ]; then
-        # tmpfiles may have made the versioned folder empty; rmdir fails on one that holds data.
-        rmdir "$versioned" 2>/dev/null || true
-        [ -e "$versioned" ] || mv "$legacy" "$versioned"
+      [ -d "$legacy" ] || exit 0
+      if [ -e "$versioned/pgdata/PG_VERSION" ]; then
+        echo "clusters in both $legacy and $versioned; move one by hand" >&2
+        exit 1
       fi
+      if [ -e "$versioned" ]; then
+        # tmpfiles made it empty; rmdir fails, so the unit fails, on one that holds anything.
+        rmdir "$versioned"
+      fi
+      mv "$legacy" "$versioned"
+      [ -e "$versioned/pgdata/PG_VERSION" ] || { echo "no cluster in $versioned after the move" >&2; exit 1; }
     '';
   };
 
