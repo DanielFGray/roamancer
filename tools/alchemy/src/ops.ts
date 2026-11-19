@@ -14,6 +14,7 @@ import { OpsError, route } from "./Exec.ts";
 import { HostName, image, install, rebuild } from "./Nixos.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
 import { commands as retireCommands } from "./AppRetirement.ts";
+import { commands as postgresCommands } from "./PostgresCommands.ts";
 import { commands as signoffCommands } from "./Signoff.ts";
 import { commands as promoteCommands } from "./Promote.ts";
 import { commands as stageCommands } from "./stage.ts";
@@ -84,6 +85,7 @@ const ops = Command.make("ops").pipe(
     ...promoteCommands,
     ...repoCommands,
     ...retireCommands,
+    ...postgresCommands,
     ...devCommands,
     secret,
     rebuildCommand,

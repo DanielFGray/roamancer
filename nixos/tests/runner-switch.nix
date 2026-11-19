@@ -2,7 +2,7 @@
 # profile, who may move it, the polkit rule, the switch socket, the switch source, and what
 # a later activation does to the profile. The VM has no network, so it cannot build a
 # commit; it moves the profile to a second runner package that its closure holds instead.
-{ pkgs, site, package }:
+{ pkgs, site, package, postgres }:
 let
   # The same tree with another recorded commit: a different store path.
   other = package.override { revision = "c0ffee0000000000000000000000000000000000"; };
@@ -10,7 +10,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "runner-switch";
-  node.specialArgs = { inherit site; };
+  node.specialArgs = { inherit site postgres; };
 
   nodes.control = { lib, ... }: {
     imports = [ ../modules/alchemy-runner.nix ];

@@ -10,7 +10,8 @@ import type { AllocationSummary, JobSnapshot } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
 import { decodeRequest } from "./queue/Protocol.ts";
 import { RetireSubmit } from "./queue/Schema.ts";
-import { retire, wipeScript, wipesOf } from "./Retire.ts";
+import { retire, wipesOf } from "./Retire.ts";
+import { wipeScript } from "./VolumeWipe.ts";
 import { unusedNomad } from "./testing/unused.ts";
 
 const service = (name: string, image: string, volume: string) => ({

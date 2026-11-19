@@ -6,7 +6,7 @@
       "_tag": "PostgresServer",
       "service": {
         "name": "postgres",
-        "image": "registry.cluster:5000/platform-postgres@sha256:33fc66a01536893076e5432932e9e62004b40ca7ea2bfd84d753cd0aa76d2d29",
+        "image": "{{postgres.image}}",
         "hostPort": 5432,
         "containerPort": 5432,
         "healthCheck": {
@@ -16,7 +16,7 @@
         "memoryMB": 512,
         "networkMode": "bridge",
         "storage": {
-          "volume": "postgres-data",
+          "volume": "{{postgres.volume}}",
           "mountPath": "/var/lib/postgresql/data"
         },
         "environment": [

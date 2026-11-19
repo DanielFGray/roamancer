@@ -10,9 +10,16 @@
 # the operator scripts; the tokens live in root-owned runtime files under
 # /var/lib/nomad-acl.
 
-{ config, lib, pkgs, site, ... }:
+{ config, lib, pkgs, site, postgres, ... }:
 
 let
+  # One host volume per Postgres major (nomad.nix); the job that runs a major mounts its volume.
+  postgresVolumePolicies = lib.concatMapStrings (major: ''
+    host_volume "${postgres.volume major}" {
+      capabilities = ["mount-readwrite"]
+    }
+
+  '') postgres.majors;
   credentialDir = "/var/lib/nomad-acl";
   operatorName = site.operator.name;
 
@@ -38,6 +45,7 @@ let
       capabilities = ["mount-readwrite"]
     }
 
+    ${postgresVolumePolicies}# The name the running job mounts until the first upgrade (nomad.nix).
     host_volume "postgres-data" {
       capabilities = ["mount-readwrite"]
     }

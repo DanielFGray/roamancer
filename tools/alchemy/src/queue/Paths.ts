@@ -13,6 +13,8 @@ export type Paths = {
    * repository (src/Repositories.ts).
    */
   readonly repositories: string;
+  /** Where a Postgres upgrade keeps its dump, the only copy of the data off the data folders. */
+  readonly postgresUpgrades: string;
 };
 
 export const production: Paths = {
@@ -21,6 +23,7 @@ export const production: Paths = {
   tokenFile: "/run/alchemy/openbao.token",
   spool: "/var/lib/alchemy/builds",
   repositories: "/srv/git",
+  postgresUpgrades: "/var/lib/alchemy/postgres-upgrades",
 };
 
 /** Paths rooted under `root` (a temp directory in tests). */
@@ -30,6 +33,7 @@ export const under = (root: string): Paths => ({
   tokenFile: `${root}/openbao.token`,
   spool: `${root}/builds`,
   repositories: `${root}/repositories`,
+  postgresUpgrades: `${root}/postgres-upgrades`,
 });
 
 /** The spool file of the upload `spool` names. */

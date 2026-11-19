@@ -844,7 +844,6 @@ describe("cartridge v2", () => {
   const committed = [
     ["../platform/observability/cartridge.json", PlatformCartridge],
     ["../platform/ingress/cartridge.json", PlatformCartridge],
-    ["../platform/data/cartridge.json", PlatformCartridge],
     ["../platform/builds/cartridge.json", PlatformCartridge],
     ["../examples/app-needs/cartridge.json", AppCartridge],
     ["../examples/apps/giglist/cartridge.json", AppCartridge],
@@ -883,6 +882,20 @@ describe("cartridge v2", () => {
     it("finds a platform cartridge by its name, not its folder", async () => {
       const found = await run(resolve(root, "platform-data"));
       assert.equal(found.name, "platform-data");
+    });
+
+    it("gives the platform's Postgres the image and data volume of the running major", async () => {
+      const setting = JSON.parse(readFileSync(join(root, "platform/data/postgres.json"), "utf8"));
+      const found = await run(resolve(root, "platform-data"));
+      const postgres = found.servers.find((server) => server.service.name === "postgres");
+      assert.equal(postgres?.service.image, setting.images[String(setting.major)]);
+      assert.equal(postgres?.service.storage?.volume, `postgres-data-${setting.major}`);
+    });
+
+    it("gives it the major POSTGRES_MAJOR names, which the upgrade's pointing back deploys", async () => {
+      const found = await run(resolve(root, "platform-data"), { POSTGRES_MAJOR: "17" });
+      const postgres = found.servers.find((server) => server.service.name === "postgres");
+      assert.equal(postgres?.service.storage?.volume, "postgres-data-17");
     });
 
     it("reads an app from the file ops sent", async () => {

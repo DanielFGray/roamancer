@@ -42,6 +42,7 @@ import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
+import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Retire from "./Retire.ts";
 import * as StagedExec from "./StagedExec.ts";
 import { Nomad } from "./Nomad.ts";
@@ -621,6 +622,12 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* StagedExec.exec(submit, job.id);
         case "retire":
           return yield* Retire.retire(submit.app, job.id);
+        case "postgres-upgrade":
+          return yield* postgresUpgradeJob(job.id, jobEnv);
+        case "postgres-forget":
+          return yield* PostgresUpgrade.forget(submit.major, job.id).pipe(
+            Effect.provide(postgresHostLayer(jobEnv)),
+          );
         case "build":
           return yield* buildJob(submit, job.id);
         case "db-query":
@@ -659,6 +666,15 @@ const runStageJob = Effect.fn("runStageJob")(function* (
   switch (submit.command) {
     case "plan":
     case "deploy":
+      // A deploy that names a major is the upgrade job's own; any other would start the new
+      // major on an empty folder.
+      if (
+        submit.command === "deploy" &&
+        submit.stage === platformDataStage &&
+        env["POSTGRES_MAJOR"] === undefined
+      ) {
+        yield* PostgresUpgrade.requireUpgraded();
+      }
       return yield* planOrDeploy(submit.command, submit.stage, env);
     case "destroy":
     case "drift":
@@ -704,6 +720,32 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
     yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
   }
 });
+
+const platformDataStage = "platform-data";
+
+/** The host's Postgres services, deploying the data stage through this runner's own deploy. */
+const postgresHostLayer = (env: Record<string, string>) =>
+  Layer.unwrap(
+    Effect.context<
+      ChildProcessSpawner | Deployments.Deployments | FileSystem.FileSystem | Nomad | OpenBao
+    >().pipe(
+      Effect.map((services) =>
+        PostgresUpgrade.PostgresHost.layerDeploying((major) =>
+          planOrDeploy("deploy", platformDataStage, { ...env, ...major }).pipe(
+            Effect.provide(services),
+            Effect.mapError(
+              (error) => new QueueRun.JobCommandError({ message: String(error.message) }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const postgresUpgradeJob = (jobId: number, env: Record<string, string>) =>
+  PostgresUpgrade.upgrade({ jobId, directory: QueuePaths.production.postgresUpgrades }).pipe(
+    Effect.provide(postgresHostLayer(env)),
+  );
 
 export const mapQueuedFailure = <
   A,

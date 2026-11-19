@@ -7,6 +7,8 @@ import * as S from "effect/Schema";
 import { expand, Cartridge } from "./Cartridge.ts";
 import { compose } from "./Compose.ts";
 import { Job } from "./Job.ts";
+import { NodeFileSystem } from "@effect/platform-node";
+import * as PostgresMajor from "./PostgresMajor.ts";
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import { GeneratedSecretProps } from "./GeneratedSecret.ts";
@@ -18,6 +20,16 @@ const readCartridge = (rel: string) => {
   const path = fileURLToPath(new URL(rel, import.meta.url));
   const contents = readFileSync(path, "utf8");
   return S.decodeUnknownSync(Cartridge)(JSON.parse(contents));
+};
+
+/** The platform data cartridge with its Postgres tokens filled from platform/data/postgres.json. */
+const renderedPlatformData = async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const text = readFileSync(`${root}/platform/data/cartridge.json`, "utf8");
+  const rendered = await Effect.runPromise(
+    PostgresMajor.render(root, text).pipe(Effect.provide(NodeFileSystem.layer)),
+  );
+  return S.decodeUnknownSync(Cartridge)(JSON.parse(rendered));
 };
 
 const makeConstructors = () => {
@@ -392,7 +404,7 @@ describe("Compose", () => {
   });
 
   it("gives platform/data server jobs one admin KvSecret each", async () => {
-    const cartridge = readCartridge("../platform/data/cartridge.json");
+    const cartridge = await renderedPlatformData();
     const { constructors, nomadJobCalls, generatedSecretCalls } = makeConstructors();
 
     await Effect.runPromise(compose(expand(cartridge), constructors));

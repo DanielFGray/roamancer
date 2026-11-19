@@ -1,7 +1,9 @@
-{ pkgs }:
+# The platform image of one Postgres major. flake.nix builds one per major named in
+# tools/alchemy/platform/data/postgres.json.
+{ pkgs, major }:
 let
   inherit (pkgs) lib;
-  postgresql = pkgs.postgresql_17;
+  postgresql = pkgs."postgresql_${toString major}";
 
   # callPackage binds postgresqlBuildExtension to this postgresql.
   pg_hashids = postgresql.pkgs.callPackage ({ postgresqlBuildExtension }: postgresqlBuildExtension (finalAttrs: {
@@ -65,8 +67,9 @@ let
 in
 pkgs.dockerTools.buildLayeredImage {
   name = "platform-postgres";
-  tag = "17";
-  contents = [ server start pkgs.bashInteractive pkgs.coreutils ];
+  tag = toString major;
+  # findutils: `ops postgres forget` empties a data folder with find (src/VolumeWipe.ts).
+  contents = [ server start pkgs.bashInteractive pkgs.coreutils pkgs.findutils ];
   fakeRootCommands = ''
     mkdir -p etc tmp run/postgresql
     chmod 1777 tmp
