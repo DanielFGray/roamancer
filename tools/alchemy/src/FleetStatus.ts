@@ -340,12 +340,18 @@ const count = (job: JobListItem, key: string) =>
 
 type TaskReservation = NonNullable<PlacedAllocation["AllocatedResources"]>["Tasks"][string];
 
+// A task in state "dead" has exited and holds no memory or CPU: a prestart task such as a
+// migration finishes before the main task starts, so counting it overstates the node's use.
 const reserved = (
   allocations: ReadonlyArray<PlacedAllocation>,
   amount: (task: TaskReservation) => number,
 ) =>
   allocations
-    .flatMap((allocation) => Object.values(allocation.AllocatedResources?.Tasks ?? {}))
+    .flatMap((allocation) =>
+      Object.entries(allocation.AllocatedResources?.Tasks ?? {})
+        .filter(([name]) => allocation.TaskStates?.[name]?.State !== "dead")
+        .map(([, task]) => task),
+    )
     .reduce((sum, task) => sum + amount(task), 0);
 
 /** The snapshot as text for a terminal: a line per job, then a line per node. */
