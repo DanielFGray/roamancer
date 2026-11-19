@@ -321,7 +321,7 @@ const acceptDigest = Effect.fn("acceptDigest")(function* (request: BuildRequest,
  * reads the job's output; empty when Nomad names no failure.
  */
 export const placementFailure = (evaluations: ReadonlyArray<Evaluation>): string => {
-  const failed = evaluations.find((evaluation) => evaluation.FailedTGAllocs !== null);
+  const failed = evaluations.find((evaluation) => evaluation.FailedTGAllocs != null);
   if (failed?.FailedTGAllocs == null) return "";
   return Object.entries(failed.FailedTGAllocs)
     .flatMap(([group, placement]) => [

@@ -175,7 +175,7 @@ export const withDependencies = (
 
 /** The reasons in a job's newest evaluation that failed to place allocations. */
 export const blockedBy = (evaluations: ReadonlyArray<Evaluation>): ReadonlyArray<string> =>
-  Arr.head(evaluations.filter((evaluation) => evaluation.FailedTGAllocs !== null)).pipe(
+  Arr.head(evaluations.filter((evaluation) => evaluation.FailedTGAllocs != null)).pipe(
     Option.map((evaluation) =>
       Object.values(evaluation.FailedTGAllocs ?? {}).flatMap((failed) => [
         ...Object.entries(failed.ConstraintFiltered ?? {}).map(

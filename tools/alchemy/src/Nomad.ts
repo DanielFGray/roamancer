@@ -178,7 +178,8 @@ const FailedPlacement = S.Struct({
 
 export const EvaluationSchema = S.Struct({
   Status: S.String,
-  FailedTGAllocs: S.NullOr(S.Record(S.String, FailedPlacement)),
+  // Nomad omits the key when an evaluation placed everything.
+  FailedTGAllocs: S.optionalKey(S.NullOr(S.Record(S.String, FailedPlacement))),
 });
 export type Evaluation = typeof EvaluationSchema.Type;
 
