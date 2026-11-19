@@ -1044,6 +1044,66 @@ describe("queue migration", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("opens a database holding rows of a removed kind and exec rows queued before --task", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      // A v1 database holding rows as an older runner wrote them; opening it runs every migration.
+      const seeded = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `
+          const { Database } = require("bun:sqlite");
+          const db = new Database(${JSON.stringify(paths.database)});
+          db.run(\`
+            CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL);
+            INSERT INTO schema_migrations (version) VALUES (1);
+            CREATE TABLE jobs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              command TEXT NOT NULL,
+              payload TEXT NOT NULL,
+              state TEXT NOT NULL,
+              exit_code INTEGER,
+              created_at TEXT NOT NULL,
+              started_at TEXT,
+              finished_at TEXT
+            );
+          \`);
+          const insert = db.prepare("INSERT INTO jobs (command, payload, state, created_at) VALUES (?, ?, 'running', '2026-11-18 00:00:00')");
+          insert.run("dev-db-cluster", JSON.stringify({ command: "dev-db-cluster", action: { _tag: "Stale" } }));
+          insert.run("exec", JSON.stringify({ command: "exec", stage: "shop-staged", job: "shop-staged", argv: ["true"] }));
+          db.close();
+          `,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(seeded.status, 0, seeded.stderr);
+      await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          const listed = yield* store.list();
+          assert.deepEqual(
+            listed.map((job) => job.submit),
+            [
+              {
+                command: "exec",
+                stage: "shop-staged",
+                job: "shop-staged",
+                task: null,
+                argv: ["true"],
+              },
+            ],
+          );
+          yield* store.recoverInterrupted();
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("queue plan gate", () => {

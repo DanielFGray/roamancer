@@ -709,4 +709,16 @@ const migrations: ReadonlyArray<
   // `dev-db` was a job until dev databases moved to the workstation. Its rows record one-time
   // provisioning, and the schema can no longer decode them.
   (sql) => sql`DELETE FROM jobs WHERE command = 'dev-db'`,
+
+  // `dev-db-cluster` was a job until the platform's dev Postgres server was destroyed. Its rows
+  // record actions on that server, and the schema can no longer decode them.
+  (sql) => sql`DELETE FROM jobs WHERE command = 'dev-db-cluster'`,
+
+  // An exec job names the task it clones; a job queued before always cloned `server`, which
+  // a null task means.
+  (sql) => sql`
+    UPDATE jobs
+    SET payload = json_set(payload, '$.task', json('null'))
+    WHERE command = 'exec' AND json_type(payload, '$.task') IS NULL
+  `,
 ];
