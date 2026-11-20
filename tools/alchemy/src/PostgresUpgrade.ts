@@ -32,7 +32,6 @@ import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import { taskEvents, untilEnded } from "./BatchRun.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Package from "./Package.ts";
@@ -69,10 +68,6 @@ export class PostgresHost extends Context.Service<
     readonly endpoint: Effect.Effect<Endpoint, JobCommandError>;
     /** The data volume the deployed Postgres job mounts; none when the job does not exist. */
     readonly mountedVolume: Effect.Effect<Option.Option<string>, JobCommandError>;
-    /** The extensions the image of `major` ships. */
-    readonly availableExtensions: (
-      major: number,
-    ) => Effect.Effect<ReadonlySet<string>, JobCommandError>;
     /** Removes every running service job of an app stage, live or staged, and returns them. */
     readonly stopApps: Effect.Effect<ReadonlyArray<StoppedApp>, JobCommandError>;
     readonly startApps: (apps: ReadonlyArray<StoppedApp>) => Effect.Effect<void, JobCommandError>;
@@ -108,10 +103,6 @@ export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
   }
   yield* Console.log(`Upgrading Postgres ${current} to ${target}.`);
 
-  const used = yield* inventory(old);
-  const available = yield* host.availableExtensions(target);
-  yield* requireExtensions(used, available, target);
-
   // The dump holds every password hash, so only the runner's user may read it.
   yield* fs
     .makeDirectory(input.directory, { recursive: true, mode: 0o700 })
@@ -135,6 +126,9 @@ export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
     yield* host.pointAt(target);
     const next = yield* host.endpoint;
     yield* waitUntilReady(next);
+    // The new server is the one authority on what it can create: ask it before the restore,
+    // while its folder is still empty and the old one untouched.
+    yield* requireExtensions(before, yield* availableExtensions(next), target);
     yield* restoreCluster(next, dumpFile);
     const after = yield* inventory(next);
     const differences = compareInventories(before, after);
@@ -231,8 +225,6 @@ const makeHost = (deploy: (major: number) => Effect.Effect<void, JobCommandError
         return { host: location.Address, port: location.Port, password };
       }).pipe(Effect.mapError(messageOf("find the Postgres server"))),
       mountedVolume: deployedVolume(nomad),
-      availableExtensions: (major) =>
-        extensionsOf(nomad, setting, major).pipe(Effect.provideService(Nomad, nomad)),
       stopApps: stopApps(nomad),
       startApps: startApps(nomad),
       pointAt: deploy,
@@ -324,77 +316,6 @@ export const startApps = (nomad: typeof Nomad.Service) => (apps: ReadonlyArray<S
           );
     }),
   );
-
-const extensionsTask = "extensions";
-
-/** The batch job that lists the extension control files an image holds, one name per line. */
-export const extensionsJobSpec = (nomadJob: string, image: string) => ({
-  ID: nomadJob,
-  Name: nomadJob,
-  Type: "batch",
-  Datacenters: ["dc1"],
-  TaskGroups: [
-    {
-      Name: extensionsTask,
-      Count: 1,
-      RestartPolicy: { Attempts: 0, Mode: "fail" },
-      ReschedulePolicy: { Attempts: 0, Unlimited: false },
-      Tasks: [
-        {
-          Name: extensionsTask,
-          Driver: "podman",
-          // `entrypoint` replaces the image's entrypoint, which would start a server.
-          Config: { image, entrypoint: ["/bin/bash", "-c", listExtensionsScript] },
-          Resources: { CPU: 100, MemoryMB: 64 },
-        },
-      ],
-    },
-  ],
-});
-
-// Nomad reads `${...}` in a task's driver config as its own interpolation, so the shell's
-// parameter expansions are written `$${...}`; Nomad hands the task a single `$`.
-const listExtensionsScript =
-  'for file in /nix/store/*/share/postgresql/extension/*.control; do name=$${file##*/}; echo "$${name%.control}"; done';
-
-const extensionsOf = Effect.fn("PostgresUpgrade.extensionsOf")(
-  function* (nomad: typeof Nomad.Service, setting: PostgresMajor.PostgresSetting, major: number) {
-    const image = yield* Option.match(PostgresMajor.imageOf(setting, major), {
-      onNone: () =>
-        Effect.fail(
-          new JobCommandError({ message: `postgres.json lists no image for Postgres ${major}.` }),
-        ),
-      onSome: Effect.succeed,
-    });
-    const nomadJob = `postgres-extensions-${major}`;
-    yield* nomad.stop(nomadJob).pipe(Effect.ignore);
-    const lines = yield* nomad.registerBatch(extensionsJobSpec(nomadJob, image)).pipe(
-      Effect.andThen(untilEnded(nomadJob, "3 minutes")),
-      Effect.flatMap((allocation) =>
-        allocation.ClientStatus === "complete"
-          ? nomad
-              .logs(allocation.ID, extensionsTask, "stdout", 64 * 1024)
-              .pipe(Effect.mapError(messageOf("read the extension list")))
-          : Effect.fail(
-              new JobCommandError({
-                message: [
-                  `${nomadJob} (${image}) ended ${allocation.ClientStatus}. Nomad's task events:`,
-                  ...taskEvents(allocation, extensionsTask),
-                ].join("\n"),
-              }),
-            ),
-      ),
-      Effect.ensuring(nomad.stop(nomadJob).pipe(Effect.ignore)),
-    );
-    return new Set(
-      lines
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== ""),
-    );
-  },
-  Effect.mapError(messageOf("list the extensions of the new image")),
-);
 
 // --- what the databases hold ----------------------------------------------------------------
 
@@ -534,7 +455,20 @@ const describe = (found: Inventory) =>
     )
     .join(", ")}.`;
 
-/** Fails, naming each extension, when a database uses one the new image does not ship. */
+/** The extensions a server can create: those whose files its image ships. */
+const availableExtensions = (endpoint: Endpoint) =>
+  onDatabase(
+    endpoint,
+    "postgres",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly name: string }>`
+        SELECT name FROM pg_available_extensions`;
+      return new Set(rows.map((row) => row.name));
+    }),
+  );
+
+/** Fails, naming each extension, when a database uses one the new server cannot create. */
 const requireExtensions = Effect.fn("PostgresUpgrade.requireExtensions")(function* (
   used: Inventory,
   available: ReadonlySet<string>,
@@ -542,12 +476,12 @@ const requireExtensions = Effect.fn("PostgresUpgrade.requireExtensions")(functio
 ) {
   const missing = used.databases.flatMap((database) =>
     database.extensions
-      .filter((extension) => extension.name !== "plpgsql" && !available.has(extension.name))
+      .filter((extension) => !available.has(extension.name))
       .map((extension) => `${database.name}: ${extension.name}`),
   );
   if (missing.length > 0) {
     return yield* new JobCommandError({
-      message: `the Postgres ${target} image lacks extensions that databases use:\n${missing.join("\n")}`,
+      message: `Postgres ${target} cannot create extensions that databases use:\n${missing.join("\n")}`,
     });
   }
 });

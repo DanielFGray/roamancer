@@ -139,7 +139,6 @@ const hostLayer = (state: {
       setting: { major: NEW, images: { [OLD]: platformImage(OLD), [NEW]: platformImage(NEW) } },
       endpoint: Ref.get(state.serving).pipe(Effect.map(endpointOf)),
       mountedVolume: Effect.succeed(Option.some(`postgres-data-${NEW}`)),
-      availableExtensions: () => Effect.succeed(new Set(extensions)),
       stopApps: Effect.sync(() => {
         state.calls.push("stop apps");
         return [{ id: "shop", spec: { ID: "shop" } }] satisfies ReadonlyArray<StoppedApp>;
@@ -366,7 +365,6 @@ describe("postgres forget", () => {
         setting: { major: NEW, images: { [OLD]: platformImage(OLD), [NEW]: platformImage(NEW) } },
         endpoint: Effect.die("forget does not connect"),
         mountedVolume: Effect.succeed(mounted),
-        availableExtensions: () => Effect.die("forget does not list extensions"),
         stopApps: Effect.die("forget does not stop apps"),
         startApps: () => Effect.die("forget does not start apps"),
         pointAt: () => Effect.die("forget does not deploy"),

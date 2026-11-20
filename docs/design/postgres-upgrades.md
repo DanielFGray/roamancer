@@ -28,20 +28,20 @@ A major's data folder is never shared with another major, so a new major starts 
 
 The job reads the major the server answers with (the old major) and the major the setting names (the new major). It stops without a change when they are equal, or when the new one is older.
 
-1. **Inventory.** Read the roles, the databases, each database's extensions and the exact row count of every table.
-2. **Extension check.** Start a one-off job of the new image that lists its extension files. Fail, changing nothing, when a database uses an extension that the new image lacks.
-3. **Stop the apps.** Save each app job's Nomad spec to the dump folder, then stop every service job whose `alchemy.stage` is not a platform stage, live and staged. Apps stop so no write reaches the old cluster after the dump.
-4. **Dump.** `pg_dumpall` from the old server into `/var/lib/alchemy/postgres-upgrades` (mode 0700; the file holds password hashes). The job fails unless the file ends with the dump's completion marker.
-5. **Point at the new major.** Deploy the `platform-data` stage with the new major named as an argument of the deploy (`planOrDeploy`'s `postgresMajor`). Nomad starts the new image on `postgres-data-<new>`, which is empty, so the image initialises it.
+1. **Stop the apps.** Save each app job's Nomad spec to the dump folder, then stop every service job whose `alchemy.stage` is not a platform stage, live and staged. Apps stop so no write reaches the old cluster after the dump.
+2. **Inventory.** With the apps stopped, read the roles, the databases, each database's extensions and the exact row count of every table.
+3. **Dump.** `pg_dumpall` from the old server into `/var/lib/alchemy/postgres-upgrades` (mode 0700; the file holds password hashes). The job fails unless the file ends with the dump's completion marker.
+4. **Point at the new major.** Deploy the `platform-data` stage with the new major named as an argument of the deploy (`planOrDeploy`'s `postgresMajor`). Nomad starts the new image on `postgres-data-<new>`, which is empty, so the image initialises it.
+5. **Extension check.** Ask the new server for `pg_available_extensions`. Fail, before the restore, when a database uses an extension the new server cannot create. The answer comes from the server itself, so no separate job reads the image; a failure here rolls back like any later step.
 6. **Restore.** `psql` replays the dump. The job fails on any `ERROR` except `role "postgres" already exists`, which every fresh cluster prints.
 7. **Verify.** Read the inventory again. Every role, database, extension name and table row count must match. An extension's version may differ, because a newer image ships newer extension versions and the dump creates each extension at the image's default version; the job prints each change.
 8. **Start the apps** from the saved specs. Delete the dump.
 
 ### Failure
 
-A failure before step 5 changes nothing but the stopped apps: the job starts them again.
+A failure before step 4 changes nothing but the stopped apps: the job starts them again.
 
-A failure at step 5 or later deploys `platform-data` naming the old major, which points the job back at the old folder. The job reads the old inventory to show the old cluster is serving, starts the apps, keeps the dump file for diagnosis, and fails with the reason. The old folder was never written, so nothing is lost.
+A failure at step 4 or later deploys `platform-data` naming the old major, which points the job back at the old folder. The job reads the old inventory to show the old cluster is serving, starts the apps, keeps the dump file for diagnosis, and fails with the reason. The old folder was never written, so nothing is lost.
 
 If the rollback itself fails, the job fails with both errors and does not start the apps. The saved specs stay in the dump folder. Start from the runbook's recovery section.
 
@@ -72,6 +72,6 @@ The folder stays and the host volume stays declared. Remove the old major from `
 
 ## Known limits
 
-- A third-party extension that the new Nix build does not support fails the extension check in step 2, before any change.
+- A third-party extension that the new Nix build does not support fails the extension check in step 5, before the restore; the job points back at the old major and starts the apps.
 - Extensions installed outside `CREATE EXTENSION` (for instance extension tables whose data the extension does not register for dumping) are counted only if they register for dumping.
 - The image of a new major needs a registry push before the upgrade: `ops image postgres-image-<major>`, then the printed reference goes into `images`.
