@@ -2,6 +2,6 @@
   "major": 17,
   "images": {
     "17": "registry.cluster:5000/platform-postgres@sha256:33fc66a01536893076e5432932e9e62004b40ca7ea2bfd84d753cd0aa76d2d29",
-    "18": "registry.cluster:5000/platform-postgres:18"
+    "18": "registry.cluster:5000/platform-postgres@sha256:ec454e5fc97ab6e4e87c0868ebd71eaf9dc735f6b370730e4f874e510b2865f9"
   }
 }

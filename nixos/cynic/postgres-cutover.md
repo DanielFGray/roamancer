@@ -19,10 +19,10 @@ Run `ops` commands on the workstation, in a checkout of the commit the step name
 
 `ops image` does not use cynic's Nix. It builds the flake output from the committed `HEAD` of the checkout in a `nixos/nix` container on the workstation, pushes the image to `registry.cluster:5000` and prints `registry.cluster:5000/platform-postgres@sha256:…`.
 
-In the branch checkout:
+In the branch checkout, with that checkout's own `ops` (the `ops` on PATH runs the main checkout, which has no `postgres-image-18` until the branch is merged):
 
 ```sh
-ops image postgres-image-18
+bun tools/alchemy/src/ops.ts image postgres-image-18
 ```
 
 Put the printed reference in `tools/alchemy/platform/data/postgres.json` as `images."18"`, and commit it on the branch. Leave `major` at 17. Nothing live changes.
