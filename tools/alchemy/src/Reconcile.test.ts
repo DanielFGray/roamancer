@@ -1,15 +1,16 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, type FileSystem, Layer, Option } from "effect";
+import { Effect, type FileSystem, Layer, Option, Redacted } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
 import { Nomad, type AllocationSummary } from "./Nomad.ts";
 import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } from "./Reconcile.ts";
+import { PushTimeout } from "./Mirror.ts";
 import { liveRef } from "./Signoff.ts";
 import { Registry } from "./Registry.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
@@ -131,7 +132,12 @@ const harness = () => {
     deployed: [] as Array<{ stage: string; env: Record<string, string>; cartridge: string }>,
     registered: 0,
   };
-  const knobs = { token: true, deployFails: false, registryDigest: Option.some(digest) };
+  const knobs = {
+    token: true,
+    deployFails: false,
+    registryDigest: Option.some(digest),
+    mirrorKeyMissing: false,
+  };
   const allocation: AllocationSummary = {
     ID: "alloc-1",
     TaskGroup: "build",
@@ -165,6 +171,11 @@ const harness = () => {
     repositories: repo.repositories,
     site: { registry: "registry.cluster:5000", registryCaDir: "/var/lib/registry-ca" },
     tokenValid: Effect.sync(() => knobs.token),
+    // A local remote ignores the key; only its absence matters to these tests.
+    mirrorKey: () =>
+      knobs.mirrorKeyMissing
+        ? Effect.fail({ _tag: "OpenBaoError", message: "no key at platform/data/mirror/shop" })
+        : Effect.succeed(Redacted.make("unused key")),
     stage: (command, stage, env) =>
       command === "plan"
         ? Effect.sync(() => void calls.planned.push(stage))
@@ -206,6 +217,12 @@ const harness = () => {
         return row;
       }),
     );
+  const mirror = (stage = "shop") =>
+    run(
+      Effect.gen(function* () {
+        return Option.getOrNull(yield* (yield* Store).getMirror(stage));
+      }),
+    );
   const signOff = (tree: string, commit: string) =>
     run(
       Effect.gen(function* () {
@@ -225,6 +242,7 @@ const harness = () => {
     reconcile,
     status,
     signOff,
+    mirror,
     deps,
     run,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -516,6 +534,189 @@ describe("reconcileStage", () => {
       const result = await h.reconcile();
       assert.equal(result._tag, "Failure");
       assert.match((await h.status()).detail, /cartridge is 'blog', not 'shop'/);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe("GitHub mirror", () => {
+  /** A bare repository that stands for the app's GitHub repository, set as the `github` remote. */
+  const github = (h: ReturnType<typeof harness>) => {
+    const path = join(h.repo.root, "github.git");
+    h.repo.git("init", "--bare", "--quiet", "-b", "main", path);
+    // As `ops repo mirror` sets it: a URL and no fetch refspec.
+    h.repo.git("-C", h.repo.repo, "config", "remote.github.url", path);
+    return {
+      path,
+      head: (branch = "main") =>
+        spawnSync("git", ["-C", path, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
+          encoding: "utf8",
+        }).stdout.trim(),
+    };
+  };
+  const shipped = (h: ReturnType<typeof harness>, message: string, branch = "main") => {
+    const pushed = h.repo.push(
+      message,
+      { "cartridge.json": cartridge("registry.cluster:5000/shop"), "n.txt": message },
+      branch,
+    );
+    return h.signOff(pushed.tree, pushed.commit).then(() => pushed);
+  };
+
+  it("force-pushes the released commit from a repository the runner cannot write", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      // A commit only GitHub has, as a merge on GitHub would leave.
+      h.repo.git("checkout", "--quiet", "--orphan", "elsewhere");
+      h.repo.git("commit", "--quiet", "--allow-empty", "-m", "only on GitHub");
+      h.repo.git("push", "--quiet", remote.path, "HEAD:refs/heads/main");
+      h.repo.git("checkout", "--quiet", "-B", "main");
+      const released = await shipped(h, "one");
+      spawnSync("chmod", ["-R", "a-w", h.repo.repo]);
+      try {
+        assert.equal((await h.reconcile())._tag, "Success");
+        assert.equal(remote.head(), released.commit);
+        assert.deepEqual(
+          [(await h.mirror())?.status, (await h.mirror())?.pushedCommit],
+          ["pushed", released.commit],
+        );
+      } finally {
+        spawnSync("chmod", ["-R", "u+w", h.repo.repo]);
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("pushes the deployed commit, not a newer head that waits for its signoff", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      const released = await shipped(h, "one");
+      assert.equal((await h.reconcile())._tag, "Success");
+      h.repo.push("two", { "n.txt": "two" });
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal((await h.status()).status, "waiting-signoff");
+      assert.equal(remote.head(), released.commit);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("keeps the last deployed commit on GitHub when a newer tree fails to deploy", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      const released = await shipped(h, "one");
+      assert.equal((await h.reconcile())._tag, "Success");
+      await shipped(h, "two");
+      h.knobs.deployFails = true;
+      assert.equal((await h.reconcile())._tag, "Failure");
+      const row = await h.status();
+      assert.equal(row.status, "failed");
+      assert.equal(row.deployedCommit, released.commit);
+      assert.equal(remote.head(), released.commit);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("records a failed push without failing the job, and pushes on the next run", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      const released = await shipped(h, "one");
+      h.knobs.mirrorKeyMissing = true;
+      assert.equal((await h.reconcile())._tag, "Success", "a mirror failure does not fail the job");
+      const failed = await h.mirror();
+      assert.equal(failed?.status, "failed");
+      assert.equal(failed?.pushedCommit, null);
+      assert.match(failed?.detail ?? "", /no key at platform\/data\/mirror\/shop/);
+      assert.equal(remote.head(), "");
+
+      h.knobs.mirrorKeyMissing = false;
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal((await h.status()).status, "released", "the tree was not deployed again");
+      assert.equal(h.calls.deployed.length, 1);
+      assert.equal((await h.mirror())?.status, "pushed");
+      assert.equal(remote.head(), released.commit);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("ends a push that hangs at its time limit, and the job and release stand", async () => {
+    const h = harness();
+    const remote = github(h);
+    const hook = join(remote.path, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nsleep 20\n");
+    chmodSync(hook, 0o755);
+    try {
+      const released = await shipped(h, "one");
+      const started = Date.now();
+      const result = await h.run(
+        reconcileStage("shop", h.deps()).pipe(
+          Effect.provide(PushTimeout.layer("500 millis")),
+          Effect.result,
+        ),
+      );
+      assert.ok(Date.now() - started < 15_000, "the push was stopped, not waited out");
+      assert.equal(result._tag, "Success");
+      assert.equal((await h.status()).status, "released");
+      assert.equal((await h.status()).deployedCommit, released.commit);
+      const failed = await h.mirror();
+      assert.equal(failed?.status, "failed");
+      assert.match(failed?.detail ?? "", /git push did not end within 500ms/);
+      assert.equal(remote.head(), "");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("catches up after the remote is added, and forgets the record when it goes", async () => {
+    const h = harness();
+    try {
+      const released = await shipped(h, "one");
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal(await h.mirror(), null, "no remote, no mirror");
+
+      const remote = github(h);
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal(remote.head(), released.commit, "no new deploy was needed");
+
+      h.repo.git("-C", h.repo.repo, "config", "--unset", "remote.github.url");
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal(await h.mirror(), null);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("pushes develop after a staged deploy, and no develop when the staged copy is off", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      const staged = await shipped(h, "one", "develop");
+      assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+      assert.equal(remote.head("develop"), staged.commit);
+      assert.equal(remote.head("main"), "", "main is not touched");
+
+      const off = h.repo.push(
+        "off",
+        {
+          "cartridge.json": JSON.stringify({
+            ...JSON.parse(cartridge("registry.cluster:5000/shop")),
+            stagedCopy: false,
+          }),
+        },
+        "develop",
+      );
+      await h.signOff(off.tree, off.commit);
+      assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+      assert.equal((await h.status("shop-staged")).status, "staging-off");
+      assert.equal(remote.head("develop"), staged.commit);
     } finally {
       h.cleanup();
     }

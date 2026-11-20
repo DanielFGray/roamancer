@@ -7,7 +7,7 @@
  * reason, so a failing node-stats read still shows the jobs.
  */
 import * as S from "effect/Schema";
-import { JobCommand, JobState, ReconcileStatus } from "../queue/Kinds.ts";
+import { JobCommand, JobState, MirrorStatus, ReconcileStatus } from "../queue/Kinds.ts";
 
 export const Health = S.Literals(["healthy", "degraded", "down", "stopped"]);
 export type Health = typeof Health.Type;
@@ -111,6 +111,16 @@ export const ReconcileOutcome = S.Struct({
 });
 export type ReconcileOutcome = typeof ReconcileOutcome.Type;
 
+/** What the GitHub mirror last did for one stage (docs/design/github-mirror.md). */
+export const MirrorOutcome = S.Struct({
+  stage: S.String,
+  status: MirrorStatus,
+  // One sentence: the commit and the GitHub repository, and why a push failed.
+  detail: S.String,
+  checkedAt: S.String,
+});
+export type MirrorOutcome = typeof MirrorOutcome.Type;
+
 /** A dashboard that Alchemy deployed to OpenObserve, and where it opens on the tailnet. */
 export const DashboardLink = S.Struct({ name: S.String, title: S.String, url: S.String });
 export type DashboardLink = typeof DashboardLink.Type;
@@ -206,6 +216,8 @@ export const Snapshot = S.Struct({
   runner: section(RunnerJob),
   // The last reconcile result of each stage of the apps with a repository on the control host.
   reconciles: section(ReconcileOutcome),
+  // The last push to GitHub of each mirrored stage.
+  mirrors: section(MirrorOutcome),
   // The deployed OpenObserve dashboards; the page links each job to its view of the job dashboard.
   dashboards: section(DashboardLink),
   // Where every deployed job answers, live and staged.

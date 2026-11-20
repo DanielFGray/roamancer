@@ -17,7 +17,13 @@ import {
   NewerDatabase,
   PlanStale,
 } from "./Errors.ts";
-import { JobCommand, JobState, ReconcileStatus, type JobState as JobStateT } from "./Kinds.ts";
+import {
+  JobCommand,
+  JobState,
+  MirrorStatus,
+  ReconcileStatus,
+  type JobState as JobStateT,
+} from "./Kinds.ts";
 import {
   JobSubmit,
   type DeploySubmit,
@@ -84,9 +90,36 @@ const ReconcileRow = S.Struct({
   tried_tree: S.NullOr(S.String),
   tried_commit: S.NullOr(S.String),
   tried_job: S.NullOr(S.Number),
+  deployed_commit: S.NullOr(S.String),
   status: ReconcileStatus,
   detail: S.String,
   checked_at: S.String,
+});
+
+const MirrorRow = S.Struct({
+  stage: S.String,
+  pushed_commit: S.NullOr(S.String),
+  status: MirrorStatus,
+  detail: S.String,
+  checked_at: S.String,
+});
+
+/** What the GitHub mirror last did for one stage (docs/design/github-mirror.md). */
+export type Mirror = {
+  readonly stage: string;
+  /** The last commit that reached GitHub; null before the first push succeeds. */
+  readonly pushedCommit: string | null;
+  readonly status: MirrorStatus;
+  readonly detail: string;
+  readonly checkedAt: string;
+};
+
+const toMirror = (row: typeof MirrorRow.Type): Mirror => ({
+  stage: row.stage,
+  pushedCommit: row.pushed_commit,
+  status: row.status,
+  detail: row.detail,
+  checkedAt: row.checked_at,
 });
 
 /**
@@ -103,6 +136,8 @@ export type Reconcile = {
   readonly triedCommit: string | null;
   /** The queue job of that try. */
   readonly triedJob: number | null;
+  /** The last commit reconcile deployed with success; a later failed try leaves it. */
+  readonly deployedCommit: string | null;
   /** The last outcome of any kind, with the sentence `ops dash` shows for it. */
   readonly status: ReconcileStatus;
   readonly detail: string;
@@ -116,6 +151,7 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
   triedTree: row.tried_tree,
   triedCommit: row.tried_commit,
   triedJob: row.tried_job,
+  deployedCommit: row.deployed_commit,
   status: row.status,
   detail: row.detail,
   checkedAt: row.checked_at,
@@ -465,11 +501,11 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     ) {
       yield* sql`
         INSERT INTO reconciles (
-          stage, seen_commit, seen_tree, tried_tree, tried_commit, tried_job,
+          stage, seen_commit, seen_tree, tried_tree, tried_commit, tried_job, deployed_commit,
           status, detail, checked_at
         ) VALUES (
           ${next.stage}, ${next.seenCommit}, ${next.seenTree}, ${next.triedTree},
-          ${next.triedCommit}, ${next.triedJob},
+          ${next.triedCommit}, ${next.triedJob}, ${next.deployedCommit},
           ${next.status}, ${next.detail}, ${sql.literal(nowSql)}
         )
         ON CONFLICT (stage) DO UPDATE SET
@@ -478,10 +514,41 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           tried_tree = excluded.tried_tree,
           tried_commit = excluded.tried_commit,
           tried_job = excluded.tried_job,
+          deployed_commit = excluded.deployed_commit,
           status = excluded.status,
           detail = excluded.detail,
           checked_at = excluded.checked_at
       `;
+    });
+
+    /** What the mirror last did for `stage`; none before its first push or after its remote went. */
+    const getMirror = Effect.fn("Store.getMirror")(function* (stage: string) {
+      const rows = yield* sql<typeof MirrorRow.Type>`SELECT * FROM mirrors WHERE stage = ${stage}`;
+      return Option.fromNullishOr(rows[0]).pipe(Option.map(toMirror));
+    });
+
+    /** Every stage the mirror pushes, by name. */
+    const listMirrors = Effect.fn("Store.listMirrors")(function* () {
+      const rows = yield* sql<typeof MirrorRow.Type>`SELECT * FROM mirrors ORDER BY stage`;
+      return rows.map(toMirror);
+    });
+
+    /** Replace the stage's mirror record; the store stamps `checkedAt`. */
+    const saveMirror = Effect.fn("Store.saveMirror")(function* (next: Omit<Mirror, "checkedAt">) {
+      yield* sql`
+        INSERT INTO mirrors (stage, pushed_commit, status, detail, checked_at)
+        VALUES (${next.stage}, ${next.pushedCommit}, ${next.status}, ${next.detail}, ${sql.literal(nowSql)})
+        ON CONFLICT (stage) DO UPDATE SET
+          pushed_commit = excluded.pushed_commit,
+          status = excluded.status,
+          detail = excluded.detail,
+          checked_at = excluded.checked_at
+      `;
+    });
+
+    /** Forget the stage's mirror record, as when its repository lost the `github` remote. */
+    const removeMirror = Effect.fn("Store.removeMirror")(function* (stage: string) {
+      yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
     });
     /**
      * Deploy gate: the named plan must be a succeeded plan of the same stage and
@@ -564,6 +631,10 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       getReconcile,
       listReconciles,
       saveReconcile,
+      getMirror,
+      listMirrors,
+      saveMirror,
+      removeMirror,
       requireFreshPlan,
     } as const;
   }),
@@ -721,4 +792,25 @@ const migrations: ReadonlyArray<
     SET payload = json_set(payload, '$.task', json('null'))
     WHERE command = 'exec' AND json_type(payload, '$.task') IS NULL
   `,
+
+  // The GitHub mirror (docs/design/github-mirror.md) pushes the last commit reconcile deployed.
+  // `tried_commit` moves on to a tree that fails, so the deployed commit has its own column; a
+  // stage whose last try succeeded deployed its tried commit. `mirrors` holds what reached GitHub.
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`ALTER TABLE reconciles ADD COLUMN deployed_commit TEXT`;
+      yield* sql`
+        UPDATE reconciles SET deployed_commit = tried_commit
+        WHERE status IN ('released', 'staged')
+      `;
+      yield* sql`
+        CREATE TABLE mirrors (
+          stage TEXT PRIMARY KEY NOT NULL,
+          pushed_commit TEXT,
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          checked_at TEXT NOT NULL
+        )
+      `;
+    }),
 ];

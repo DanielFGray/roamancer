@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import {
   ConfigProvider,
@@ -22,6 +22,7 @@ import * as Git from "./Git.ts";
 import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
 import { deployStage, forwarded } from "./Jobs.ts";
 import { retireApp } from "./AppRetirement.ts";
+import { commands as repoCommands } from "./AppRepository.ts";
 import { Remote } from "./Remote.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
@@ -214,6 +215,55 @@ describe("retireApp", () => {
   });
 });
 
+describe("repo mirror", () => {
+  const run = (args: ReadonlyArray<string>) =>
+    Command.runWith(repoCommands[0], { version: "test" })(["mirror", ...args]);
+  /** A fake host and GitHub: GitHub's main has one commit the host's main lacks. */
+  const reply = (line: string) => {
+    if (line.startsWith("ssh-keygen ")) {
+      const key = line.split(" -f ")[1] ?? "";
+      writeFileSync(key, "PRIVATE KEY\n");
+      writeFileSync(`${key}.pub`, "ssh-ed25519 PUBLIC\n");
+    }
+    if (line.includes("ls-remote --heads https://github.com/o/shop.git")) {
+      return "aaa\trefs/heads/main\n";
+    }
+    if (line.includes("ls-remote --heads ctl:")) return "bbb\trefs/heads/main\n";
+    if (line.includes(" log --oneline refs/github/main ^refs/host/main"))
+      return "aaa merged on GitHub\n";
+    if (line.includes("repos/o/shop/keys --jq")) return "11\n";
+    return "";
+  };
+
+  it("stores the new key before it deletes the older one, then sets the host's remote", async () => {
+    const { log, inputs, error } = await execute(
+      run(["shop", "https://github.com/o/shop", "--yes"]),
+      { output: reply },
+    );
+    assert.equal(error, undefined);
+    const at = (part: string) => log.findIndex((line) => line.includes(part));
+    assert.ok(at("deploy-key add") > at("repos/o/shop/keys --jq"));
+    assert.ok(at("secret set 'platform/data/mirror/shop' 'privateKey'") > at("deploy-key add"));
+    assert.ok(at("--method DELETE repos/o/shop/keys/11") > at("secret set"));
+    assert.ok(at("config remote.github.url 'git@github.com:o/shop.git'") > at("--method DELETE"));
+    assert.ok(inputs.includes("PRIVATE KEY\n"));
+    assert.ok(log.every((line) => !line.includes("PRIVATE")));
+  });
+
+  it("changes nothing without --yes when there is no terminal to ask on", async () => {
+    const { log, error } = await execute(run(["shop", "o/shop"]), { output: reply });
+    assert.match(String(error), /pass --yes/);
+    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|secret set|config remote/.test(line)));
+  });
+
+  it("refuses a repository on another host before it calls anything", async () => {
+    const { log, error } = await execute(run(["shop", "https://gitlab.com/o/shop"]), {
+      output: reply,
+    });
+    assert.match(String(error), /not a GitHub repository/);
+    assert.deepEqual(log, []);
+  });
+});
 describe("secret", () => {
   const giglist = new URL("../examples/apps/giglist", import.meta.url).pathname;
   const run = (args: ReadonlyArray<string>) => Command.runWith(secret, { version: "test" })(args);

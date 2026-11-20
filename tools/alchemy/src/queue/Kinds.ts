@@ -51,3 +51,10 @@ export const ReconcileStatus = S.Literals([
   "failed",
 ]);
 export type ReconcileStatus = typeof ReconcileStatus.Type;
+
+/**
+ * How the last push of the GitHub mirror ended for a stage (docs/design/github-mirror.md). A
+ * failed push is tried again on the next reconcile run.
+ */
+export const MirrorStatus = S.Literals(["pushed", "failed"]);
+export type MirrorStatus = typeof MirrorStatus.Type;

@@ -264,6 +264,11 @@ in
     # operator. Tailscale has one operator, so it is the account that deploys.
     services.tailscale.extraSetFlags = [ "--operator=alchemy" ];
 
+    # The GitHub mirror's push checks github.com's host key (StrictHostKeyChecking=yes). The key
+    # is the ed25519 one https://api.github.com/meta lists.
+    programs.ssh.knownHosts."github.com".publicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
     systemd.services."alchemy-job@" = {
       description = "Alchemy job %i";
       # A NixOS switch restarts the running instances of a changed template. A job instance runs
@@ -272,8 +277,15 @@ in
       # which `ops switch` changes only when no job runs (src/gate/Switch.ts drains first).
       restartIfChanged = false;
       # A unit's PATH holds only coreutils and systemd: jobs also run tailscale (TailscaleServe)
-      # and psql, pg_dump and pg_restore (PostgresDatabase); a reconcile job runs git and unpacks the tree with tar.
-      path = [ config.services.tailscale.package postgres.server pkgs.git pkgs.gnutar ];
+      # and psql, pg_dump and pg_restore (PostgresDatabase); a reconcile job runs git, unpacks the
+      # tree with tar, and pushes the GitHub mirror over ssh (docs/design/github-mirror.md).
+      path = [
+        config.services.tailscale.package
+        postgres.server
+        pkgs.git
+        pkgs.gnutar
+        pkgs.openssh
+      ];
       # A build job (tools/alchemy/src/BuildJob.ts) asks the registry whether it holds the digest a build printed,
       # and names the worker nodes' registry CA folder in the Nomad job. Bun trusts the
       # cluster CA through NODE_EXTRA_CA_CERTS.
