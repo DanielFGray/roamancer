@@ -7,9 +7,9 @@ taken=$(snapshot_time "$snapshot")
 
 restic ls --recursive "$snapshot" "$volume/meta" > "$work/listing"
 # The backup replaces the live database with Garage's own snapshot of it, so the snapshot
-# holds at least one meta/snapshots/<time>/db.lmdb/data.mdb and no meta/db.lmdb.
-newest=$(grep -E "^$volume/meta/snapshots/[^/]+/db\.lmdb/data\.mdb\$" "$work/listing" | sort | tail -1 || true)
-[ -n "$newest" ] || fail "snapshot $snapshot holds no Garage database snapshot (meta/snapshots/*/db.lmdb/data.mdb)"
+# holds at least one meta/snapshots/<time>/db.lmdb, a single LMDB file, and no meta/db.lmdb.
+newest=$(grep -E "^$volume/meta/snapshots/[^/]+/db\.lmdb\$" "$work/listing" | sort | tail -1 || true)
+[ -n "$newest" ] || fail "snapshot $snapshot holds no Garage database snapshot (meta/snapshots/*/db.lmdb)"
 grep -qx "$volume/meta/node_key" "$work/listing" || fail "snapshot $snapshot holds no meta/node_key"
 
 restic restore "$snapshot" --target "$work/restored" --include "$newest" --include "$volume/meta/node_key" > /dev/null

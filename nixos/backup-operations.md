@@ -24,7 +24,7 @@ A backup that never restored is a guess. After each cynic backup succeeds, syste
 | Unit | What it proves |
 | --- | --- |
 | `restore-check-postgres` | The newest `postgres.sql` snapshot ends with the dump-complete marker, restores without unexpected errors into a throwaway container of the image the live server runs (no network, data in the container), holds as many databases as the dump has `CREATE DATABASE` lines, and holds every database and table the live server has. Row counts that differ from live are listed, not failed: the live server may be ahead of the snapshot. |
-| `restore-check-garage` | The newest Garage snapshot holds a database snapshot (`meta/snapshots/*/db.lmdb/data.mdb`) and `meta/node_key`; both restore, the key is not empty, and the database file starts with the LMDB magic number. |
+| `restore-check-garage` | The newest Garage snapshot holds a database snapshot (`meta/snapshots/*/db.lmdb`, one LMDB file) and `meta/node_key`; both restore, the key is not empty, and the database file starts with the LMDB magic number. |
 | `restore-check-alchemy` | The newest Alchemy snapshot lists files under the state folder, and the journal copy restores and passes `pragma integrity_check`. |
 
 Each check also runs `restic check --no-lock` (repository structure and every snapshot's trees; the backup unit's own check samples data packs). The checks never write to the live Postgres or Garage.
