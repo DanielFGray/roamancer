@@ -46,3 +46,13 @@ export const untilEnded = Effect.fn("BatchRun.untilEnded")(function* (
   const allocation: AllocationSummary = ended.value.value;
   return allocation;
 });
+
+/**
+ * Nomad's events for one task of an ended allocation, one line each. A failure before the task
+ * starts (a bad image, a driver config Nomad cannot parse) leaves no log, and the runner stops
+ * the job afterwards, so these lines are the only record of why it failed.
+ */
+export const taskEvents = (allocation: AllocationSummary, task: string) =>
+  (allocation.TaskStates?.[task]?.Events ?? []).map(
+    (event) => `${event.Type}: ${event.DisplayMessage}`,
+  );

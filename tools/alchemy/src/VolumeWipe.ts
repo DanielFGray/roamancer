@@ -5,7 +5,7 @@
  * filesystem that can delete them. The folder itself stays.
  */
 import { Console, Effect } from "effect";
-import { untilEnded } from "./BatchRun.ts";
+import { taskEvents, untilEnded } from "./BatchRun.ts";
 import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
 
@@ -68,10 +68,7 @@ export const runWipe = Effect.fn("VolumeWipe.runWipe")(function* (nomadJob: stri
 const waitForWipe = Effect.fn("VolumeWipe.waitForWipe")(function* (nomadJob: string) {
   const allocation = yield* untilEnded(nomadJob, runLimit);
   if (allocation.ClientStatus !== "complete") {
-    const events = (allocation.TaskStates?.[wipeTask]?.Events ?? []).map(
-      (event) => `${event.Type}: ${event.DisplayMessage}`,
-    );
-    yield* Console.error(events.join("\n"));
+    yield* Console.error(taskEvents(allocation, wipeTask).join("\n"));
     return yield* new JobCommandError({
       message: `${nomadJob} ended ${allocation.ClientStatus}; the volume may not be empty`,
     });

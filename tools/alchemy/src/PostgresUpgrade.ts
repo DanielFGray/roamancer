@@ -32,7 +32,7 @@ import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import { untilEnded } from "./BatchRun.ts";
+import { taskEvents, untilEnded } from "./BatchRun.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Package from "./Package.ts";
@@ -352,8 +352,10 @@ export const extensionsJobSpec = (nomadJob: string, image: string) => ({
   ],
 });
 
+// Nomad reads `${...}` in a task's driver config as its own interpolation, so the shell's
+// parameter expansions are written `$${...}`; Nomad hands the task a single `$`.
 const listExtensionsScript =
-  'for file in /nix/store/*/share/postgresql/extension/*.control; do name=${file##*/}; echo "${name%.control}"; done';
+  'for file in /nix/store/*/share/postgresql/extension/*.control; do name=$${file##*/}; echo "$${name%.control}"; done';
 
 const extensionsOf = Effect.fn("PostgresUpgrade.extensionsOf")(
   function* (nomad: typeof Nomad.Service, setting: PostgresMajor.PostgresSetting, major: number) {
@@ -375,7 +377,10 @@ const extensionsOf = Effect.fn("PostgresUpgrade.extensionsOf")(
               .pipe(Effect.mapError(messageOf("read the extension list")))
           : Effect.fail(
               new JobCommandError({
-                message: `${nomadJob} ended ${allocation.ClientStatus}: does ${image} exist in the registry? \`ops image postgres-image-${major}\` builds and pushes it.`,
+                message: [
+                  `${nomadJob} (${image}) ended ${allocation.ClientStatus}. Nomad's task events:`,
+                  ...taskEvents(allocation, extensionsTask),
+                ].join("\n"),
               }),
             ),
       ),

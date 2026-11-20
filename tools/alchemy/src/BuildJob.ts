@@ -8,6 +8,7 @@
  */
 import { Console, Effect, Option, Schedule, Schema as S } from "effect";
 import * as Arr from "effect/Array";
+import { taskEvents } from "./BatchRun.ts";
 import { BuildStore } from "./BuildStore.ts";
 import type { Evaluation } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
@@ -275,19 +276,14 @@ const waitForBuild = Effect.fn("waitForBuild")(function* (nomadJob: string, runn
         ),
       )
     : Option.some("");
-  // The runner stops the job, so the events printed here are their one record.
-  const eventsOf = (task: string, prefix: string) =>
-    (allocation.TaskStates?.[task]?.Events ?? []).map(
-      (event) => `${prefix}${event.Type}: ${event.DisplayMessage}`,
-    );
   yield* Console.error(
     [
       ...Option.match(log, {
         onNone: () => [`Nomad removed the ${buildTask} log`],
         onSome: buildErrors,
       }),
-      ...eventsOf(cacheTask, `${cacheTask} `),
-      ...eventsOf(buildTask, ""),
+      ...taskEvents(allocation, cacheTask).map((line) => `${cacheTask} ${line}`),
+      ...taskEvents(allocation, buildTask),
     ].join("\n"),
   );
   return yield* new BuildFailed({
