@@ -112,7 +112,10 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 restic dump --host cynic latest postgres.sql > "$work/postgres.sql"
 # A failed download must not reach psql: an empty input would restore nothing and exit 0.
 grep -q '^-- PostgreSQL database cluster dump complete$' "$work/postgres.sql"
-podman run -d --name pg-restore -e POSTGRES_PASSWORD=restore -p 127.0.0.1:55432:5432 postgres:17
+# The major is the platform's: the `major` in tools/alchemy/platform/data/postgres.json. A dump
+# restores into the same or a newer major, never an older one.
+major=$(jq .major tools/alchemy/platform/data/postgres.json)
+podman run -d --name pg-restore -e POSTGRES_PASSWORD=restore -p 127.0.0.1:55432:5432 "postgres:$major"
 until podman exec pg-restore pg_isready -q -U postgres; do sleep 1; done
 podman exec -i pg-restore psql -q -U postgres -d postgres < "$work/postgres.sql" 2> "$work/errors" || true
 grep ERROR "$work/errors" | grep -v 'role "postgres" already exists' || echo "no unexpected errors"

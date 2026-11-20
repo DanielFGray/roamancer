@@ -1,8 +1,10 @@
 /**
- * The workstation's dev Postgres cluster: one container, `ops-dev-pg17`, that holds every
- * app's dev, shadow and test databases. It runs the image the platform's Postgres server pins
- * (platform/data/cartridge.json), so the major version, extensions and locale match
- * production. It listens on 127.0.0.1 only; the address is the one apps' .env files hold.
+ * The workstation's dev Postgres cluster: the container `ops-dev-pg<major>` of the platform's
+ * Postgres major, which holds every app's dev, shadow and test databases. It runs the image the
+ * platform runs (platform/data/postgres.json), so the major version,
+ * extensions and locale match production. It listens on 127.0.0.1 only; the address is the one
+ * apps' .env files hold. A new major gets a new container and volume; the container of an
+ * earlier major is stopped, because both want the port, and keeps its volume.
  */
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -18,6 +20,7 @@ import * as Cartridge from "../Cartridge.ts";
 import * as Exec from "../Exec.ts";
 import { OpsError } from "../Exec.ts";
 import * as Package from "../Package.ts";
+import * as PostgresMajor from "../PostgresMajor.ts";
 import type { PostgresAdminLayer } from "../PostgresProvisioning.ts";
 import type { SqlError } from "effect/sql/SqlError";
 import { devPostgresHost, devPostgresPort } from "./Declaration.ts";
@@ -43,9 +46,10 @@ const platformDataCartridge = "platform-data";
 /** The cluster's settings: the platform Postgres image, and the container and port apps expect. */
 export const devPostgresSettings = Effect.fn("devdb.devPostgresSettings")(function* () {
   const server = yield* platformPostgresServer(platformDataCartridge);
+  const major = yield* PostgresMajor.chosenMajor(yield* PostgresMajor.readSetting(Package.root));
   return {
-    name: "ops-dev-pg17",
-    volume: "ops-dev-pg17-data",
+    name: `ops-dev-pg${major}`,
+    volume: `ops-dev-pg${major}-data`,
     port: devPostgresPort,
     image: server.service.image,
   } satisfies DevPostgresSettings;
@@ -64,6 +68,7 @@ export const ensureDevPostgres = Effect.fn("devdb.ensureDevPostgres")(function* 
   adminPassword: Redacted.Redacted<string>,
 ) {
   const verifier = yield* scramVerifier(adminPassword);
+  yield* stopOtherMajors(settings);
   const exists = yield* Exec.succeeds("docker", ["container", "inspect", settings.name]);
   if (!exists) yield* createContainer(settings, verifier);
   else {
@@ -109,6 +114,31 @@ const adminLayer =
         applicationName: "ops-dev-db",
       }),
     );
+
+/** Stops the running container of any other major: they publish the same port. Its volume stays. */
+const stopOtherMajors = Effect.fn("devdb.stopOtherMajors")(function* (
+  settings: DevPostgresSettings,
+) {
+  const listed = yield* Exec.output("docker", [
+    ...["ps", "--filter", "name=^ops-dev-pg[0-9]+$", "--format", "{{.Names}}"],
+  ]);
+  const others = listed
+    .split("\n")
+    .map((name) => name.trim())
+    .filter((name) => name !== "" && name !== settings.name);
+  yield* Effect.forEach(
+    others,
+    (name) =>
+      Exec.run("docker", ["stop", name]).pipe(
+        Effect.andThen(
+          Console.log(
+            `Stopped ${name}: ${settings.name} holds the port now. Its data stays in its volume.`,
+          ),
+        ),
+      ),
+    { discard: true },
+  );
+});
 
 const createContainer = Effect.fn("devdb.createContainer")(function* (
   settings: DevPostgresSettings,

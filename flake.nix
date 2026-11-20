@@ -36,10 +36,16 @@
           (import ./nixos/cynic/bun.nix)
         ];
       };
+      # The platform Postgres major and the folders and volumes that follow from it
+      # (nixos/postgres.nix reads tools/alchemy/platform/data/postgres.json).
+      postgres = import ./nixos/postgres.nix {
+        lib = nixpkgs.lib;
+        pkgs = nixpkgs.legacyPackages.${system};
+      };
       # One flake for every host, so shared modules and tools/alchemy are inside its source.
       host = configuration: nixpkgs.lib.nixosSystem {
         inherit system;
-        specialArgs = { site = siteConfig; siteDir = site; };
+        specialArgs = { site = siteConfig; siteDir = site; inherit postgres; };
         modules = [
           disko.nixosModules.disko
           configuration
@@ -61,9 +67,6 @@
 
         fleet-page = pkgs.callPackage ./nixos/modules/fleet-page-package.nix { };
 
-        postgres-image =
-          import ./nixos/cynic/postgres-image.nix { pkgs = nixpkgs.legacyPackages.${system}; };
-
         garage-image =
           import ./nixos/cynic/garage-image.nix { pkgs = nixpkgs.legacyPackages.${system}; };
 
@@ -71,13 +74,25 @@
         # job mounts the cluster registry CA from the node.
         buildah-image =
           import ./nixos/cynic/buildah-image.nix { pkgs = nixpkgs.legacyPackages.${system}; };
+      }
+      # `postgres-image` is the major that runs; `postgres-image-<major>` builds each major the
+      # platform can run, such as the one an upgrade leaves.
+      // (builtins.listToAttrs (map (major: {
+        name = "postgres-image-${toString major}";
+        value = import ./nixos/cynic/postgres-image.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          inherit major;
+        };
+      }) postgres.majors))
+      // {
+        postgres-image = self.packages.${system}."postgres-image-${toString postgres.major}";
 
         # Disposable QEMU image of the same host config. It lives here, not in a
         # nested flake, so the shared modules under nixos/modules are in its source.
         testground-vm = nixos-generators.nixosGenerate {
           inherit system;
           format = "qcow";
-          specialArgs = { site = siteConfig; siteDir = site; };
+          specialArgs = { site = siteConfig; siteDir = site; inherit postgres; };
           modules = [
             ./nixos/testground/configuration.nix
             ./nixos/modules/alchemy-runner.nix
@@ -95,6 +110,7 @@
       checks.${system}.runner-switch = import ./nixos/tests/runner-switch.nix {
         inherit pkgs;
         site = siteConfig;
+        inherit postgres;
         package = self.packages.${system}.alchemy-runner;
       };
 

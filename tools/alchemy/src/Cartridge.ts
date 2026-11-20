@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Graph from "effect/Graph";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as PostgresMajor from "./PostgresMajor.ts";
 import * as S from "effect/Schema";
 import {
   CartridgeEnvironmentEntry,
@@ -658,7 +659,15 @@ export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
     folders.map((folder) => `${root}/platform/${folder}/cartridge.json`),
     (path) => fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
   );
-  const cartridges = yield* Effect.forEach(paths, (path) => decodeFile(path, PlatformCartridge));
+  const cartridges = yield* Effect.forEach(paths, (path) =>
+    fs.readFileString(path).pipe(
+      Effect.mapError((cause) =>
+        configError(`Could not read Alchemy cartridge at '${path}'`, cause),
+      ),
+      Effect.flatMap((text) => PostgresMajor.render(root, text)),
+      Effect.flatMap((text) => decodeText(text, PlatformCartridge)),
+    ),
+  );
   return Option.fromNullishOr(cartridges.find((cartridge) => cartridge.name === name));
 });
 

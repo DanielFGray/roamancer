@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, FileSystem, Layer, Option, Redacted, Sink, Stream } from "effect";
+import { Effect, FileSystem, Layer, Option, Redacted, Schema as S, Sink, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import {
@@ -16,6 +16,10 @@ import {
 import * as Deployments from "./Deployments.ts";
 import * as Package from "./Package.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { Nomad } from "./Nomad.ts";
+import { PostgresSetting, dataVolume } from "./PostgresMajor.ts";
+import { readFileSync } from "node:fs";
+import { unusedNomad } from "./testing/unused.ts";
 import { LoginRequired } from "./queue/Errors.ts";
 
 const tinyCartridge = JSON.stringify({
@@ -211,17 +215,67 @@ describe("planOrDeploy", () => {
   });
 });
 
+describe("planOrDeploy of the platform data stage", () => {
+  const deploy = (options: {
+    postgresVolume?: string;
+    env?: Record<string, string>;
+    major?: number;
+  }) =>
+    record({
+      program: (env) => planOrDeploy("deploy", "platform-data", env, options.major),
+      env: options.env ?? {},
+      postgresVolume: options.postgresVolume,
+    });
+
+  // The platform's running major, and a major that is not it.
+  const running = S.decodeUnknownSync(S.fromJsonString(PostgresSetting))(
+    readFileSync(new URL("../platform/data/postgres.json", import.meta.url), "utf8"),
+  ).major;
+  const other = running + 1;
+
+  it("refuses while the Postgres job mounts another major's volume", async () => {
+    const { log, error } = await deploy({ postgresVolume: dataVolume(other) });
+    assert.match(
+      String((error as Error).message),
+      new RegExp(`mounts ${dataVolume(other)}.*${dataVolume(running)}`),
+    );
+    assert.deepEqual(log, []);
+  });
+
+  it("deploys when the job mounts the running major's volume or does not exist yet", async () => {
+    for (const postgresVolume of [dataVolume(running), undefined]) {
+      const { log, error } = await deploy({ postgresVolume });
+      assert.equal(error, undefined);
+      assert.equal(log.length, 1, `${postgresVolume}`);
+    }
+  });
+
+  it("lets the upgrade job deploy the major it names, and drops one that arrives in the environment", async () => {
+    const named = await deploy({ postgresVolume: dataVolume(other), major: running });
+    assert.deepEqual(named.log, [
+      `alchemy deploy --stage platform-data --yes -c alchemy.run.ts (POSTGRES_MAJOR=${running})`,
+    ]);
+    const smuggled = await deploy({
+      postgresVolume: dataVolume(other),
+      env: { POSTGRES_MAJOR: String(other) },
+    });
+    assert.match(String((smuggled.error as Error).message), /an empty folder/);
+  });
+});
+
 const record = (options: {
   readonly program: (
     env: Record<string, string>,
   ) => Effect.Effect<
     unknown,
     unknown,
-    Spawner.ChildProcessSpawner | Deployments.Deployments | OpenBao | FileSystem.FileSystem
+    Spawner.ChildProcessSpawner | Deployments.Deployments | OpenBao | FileSystem.FileSystem | Nomad
   >;
   readonly env: Record<string, string>;
   readonly cartridge?: string;
   readonly alchemyExit?: number;
+  /** The host volume the deployed Postgres job mounts; none when the job does not exist. */
+  readonly postgresVolume?: string;
 }) =>
   Effect.gen(function* () {
     const log: Array<string> = [];
@@ -244,7 +298,10 @@ const record = (options: {
               .replace(`${process.execPath} ${Package.alchemyCli}`, "alchemy")
               .replace(Package.appEntry, "alchemy.run.ts")
           : "(piped command)";
-        log.push(line);
+        const major = ChildProcess.isStandardCommand(command)
+          ? command.options.env?.["POSTGRES_MAJOR"]
+          : undefined;
+        log.push(major === undefined ? line : `${line} (POSTGRES_MAJOR=${major})`);
         return Effect.succeed(handle(options.alchemyExit ?? 0));
       }),
     );
@@ -300,10 +357,24 @@ const record = (options: {
         mintRunnerToken: () => Effect.succeed(Redacted.make("x")),
       }),
     );
+    const nomad = Layer.succeed(
+      Nomad,
+      Nomad.of({
+        ...unusedNomad,
+        jobSpec: () =>
+          Effect.succeed(
+            options.postgresVolume === undefined
+              ? Option.none()
+              : Option.some({
+                  TaskGroups: [{ Volumes: { data: { Source: options.postgresVolume } } }],
+                }),
+          ),
+      }),
+    );
     const error = yield* options.program(env).pipe(
       Effect.as(Option.none()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
-      Effect.provide(Layer.mergeAll(spawner, deployments, openbao)),
+      Effect.provide(Layer.mergeAll(spawner, deployments, openbao, nomad)),
     );
     return { log, error: Option.getOrUndefined(error) };
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);

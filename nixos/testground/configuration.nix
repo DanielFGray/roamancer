@@ -1,5 +1,6 @@
-{ config, lib, pkgs, site, ... }:
+{ config, lib, pkgs, site, postgres, ... }:
 let
+  postgresVolumes = builtins.concatStringsSep "\n" (map (major: "host_volume \"${postgres.volume major}\" {\n  path = \"${postgres.folder major}\"\n  read_only = false\n}") postgres.majors);
   nomad = pkgs.stdenvNoCC.mkDerivation {
     pname = "nomad";
     version = "2.0.7";
@@ -50,10 +51,9 @@ in
     subGidRanges = [{ startGid = 100000; count = 65536; }];
   };
   users.groups.nomad = {};
-  systemd.tmpfiles.rules = [
+  systemd.tmpfiles.rules = map (major: "d ${postgres.folder major} 0770 nomad nomad -") postgres.majors ++ [
     "f /var/lib/systemd/linger/nomad 0644 root root -"
     "d /var/lib/nomad/noneuclid-data 0770 nomad nomad -"
-    "d /var/lib/nomad/postgres-data 0770 nomad nomad -"
     "d /var/lib/nomad/valkey-data 0770 nomad nomad -"
     "d /var/lib/nomad/openobserve-data 0770 nomad nomad -"
     "d /sbin 0755 root root -"
@@ -144,10 +144,7 @@ in
         path = "/var/lib/nomad/noneuclid-data"
         read_only = false
       }
-      host_volume "postgres-data" {
-        path = "/var/lib/nomad/postgres-data"
-        read_only = false
-      }
+      ${postgresVolumes}
       host_volume "valkey-data" {
         path = "/var/lib/nomad/valkey-data"
         read_only = false

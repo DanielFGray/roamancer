@@ -4,6 +4,7 @@
  */
 import { Effect, Option, Schema as S } from "effect";
 import { BuildMemoryMB } from "../BuildLimits.ts";
+import { Major } from "../PostgresMajor.ts";
 import { isPlatformStage } from "../Workload.ts";
 import { JobState } from "./Kinds.ts";
 
@@ -144,6 +145,21 @@ export const RetireSubmit = S.Struct({
 });
 export type RetireSubmit = typeof RetireSubmit.Type;
 
+/**
+ * postgres-upgrade: move every database to the Postgres major that platform/data/postgres.json
+ * names (src/PostgresUpgrade.ts). The request names nothing: the setting in the runner's own
+ * checkout decides the target.
+ */
+export const PostgresUpgradeSubmit = S.Struct({ command: S.Literals(["postgres-upgrade"]) });
+export type PostgresUpgradeSubmit = typeof PostgresUpgradeSubmit.Type;
+
+/** postgres-forget: empty the data folder of an old Postgres major (src/PostgresUpgrade.ts). */
+export const PostgresForgetSubmit = S.Struct({
+  command: S.Literals(["postgres-forget"]),
+  major: Major,
+});
+export type PostgresForgetSubmit = typeof PostgresForgetSubmit.Type;
+
 /** The most argv words, and characters in all, one exec job carries; the job row stores them. */
 export const maxExecWords = 64;
 export const maxExecChars = 16 * 1024;
@@ -185,6 +201,8 @@ export const StagelessSubmit = S.Union([
   BuildSubmit,
   ReconcileSubmit,
   RetireSubmit,
+  PostgresUpgradeSubmit,
+  PostgresForgetSubmit,
   ExecSubmit,
   DbQuerySubmit,
 ]);
@@ -235,6 +253,10 @@ export const subject = (submit: JobSubmit): string | null => {
       return submit.repository;
     case "retire":
       return submit.app;
+    case "postgres-upgrade":
+      return "postgres";
+    case "postgres-forget":
+      return String(submit.major);
     case "exec":
       return submit.stage;
     case "place-queued":

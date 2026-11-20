@@ -9,14 +9,11 @@
  * and filesystem that wrote the files, so it can delete them.
  */
 import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
-import { untilEnded } from "./BatchRun.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { Deployments } from "./Deployments.ts";
 import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
-
-const wipeTask = "wipe";
-const runLimit = "5 minutes";
+import { runWipe, type Wipe } from "./VolumeWipe.ts";
 
 /**
  * The part of a recorded cartridge that a retirement reads: each service's image and, when it
@@ -33,9 +30,6 @@ const RecordedCartridge = S.Struct({
   ),
 });
 
-/** One host volume to empty, and the recorded image that runs the wipe. */
-export type Wipe = { readonly volume: string; readonly image: string };
-
 /** Each distinct volume the app's services mount, with the image of the first service that mounts it. */
 export const wipesOf = (cartridge: typeof RecordedCartridge.Type): ReadonlyArray<Wipe> =>
   Arr.dedupeWith(
@@ -46,43 +40,6 @@ export const wipesOf = (cartridge: typeof RecordedCartridge.Type): ReadonlyArray
     ),
     (a, b) => a.volume === b.volume,
   );
-
-/**
- * Empties `/data`. `find -delete` removes dotfiles that a glob would skip, and the script
- * fails unless the volume ends empty or when `/data` is not there.
- */
-export const wipeScript =
-  'find /data -mindepth 1 -delete && [ -z "$(find /data -mindepth 1 | head -n 1)" ]';
-
-/** The Nomad batch job that empties one volume. */
-export const wipeJobSpec = (nomadJob: string, wipe: Wipe) => ({
-  ID: nomadJob,
-  Name: nomadJob,
-  Type: "batch",
-  Datacenters: ["dc1"],
-  TaskGroups: [
-    {
-      Name: wipeTask,
-      Count: 1,
-      RestartPolicy: { Attempts: 0, Mode: "fail" },
-      ReschedulePolicy: { Attempts: 0, Unlimited: false },
-      Volumes: { data: { Name: "data", Type: "host", Source: wipe.volume, ReadOnly: false } },
-      Tasks: [
-        {
-          Name: wipeTask,
-          Driver: "podman",
-          Config: {
-            image: wipe.image,
-            command: "/bin/sh",
-            args: ["-ec", wipeScript],
-          },
-          VolumeMounts: [{ Volume: "data", Destination: "/data", ReadOnly: false }],
-          Resources: { CPU: 100, MemoryMB: 64 },
-        },
-      ],
-    },
-  ],
-});
 
 /**
  * Empty the app's host volumes, then forget its deployment records. Fails, changing nothing,
@@ -143,31 +100,6 @@ const refuseWhileRegistered = Effect.fn("Retire.refuseWhileRegistered")(function
   if (registered.length > 0) {
     return yield* new JobCommandError({
       message: `Nomad still has ${registered.join(", ")}; run \`ops destroy\` for the app first.`,
-    });
-  }
-});
-
-const runWipe = Effect.fn("Retire.runWipe")(function* (nomadJob: string, wipe: Wipe) {
-  const nomad = yield* Nomad;
-  yield* Console.log(`Emptying host volume ${wipe.volume}`);
-  yield* nomad.registerBatch(wipeJobSpec(nomadJob, wipe)).pipe(
-    Effect.andThen(waitForWipe(nomadJob)),
-    // A job that never registered makes the stop fail; the original failure is the one to show.
-    Effect.ensuring(nomad.stop(nomadJob).pipe(Effect.ignore)),
-  );
-  yield* Console.log(`Emptied host volume ${wipe.volume}`);
-});
-
-/** Wait for the wipe's allocation to end; fails unless it completed, which means the volume is empty. */
-const waitForWipe = Effect.fn("Retire.waitForWipe")(function* (nomadJob: string) {
-  const allocation = yield* untilEnded(nomadJob, runLimit);
-  if (allocation.ClientStatus !== "complete") {
-    const events = (allocation.TaskStates?.[wipeTask]?.Events ?? []).map(
-      (event) => `${event.Type}: ${event.DisplayMessage}`,
-    );
-    yield* Console.error(events.join("\n"));
-    return yield* new JobCommandError({
-      message: `${nomadJob} ended ${allocation.ClientStatus}; the volume may not be empty`,
     });
   }
 });

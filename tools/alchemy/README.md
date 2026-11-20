@@ -2,10 +2,11 @@
 
 This package deploys app cartridges and shared platform services through Alchemy and Nomad. NixOS owns hosts, rootless Podman, and host volumes. Recorded proofs cover Noneuclid on a disposable VM and shared PostgreSQL and Valkey on cynic.
 
-`ops dev db up` starts one Postgres 17 container on the workstation, `ops-dev-pg17`, which holds
+`ops dev db up` starts one Postgres container on the workstation, `ops-dev-pg<major>` for the major in
+`platform/data/postgres.json`, which holds
 every app's `<db>_dev`, `<db>_dev_shadow` and `<db>_dev_test` databases. It runs the image that
-`platform/data/cartridge.json` pins, listens on `127.0.0.1:5417`, and keeps its data in the Docker
-volume `ops-dev-pg17-data`. `up` also provisions the app's dev databases and logins, ensures a
+`platform/data/postgres.json` lists for that major, listens on `127.0.0.1:5417`, and keeps its data in the Docker
+volume `ops-dev-pg<major>-data`. `up` also provisions the app's dev databases and logins, ensures a
 shared workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
 `127.0.0.1`, and writes the database URLs, `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's
 `.env`; app prefixes end in `-dev:`. The Valkey container uses `valkey/valkey:8-alpine`; both
@@ -255,7 +256,7 @@ A job's `ports` list adds container ports beside the service port. Each one gets
 
 A `postgres` entry can list the extensions its app needs, for example `{ "database": "app_needs", "extensions": ["pgtap", "vector"] }`. Before any migration runs, the provider connects to the app's database as the server admin, a superuser, and runs `CREATE EXTENSION IF NOT EXISTS` for each one. Untrusted extensions work the same way, so apps do not create extensions in their migrations. The provider checks every name against `pg_available_extensions` first. If any extension is missing from the server image, it creates none and fails with an error that names the missing ones.
 
-The shared server runs the image that `nixos/cynic/postgres-image.nix` builds. That file lists the extensions the platform supports. To support a new one, add it there, then run `ops image postgres-image`, which builds the image from the committed repository and pushes it to cynic's registry (the workstation's setup is in `nixos/cynic/cluster-tls-operations.md`), and pin the reference it prints in `platform/data/cartridge.json`. An extension that nixpkgs lacks, such as `pg_hashids`, is a short Nix package in the same file. The image initializes data with the builtin `C.UTF-8` locale. That locale does not depend on glibc, so a nixpkgs update cannot change how stored text sorts. An app that needs human sort order names an ICU collation on the column or query.
+The shared server runs the image that `nixos/cynic/postgres-image.nix` builds. That file lists the extensions the platform supports. To support a new one, add it there, then run `ops image postgres-image-<major>` for the major in `platform/data/postgres.json`, which builds the image from the committed repository and pushes it to cynic's registry (the workstation's setup is in `nixos/cynic/cluster-tls-operations.md`), and pin the reference it prints in that file's `images`. A new major moves the data with `ops postgres upgrade` (`docs/design/postgres-upgrades.md`). An extension that nixpkgs lacks, such as `pg_hashids`, is a short Nix package in the same file. The image initializes data with the builtin `C.UTF-8` locale. That locale does not depend on glibc, so a nixpkgs update cannot change how stored text sorts. An app that needs human sort order names an ICU collation on the column or query.
 
 Each release gets a new migration login, which starts every session as the database's owner role. The tables it creates therefore belong to the owner role, and later releases can alter them. The API login does not inherit the visitor role. It switches to that role with `SET ROLE`, so row-level security applies to its queries.
 

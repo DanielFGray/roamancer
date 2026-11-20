@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, postgres, ... }:
 {
   imports = [
     ../modules/base.nix
@@ -18,9 +18,9 @@
   networking.networkmanager.enable = true;
 
   # Bun runs Alchemy and the host commands in tools/alchemy/src/cli.ts.
-  # pg_dump/pg_restore (postgresql_17) are used by ops to copy Postgres databases.
+  # pg_dump/pg_restore (the Postgres major in tools/alchemy/platform/data/postgres.json) are used by ops to copy Postgres databases.
   # sqlite3 checks and backs up the queue and the operation journal (queue-cutover.md).
-  environment.systemPackages = [ pkgs.bun pkgs.postgresql_17 pkgs.sqlite ];
+  environment.systemPackages = [ pkgs.bun postgres.server pkgs.sqlite ];
 
   # The operator's password lives only in /etc/shadow (users.mutableUsers), set with
   # `sudo passwd <operator>`.

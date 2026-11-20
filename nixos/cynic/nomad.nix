@@ -1,6 +1,16 @@
-{ site, ... }:
+{ site, postgres, ... }:
 let
   cluster = site.cluster;
+  # One data folder and Nomad host volume per Postgres major (docs/design/postgres-upgrades.md),
+  # so a new major starts on an empty folder and the old one stays for rollback.
+  postgresFolders = map (major: "d ${postgres.folder major} 0700 100998 nomad -") postgres.majors;
+  postgresVolumes = builtins.concatStringsSep "\n" (map (major: ''
+    host_volume "${postgres.volume major}" {
+      path = "${postgres.folder major}"
+      read_only = false
+    }
+  '') postgres.majors);
+  legacyFolder = "/var/lib/nomad/postgres-data";
 in
 {
   imports = [ ../modules/nomad-node.nix ];
@@ -12,11 +22,46 @@ in
     # user namespace (subUidRanges in nomad-node.nix) container uid N maps to host uid
     # 100000 + N - 1, so 100998. The server must own its data volume's mount point;
     # the container's root (host nomad) still reaches it through the namespace.
-    "d /var/lib/nomad/postgres-data 0700 100998 nomad -"
+  ] ++ postgresFolders ++ [
     "d /var/lib/nomad/valkey-data 0770 nomad nomad -"
     # The Garage image (garage-image.nix) runs as the container's root, which is host nomad.
     "d /var/lib/nomad/garage-data 0700 nomad nomad -"
   ];
+
+  # One-time move of the cluster that ran before data folders carried a major: the folder
+  # /var/lib/nomad/postgres-data held Postgres 17. A running container keeps its bind mount
+  # when the folder is renamed. Delete this service after the upgrade that follows the move.
+  systemd.services.postgres-data-legacy-folder = {
+    description = "Rename the unversioned Postgres data folder to its major";
+    # requiredBy: when the move fails, Nomad does not start, so no job can start a new cluster
+    # in the folder the alias volume names.
+    wantedBy = [ "multi-user.target" ];
+    requiredBy = [ "nomad.service" ];
+    before = [ "nomad.service" ];
+    after = [ "systemd-tmpfiles-setup.service" ];
+    serviceConfig.Type = "oneshot";
+    # The unit fails, so the alias host volume never points at an empty folder, whenever the
+    # move should happen and cannot: a cluster in both folders, or tmpfiles' folder holding
+    # something. The job mounts the folder at /var/lib/postgresql/data and PGDATA is its
+    # pgdata subfolder (tools/alchemy/platform/data/cartridge.json), so a cluster shows as
+    # <folder>/pgdata/PG_VERSION.
+    script = ''
+      set -eu
+      legacy=${legacyFolder}
+      versioned=${postgres.folder 17}
+      [ -d "$legacy" ] || exit 0
+      if [ -e "$versioned/pgdata/PG_VERSION" ]; then
+        echo "clusters in both $legacy and $versioned; move one by hand" >&2
+        exit 1
+      fi
+      if [ -e "$versioned" ]; then
+        # tmpfiles made it empty; rmdir fails, so the unit fails, on one that holds anything.
+        rmdir "$versioned"
+      fi
+      mv "$legacy" "$versioned"
+      [ -e "$versioned/pgdata/PG_VERSION" ] || { echo "no cluster in $versioned after the move" >&2; exit 1; }
+    '';
+  };
 
   services.nomadNode.config = ''
     # HTTP stays on loopback: Alchemy, Traefik, the ACL scripts and OpenBao's JWKS
@@ -72,8 +117,11 @@ in
         path = "/var/lib/nomad/noneuclid-data"
         read_only = false
       }
+      ${postgresVolumes}
+      # The volume name the running job still mounts until the upgrade replaces it; it is the
+      # renamed folder (postgres-data-legacy-folder above). Remove it after that upgrade.
       host_volume "postgres-data" {
-        path = "/var/lib/nomad/postgres-data"
+        path = "${postgres.folder 17}"
         read_only = false
       }
       host_volume "valkey-data" {

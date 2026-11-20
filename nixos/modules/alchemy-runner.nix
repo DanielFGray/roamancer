@@ -1,7 +1,7 @@
 # Alchemy runner on the control host: system user, state directory, submit socket,
 # queue front end, and per-job units. Enabled when this host is site.cluster.server,
 # or when enable is set (the disposable testground VM).
-{ config, lib, pkgs, site, ... }:
+{ config, lib, pkgs, site, postgres, ... }:
 let
   cfg = config.services.alchemyRunner;
   operator = site.operator;
@@ -273,7 +273,7 @@ in
       restartIfChanged = false;
       # A unit's PATH holds only coreutils and systemd: jobs also run tailscale (TailscaleServe)
       # and psql, pg_dump and pg_restore (PostgresDatabase); a reconcile job runs git and unpacks the tree with tar.
-      path = [ config.services.tailscale.package pkgs.postgresql_17 pkgs.git pkgs.gnutar ];
+      path = [ config.services.tailscale.package postgres.server pkgs.git pkgs.gnutar ];
       # A build job (tools/alchemy/src/BuildJob.ts) asks the registry whether it holds the digest a build printed,
       # and names the worker nodes' registry CA folder in the Nomad job. Bun trusts the
       # cluster CA through NODE_EXTRA_CA_CERTS.

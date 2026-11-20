@@ -42,6 +42,7 @@ import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as Package from "./Package.ts";
+import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Retire from "./Retire.ts";
 import * as StagedExec from "./StagedExec.ts";
 import { Nomad } from "./Nomad.ts";
@@ -621,6 +622,12 @@ export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
           return yield* StagedExec.exec(submit, job.id);
         case "retire":
           return yield* Retire.retire(submit.app, job.id);
+        case "postgres-upgrade":
+          return yield* postgresUpgradeJob(job.id, jobEnv);
+        case "postgres-forget":
+          return yield* PostgresUpgrade.forget(submit.major, job.id).pipe(
+            Effect.provide(postgresHostLayer(jobEnv)),
+          );
         case "build":
           return yield* buildJob(submit, job.id);
         case "db-query":
@@ -686,12 +693,25 @@ const runStageJob = Effect.fn("runStageJob")(function* (
  * Plan or deploy one stage. A sent app cartridge must pin its images and come from the
  * repository the app was first deployed from; a deploy of one is recorded once Alchemy
  * exits 0. `env` is one record: host settings plus any CARTRIDGE_FILE, ORIGIN and REVISION.
+ *
+ * Every deploy of a stage passes here (queued deploys, rollbacks, reconcile, the upgrade job),
+ * so the Postgres guard lives here: a deploy of the data stage fails while the running Postgres
+ * job mounts another major's volume than postgres.json names, because it would start the new
+ * major on an empty folder beside live apps. Only the upgrade job names `postgresMajor`, the
+ * major its deploy runs; `POSTGRES_MAJOR` is the channel to the Alchemy child process, so any
+ * value arriving in `env` is dropped.
  */
 export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   command: "plan" | "deploy",
   stage: string,
-  env: Record<string, string>,
+  inherited: Record<string, string>,
+  postgresMajor?: number,
 ) {
+  const { POSTGRES_MAJOR: _dropped, ...env } = inherited;
+  if (postgresMajor !== undefined) env["POSTGRES_MAJOR"] = String(postgresMajor);
+  else if (command === "deploy" && stage === platformDataStage) {
+    yield* PostgresUpgrade.requireUpgraded();
+  }
   const cartridgeFile = env["CARTRIDGE_FILE"];
   const origin = env["ORIGIN"];
   const revision = env["REVISION"];
@@ -704,6 +724,32 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
     yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
   }
 });
+
+const platformDataStage = "platform-data";
+
+/** The host's Postgres services, deploying the data stage through this runner's own deploy. */
+const postgresHostLayer = (env: Record<string, string>) =>
+  Layer.unwrap(
+    Effect.context<
+      ChildProcessSpawner | Deployments.Deployments | FileSystem.FileSystem | Nomad | OpenBao
+    >().pipe(
+      Effect.map((services) =>
+        PostgresUpgrade.PostgresHost.layerDeploying((major) =>
+          planOrDeploy("deploy", platformDataStage, env, major).pipe(
+            Effect.provide(services),
+            Effect.mapError(
+              (error) => new QueueRun.JobCommandError({ message: String(error.message) }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const postgresUpgradeJob = (jobId: number, env: Record<string, string>) =>
+  PostgresUpgrade.upgrade({ jobId, directory: QueuePaths.production.postgresUpgrades }).pipe(
+    Effect.provide(postgresHostLayer(env)),
+  );
 
 export const mapQueuedFailure = <
   A,
@@ -893,6 +939,13 @@ const appCartridgeAt = Effect.fn("appCartridgeAt")(function* (file: string, name
 });
 
 /** Run Alchemy on this terminal with `env` added; on non-zero exit, fail with that code only. */
+const inheritedWithoutPostgresMajor = () =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[0] !== "POSTGRES_MAJOR" && entry[1] !== undefined,
+    ),
+  );
+
 const runAlchemy = Effect.fn("cli.runAlchemy")(function* (
   args: ReadonlyArray<string>,
   env: Record<string, string>,
@@ -904,8 +957,10 @@ const runAlchemy = Effect.fn("cli.runAlchemy")(function* (
         stdin: "inherit",
         stdout: "inherit",
         stderr: "inherit",
-        env,
-        extendEnv: true,
+        // The child's own environment, but a POSTGRES_MAJOR from the runner's environment never
+        // reaches it: only planOrDeploy's explicit major does (see its comment).
+        env: { ...inheritedWithoutPostgresMajor(), ...env },
+        extendEnv: false,
       }),
     )
     .pipe(
@@ -935,7 +990,7 @@ const reconcileJob = Effect.fn("reconcileJob")(function* (
   const paths = QueuePaths.production;
   const bao = yield* OpenBao;
   const context = yield* Effect.context<
-    ChildProcessSpawner | FileSystem.FileSystem | OpenBao | Deployments.Deployments
+    ChildProcessSpawner | FileSystem.FileSystem | OpenBao | Deployments.Deployments | Nomad
   >();
   yield* Reconcile.reconcileStage(submit.stage, {
     jobId,
