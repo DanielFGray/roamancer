@@ -31,6 +31,7 @@ ops promote                         # on a clean main: merge develop, commit the
 ops promote release                 # promote another local branch
 ops repo create                        # in an app repository: make its repository on the control host, add the remote, install the hook
 ops repo delete shop                   # delete an app's repository on the control host, so reconcile stops releasing it
+ops repo mirror shop owner/shop        # force-push shop's deployed main and develop to GitHub after each deploy, with a new deploy key
 ops retire run shop                    # delete its repository, destroy both stages, empty its data volumes, forget its records (docs/design/app-retirement.md)
 ops retire check shop                  # list the lines of this repository that still name a retired app
 git push cynic main                    # release a signed-off main; the minute timer reconciles every app with a repository

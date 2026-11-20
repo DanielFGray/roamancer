@@ -102,6 +102,7 @@ Forgejo's CI could verify and build. It costs more than it saves:
 | `Reconcile.ts`, `queue/Paths.ts` | read and list repositories in the `apps` folder of the volume, in place of `/srv/git` |
 | `AppRepository.ts` (`ops repo create`) | makes the repository through Forgejo's API when it is missing; adds the remote and the hook |
 | Backups | the Forgejo volume in place of `/srv/git`; its database is already in `platform-data` |
+| `Mirror.ts`, `ops repo mirror` (`github-mirror.md`) | removed: a Forgejo push mirror per repository replaces them |
 | `Signoff.ts`, the build job, the queue, deploys, rollback | unchanged |
 
 ## Open checks

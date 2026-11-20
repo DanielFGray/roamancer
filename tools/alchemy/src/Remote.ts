@@ -8,10 +8,21 @@
  * not live. A job answers with its exit code: its output is for the operator to read, because
  * the journal holds the job's stdout and stderr as one stream.
  */
-import { Console, Context, Effect, Layer, Option, Schema as S, Stdio, type Stream } from "effect";
+import {
+  Console,
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema as S,
+  Stdio,
+  type Stream,
+} from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
+import * as Mirror from "./Mirror.ts";
 import { production, repositoryOf } from "./queue/Paths.ts";
 import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
 import type { JobSubmit } from "./queue/Schema.ts";
@@ -100,6 +111,11 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       );
     });
 
+    /** The ssh URL of `app`'s bare repository on the host, which may not exist yet. */
+    const repositoryUrl = Effect.fn("Remote.repositoryUrl")(function* (app: string) {
+      return `${yield* site.host}:${repositoryOf(production.repositories, app)}`;
+    });
+
     /**
      * Make `app`'s bare repository on the host unless it has one, as the operator over ssh,
      * and return the URL to push to.
@@ -107,10 +123,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const createRepository = Effect.fn("Remote.createRepository")(function* (app: string) {
       const host = yield* site.host;
       const printed = yield* Exec.output("ssh", [host, `${runner} repository ${Exec.quote(app)}`]);
-      return {
-        created: printed.trim() === "created",
-        url: `${host}:${repositoryOf(production.repositories, app)}`,
-      };
+      return { created: printed.trim() === "created", url: yield* repositoryUrl(app) };
     });
 
     /**
@@ -124,6 +137,37 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         `${runner} repository ${Exec.quote(app)} --delete`,
       ]);
       return printed.trim() === "deleted";
+    });
+
+    /**
+     * Point `app`'s bare repository on the host at its GitHub repository: set the URL of its
+     * `github` remote, as the operator over ssh. Reconcile mirrors an app whose repository has it.
+     */
+    const setMirrorRemote = Effect.fn("Remote.setMirrorRemote")(function* (
+      app: string,
+      url: string,
+    ) {
+      const repository = repositoryOf(production.repositories, app);
+      yield* Exec.output("ssh", [
+        yield* site.host,
+        `git -C ${Exec.quote(repository)} config remote.${Mirror.remoteName}.url ${Exec.quote(url)}`,
+      ]);
+    });
+
+    /**
+     * Store `value` at the KV v2 `path` with the `ops login` token the host holds. The value
+     * reaches `alchemy-runner secret set` on ssh's stdin, never on a command line.
+     */
+    const setSecret = Effect.fn("Remote.setSecret")(function* (
+      path: string,
+      key: string,
+      value: Redacted.Redacted<string>,
+    ) {
+      yield* Exec.output(
+        "ssh",
+        [yield* site.host, `${runner} secret set ${Exec.quote(path)} ${Exec.quote(key)}`],
+        Redacted.value(value),
+      );
     });
 
     /**
@@ -206,8 +250,11 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       build,
       signoff,
       listSignoffs,
+      repositoryUrl,
       createRepository,
       deleteRepository,
+      setMirrorRemote,
+      setSecret,
       run,
       direct,
       gate,

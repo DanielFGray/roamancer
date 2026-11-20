@@ -5,13 +5,14 @@
  * either records why it waits or builds and deploys the tree with no prompt: a push is the
  * approval. A queue job runs it, so it takes turns with deploys.
  */
-import { Cause, Console, Effect, FileSystem, Option, Schema as S } from "effect";
+import { Cause, Console, Effect, FileSystem, Option, type Redacted, Schema as S } from "effect";
 import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 import { runBuild, type BuildSite } from "./BuildJob.ts";
 import * as Cartridge from "./Cartridge.ts";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
 import * as CurrentMigration from "./CurrentMigration.ts";
+import * as Mirror from "./Mirror.ts";
 import { repositoryOf } from "./queue/Paths.ts";
 import * as Repositories from "./Repositories.ts";
 import { JobCommandError } from "./queue/Run.ts";
@@ -111,6 +112,13 @@ export interface ReconcileDeps {
     stage: string,
     env: Record<string, string>,
   ) => Effect.Effect<void, DeployFailed>;
+  /** The private half of `app`'s GitHub deploy key (Mirror.ts `keyPath`). */
+  readonly mirrorKey: (
+    app: string,
+  ) => Effect.Effect<
+    Redacted.Redacted<string>,
+    { readonly _tag: string; readonly message?: string }
+  >;
 }
 
 type Saved = Omit<ReconcileState, "checkedAt">;
@@ -149,6 +157,7 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
     triedTree: null,
     triedCommit: null,
     triedJob: null,
+    deployedCommit: null,
     status: "no-branch" as const,
     detail: "",
   }));
@@ -160,6 +169,59 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
       onSuccess: (seen) => actOn(app, target, seen, before, deps),
     }),
   );
+  yield* mirrorDeployed(app, target, deps);
+});
+
+/**
+ * Push the stage's last deployed commit to GitHub when the app's repository has a `github`
+ * remote and GitHub does not hold that commit yet (docs/design/github-mirror.md). It runs after
+ * every reconcile run, so a failed push is tried again a minute later, and an app that gets its
+ * remote after a deploy catches up with no new deploy. A failure is a status on show in
+ * `ops dash`, not a failed job, as an unreachable repository is.
+ */
+const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
+  app: string,
+  target: Target,
+  deps: ReconcileDeps,
+) {
+  const store = yield* StoreService;
+  const deployed = Option.flatMap(yield* store.getReconcile(target.stage), (state) =>
+    Option.fromNullishOr(state.deployedCommit),
+  );
+  if (Option.isNone(deployed)) return;
+  const commit = deployed.value;
+  const repository = repositoryOf(deps.repositories, app);
+  // A repository that cannot be read already shows as unreachable in the reconcile record.
+  const url = yield* Mirror.remoteUrl(repository).pipe(Effect.option, Effect.map(Option.flatten));
+  if (Option.isNone(url)) {
+    yield* store.removeMirror(target.stage);
+    return;
+  }
+  const before = yield* store.getMirror(target.stage);
+  const pushed = Option.getOrNull(
+    Option.flatMap(before, (row) => Option.fromNullishOr(row.pushedCommit)),
+  );
+  if (pushed === commit) return;
+  const what = `commit ${short(commit)} to ${url.value}`;
+  const outcome = yield* deps.mirrorKey(app).pipe(
+    Effect.flatMap((privateKey) =>
+      Mirror.push({ repository, url: url.value, commit, ref: target.ref, privateKey }),
+    ),
+    Effect.match({
+      onSuccess: () => ({
+        pushedCommit: commit,
+        status: "pushed" as const,
+        detail: `pushed ${what}`,
+      }),
+      onFailure: (error) => ({
+        pushedCommit: pushed,
+        status: "failed" as const,
+        detail: `${what}: ${describeFailure(error)} (ops wait ${deps.jobId})`,
+      }),
+    }),
+  );
+  yield* store.saveMirror({ stage: target.stage, ...outcome });
+  yield* Console.log(`${target.stage}: mirror ${outcome.status}: ${outcome.detail}`);
 });
 
 /** Save and print the outcome; returns the saved state for the next step. */
@@ -238,7 +300,11 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
       yield* deployTree(app, target, seen, signoff.value.id, deps).pipe(
         Effect.scoped,
         Effect.matchCauseEffect({
-          onSuccess: (pinned) => note(state, done, `${what} ${done} as ${pinned}`, tried),
+          onSuccess: (pinned) =>
+            note(state, done, `${what} ${done} as ${pinned}`, {
+              ...tried,
+              deployedCommit: seen.commit,
+            }),
           onFailure: (cause) => {
             const message = Option.match(Cause.findErrorOption(cause), {
               onSome: describeFailure,

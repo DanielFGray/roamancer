@@ -32,6 +32,7 @@ import * as path from "node:path";
 import * as BuildJobs from "./BuildJob.ts";
 import * as BuildStoreLive from "./BuildStore.ts";
 import * as Repositories from "./Repositories.ts";
+import * as Mirror from "./Mirror.ts";
 import * as Reconcile from "./Reconcile.ts";
 import * as RegistryLive from "./Registry.ts";
 import * as Cartridge from "./Cartridge.ts";
@@ -1002,6 +1003,7 @@ const reconcileJob = Effect.fn("reconcileJob")(function* (
       Effect.exit,
       Effect.map((exit) => exit._tag === "Success"),
     ),
+    mirrorKey: (app) => bao.readKv(Mirror.keyPath(app), Mirror.keyName),
     stage: (command, stage, extra) =>
       planOrDeploy(command, stage, { ...env, ...extra }).pipe(
         Effect.provide(context),

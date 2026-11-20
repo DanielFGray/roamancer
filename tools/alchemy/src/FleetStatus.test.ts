@@ -261,6 +261,7 @@ describe("render", () => {
         },
       ],
     },
+    mirrors: empty,
     dashboards: empty,
     endpoints: {
       _tag: "Available",
@@ -342,11 +343,38 @@ describe("withDependencies", () => {
       apps: empty,
       runner: empty,
       reconciles: empty,
+      mirrors: empty,
       dashboards: empty,
       endpoints: empty,
       jobs: { _tag: "Available", items: [collector, openobserve] },
     });
     assert.match(text, /needs openobserve: down/);
+  });
+
+  it("shows each mirrored stage's last push to GitHub", () => {
+    const empty = { _tag: "Available" as const, items: [] };
+    const text = render({
+      takenAt: "2026-11-18T10:00:00.000Z",
+      jobs: empty,
+      nodes: empty,
+      apps: empty,
+      runner: empty,
+      reconciles: empty,
+      mirrors: {
+        _tag: "Available",
+        items: [
+          {
+            stage: "shop",
+            status: "failed",
+            detail: "commit abc to git@github.com:o/shop.git: git exited 128 (ops wait 7)",
+            checkedAt: "2026-11-18T10:00:00.000Z",
+          },
+        ],
+      },
+      dashboards: empty,
+      endpoints: empty,
+    });
+    assert.match(text, /github mirror\n {2}shop +failed .*git exited 128 \(ops wait 7\)/);
   });
 
   it("counts a connected job missing from the list as down", () => {

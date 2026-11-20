@@ -36,6 +36,7 @@ import { request } from "./Client.ts";
 import { finished } from "./Finished.ts";
 import { spoolFile, under, type Paths } from "./Paths.ts";
 import { decodeRequest } from "./Protocol.ts";
+import * as Mirror from "../Mirror.ts";
 import { runJob } from "./Run.ts";
 import { unitName } from "./Schema.ts";
 import { layerServer, recover, serve, sweepSpool } from "./Serve.ts";
@@ -1584,6 +1585,7 @@ describe("queue reconcile jobs", () => {
     triedTree: null,
     triedCommit: null,
     triedJob: null,
+    deployedCommit: null,
     status: "waiting-signoff" as const,
     detail: "",
     ...patch,
@@ -1600,7 +1602,8 @@ describe("queue reconcile jobs", () => {
           `
           const { Database } = require("bun:sqlite");
           const db = new Database(${JSON.stringify(paths.database)});
-          db.run("DELETE FROM schema_migrations WHERE version IN (6, 7)");
+          db.run("DELETE FROM schema_migrations WHERE version IN (6, 7, 11)");
+          db.run("DROP TABLE mirrors");
           db.run("DROP TABLE reconciles");
           db.close();
           `,
@@ -1628,7 +1631,7 @@ describe("queue reconcile jobs", () => {
     }
   });
 
-  it("migration 7 keys an existing app's row and queued job by its live stage, and renames no-main", async () => {
+  it("migrations 7 and 11 key an existing app's row and queued job by its live stage, rename no-main, and keep a release's commit as deployed", async () => {
     const { root, paths } = tempRoot();
     try {
       const id = await withStore(
@@ -1645,7 +1648,8 @@ describe("queue reconcile jobs", () => {
           `
           const { Database } = require("bun:sqlite");
           const db = new Database(${JSON.stringify(paths.database)});
-          db.run("DELETE FROM schema_migrations WHERE version = 7");
+          db.run("DELETE FROM schema_migrations WHERE version IN (7, 11)");
+          db.run("DROP TABLE mirrors");
           db.run("UPDATE jobs SET payload = json_set(json_remove(payload, '$.stage'), '$.app', 'shop') WHERE id = ${id}");
           db.run("DROP TABLE reconciles");
           db.run(\`CREATE TABLE reconciles (
@@ -1669,8 +1673,8 @@ describe("queue reconcile jobs", () => {
           const store = yield* Store;
           const shop = Option.getOrThrow(yield* store.getReconcile("shop"));
           assert.deepEqual(
-            [shop.stage, shop.triedTree, shop.triedJob, shop.status],
-            ["shop", "t1", 4, "released"],
+            [shop.stage, shop.triedTree, shop.triedJob, shop.status, shop.deployedCommit],
+            ["shop", "t1", 4, "released", "c1"],
           );
           const blog = Option.getOrThrow(yield* store.getReconcile("blog"));
           assert.equal(blog.status, "no-branch");
@@ -1867,5 +1871,17 @@ describe("secret set on the socket", () => {
     assert.equal(pipedValue("secret\n"), "secret");
     assert.equal(pipedValue("secret\r\n"), "secret");
     assert.equal(pipedValue(" secret \n\n"), " secret \n");
+  });
+
+  it("accepts a GitHub mirror's deploy key, a multi-line value at a platform path", () => {
+    const value =
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\nNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----";
+    const request = {
+      _tag: "setSecret",
+      path: Mirror.keyPath("dfg-rocks"),
+      key: Mirror.keyName,
+      value: pipedValue(`${value}\n`),
+    };
+    assert.deepEqual(decodeRequest(request), request);
   });
 });

@@ -28,12 +28,13 @@ import type {
   Health,
   JobStatus,
   NodeStatus,
+  MirrorOutcome,
   ReconcileOutcome,
   RunnerJob,
   Snapshot,
 } from "./fleet/Snapshot.ts";
 import { type Job, subject } from "./queue/Schema.ts";
-import { type Reconcile, Store } from "./queue/Store.ts";
+import { type Mirror, type Reconcile, Store } from "./queue/Store.ts";
 
 const runnerJobs = 20;
 
@@ -46,13 +47,14 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const state = yield* yield* State;
   // Both sections read the stages: where jobs answer, and where dashboards open.
   const stages = yield* Effect.cached(DeployedStages.readStages(state));
-  const [read, nodes, apps, runner, reconciles, dashboards, endpoints] = yield* Effect.all(
+  const [read, nodes, apps, runner, reconciles, mirrors, dashboards, endpoints] = yield* Effect.all(
     [
       available(readJobs(nomad, allocations)),
       available(readNodes(nomad, allocations)),
       available(deployments.newest().pipe(Effect.flatMap(Effect.forEach(appRelease)))),
       available(store.list({ limit: runnerJobs }).pipe(Effect.map(Arr.map(runnerJob)))),
       available(store.listReconciles().pipe(Effect.map(Arr.map(reconcileOutcome)))),
+      available(store.listMirrors().pipe(Effect.map(Arr.map(mirrorOutcome)))),
       available(Effect.flatMap(stages, DeployedStages.dashboards)),
       available(Effect.flatMap(stages, DeployedStages.endpoints)),
     ],
@@ -71,6 +73,7 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
     apps,
     runner,
     reconciles,
+    mirrors,
     dashboards,
     endpoints,
   } satisfies Snapshot;
@@ -82,6 +85,14 @@ export const reconcileOutcome = (row: Reconcile): ReconcileOutcome => ({
   status: row.status,
   detail: row.detail,
   job: row.triedJob,
+  checkedAt: row.checkedAt,
+});
+
+/** A stage's mirror record as the snapshot shows it. */
+export const mirrorOutcome = (row: Mirror): MirrorOutcome => ({
+  stage: row.stage,
+  status: row.status,
+  detail: row.detail,
   checkedAt: row.checkedAt,
 });
 
@@ -398,6 +409,11 @@ export const render = (snapshot: Snapshot): string =>
       `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
         (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : "") +
         stagedAddresses(snapshot.endpoints, outcome),
+    ]),
+    ``,
+    `github mirror`,
+    ...renderSection(snapshot.mirrors, (outcome) => [
+      `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}`,
     ]),
     ``,
     `apps`,
