@@ -145,6 +145,7 @@ export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
     yield* requireExtensions(before, yield* availableExtensions(next), target);
     yield* restoreCluster(next, dumpFile);
     const after = yield* inventory(next);
+    yield* analyze(next, after);
     const differences = compareInventories(before, after);
     if (differences.length > 0) {
       return yield* new JobCommandError({
@@ -485,6 +486,25 @@ const describe = (found: Inventory) =>
         `${database.name} (${database.tables.length} tables, ${database.tables.reduce((sum, table) => sum + table.rows, 0)} rows)`,
     )
     .join(", ")}.`;
+
+/**
+ * Gathers planner statistics in every restored database. A dump carries no statistics, so
+ * until autovacuum reaches a table the planner guesses its size.
+ */
+const analyze = (endpoint: Endpoint, restored: Inventory) =>
+  Effect.forEach(
+    restored.databases,
+    (database) =>
+      onDatabase(
+        endpoint,
+        database.name,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`ANALYZE`;
+        }),
+      ),
+    { discard: true },
+  );
 
 /** The extensions a server can create: those whose files its image ships. */
 const availableExtensions = (endpoint: Endpoint) =>

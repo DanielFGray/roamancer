@@ -224,6 +224,15 @@ describe("postgres upgrade", { skip }, () => {
     ]);
     assert.equal(psql(newServer, "shop", "SELECT count(*) FROM items"), "250");
     assert.equal(psql(newServer, "shop", "SELECT count(*) FROM ids"), "7");
+    assert.equal(
+      psql(
+        newServer,
+        "shop",
+        "SELECT count(*) FROM pg_stat_user_tables WHERE last_analyze IS NULL",
+      ),
+      "0",
+      "the restored tables have planner statistics",
+    );
     assert.equal(psql(newServer, "blog", "SELECT count(*) FROM posts"), "40");
     assert.equal(
       psql(newServer, "postgres", "SELECT current_setting('server_version_num')::int / 10000"),

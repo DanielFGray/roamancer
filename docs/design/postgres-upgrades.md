@@ -34,7 +34,7 @@ The job reads the major the server answers with (the old major) and the major th
 4. **Point at the new major.** Deploy the `platform-data` stage with the new major named as an argument of the deploy (`planOrDeploy`'s `postgresMajor`). Nomad starts the new image on `postgres-data-<new>`, which is empty, so the image initialises it. The job then reads the service's address again until the server behind it answers with the new major: right after the deploy Nomad can still name the old allocation, and a restore into the old server would duplicate the rows of every table without a primary key.
 5. **Extension check.** Ask the new server for `pg_available_extensions`. Fail, before the restore, when a database uses an extension the new server cannot create. The answer comes from the server itself, so no separate job reads the image; a failure here rolls back like any later step.
 6. **Restore.** `psql` replays the dump. The job fails on any `ERROR` except `role "postgres" already exists`, which every fresh cluster prints.
-7. **Verify.** Read the inventory again. Every role, database, extension name and table row count must match. An extension's version may differ, because a newer image ships newer extension versions and the dump creates each extension at the image's default version; the job prints each change.
+7. **Verify.** Read the inventory again. Run `ANALYZE` in every database, because a dump carries no planner statistics. Every role, database, extension name and table row count must match. An extension's version may differ, because a newer image ships newer extension versions and the dump creates each extension at the image's default version; the job prints each change.
 8. **Start the apps** from the saved specs. Delete the dump.
 
 ### Failure
