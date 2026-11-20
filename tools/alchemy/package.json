@@ -15,13 +15,13 @@
     "build:web": "vite build web"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.0.6",
-    "@effect/platform-node": "4.0.6",
-    "@effect/sql-pg": "4.0.6",
-    "@effect/sql-sqlite-node": "4.0.6",
+    "@effect/platform-bun": "4.1.4",
+    "@effect/platform-node": "4.1.4",
+    "@effect/sql-pg": "4.1.4",
+    "@effect/sql-sqlite-node": "4.1.4",
     "@redis/client": "^5.12.1",
-    "alchemy": "2.0.0-beta.84",
-    "effect": "4.0.6",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "4.1.4",
     "pg": "8.23.1"
   },
   "devDependencies": {

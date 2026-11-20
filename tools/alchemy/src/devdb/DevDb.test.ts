@@ -2,6 +2,8 @@ import { describe, it, before, after } from "node:test";
 import * as assert from "node:assert/strict";
 import { postgresContainer } from "../testing/postgresContainer.ts";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as S from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -52,7 +54,7 @@ const request = (passwords: { readonly api: string; readonly migration: string }
           },
         ],
       });
-    }).pipe(Effect.provide(BunServices.layer)),
+    }).pipe(Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto))),
   );
 
 const run = (devRequest: DevDbRequest, action: Parameters<typeof runDevDbAction>[1]) =>

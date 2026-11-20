@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as S from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
@@ -435,11 +436,14 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
         target: input.news.server,
       }),
     );
-  const catchProvision = Effect.catchTags({
-    PostgresProvisioningError: (error: PostgresProvisioningError) =>
-      Effect.fail(provisioningError(error)),
-    SqlError: () => connectError(),
-  });
+  const catchProvision = <A, R>(self: Effect.Effect<A, PostgresProvisioningError | SqlError, R>) =>
+    self.pipe(
+      Effect.catchTags({
+        PostgresProvisioningError: (error: PostgresProvisioningError) =>
+          Effect.fail(provisioningError(error)),
+        SqlError: () => connectError(),
+      }),
+    );
 
   // One deploy at a time creates or copies a database. The plain path uses the shared
   // provisioner (its own lock). The copy path holds the lock across dump and rename.

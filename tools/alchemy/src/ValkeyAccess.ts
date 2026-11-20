@@ -3,7 +3,7 @@ import * as Provider from "alchemy/Provider";
 import { isResolved } from "alchemy/Diff";
 import { createClient } from "@redis/client";
 import * as Arr from "effect/Array";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
@@ -150,7 +150,7 @@ export const reconcile = Effect.fn("ValkeyAccess.reconcile")(function* (input: {
   readonly news: ValkeyAccessProps;
   readonly nomad: typeof Nomad.Service;
   readonly openBao: typeof OpenBao.Service;
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: SecureRandom.SecureRandom["Service"];
 }) {
   const endpoint = yield* firstServiceLocation(
     input.news.server,
@@ -289,7 +289,7 @@ export const ValkeyAccessProvider = () =>
     Effect.gen(function* () {
       const nomad = yield* Nomad;
       const openBao = yield* OpenBao;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const journal = yield* OperationJournal;
 
       return ValkeyAccess.Provider.of({

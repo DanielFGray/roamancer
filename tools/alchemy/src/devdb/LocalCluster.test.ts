@@ -6,9 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as S from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { DevDbRequest } from "./Declaration.ts";
 import { runDevDbAction } from "./Actions.ts";
@@ -24,7 +27,9 @@ import { scramVerifier } from "./Scram.ts";
 // throwaway containers, volumes and ports. They skip when Docker does not hold that image;
 // `docker pull` fetches it from the cluster registry.
 const platform = await Effect.runPromise(
-  devPostgresSettings().pipe(Effect.provide(BunServices.layer)),
+  devPostgresSettings().pipe(
+    Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto)),
+  ),
 );
 const haveImage =
   spawnSync("docker", ["image", "inspect", platform.image], { stdio: "ignore" }).status === 0;
@@ -58,12 +63,14 @@ const request = Effect.runPromise(
         },
       ],
     });
-  }).pipe(Effect.provide(BunServices.layer)),
+  }).pipe(Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto))),
 );
 
 const start = (settings: DevPostgresSettings, password: string) =>
   Effect.runPromise(
-    ensureDevPostgres(settings, Redacted.make(password)).pipe(Effect.provide(BunServices.layer)),
+    ensureDevPostgres(settings, Redacted.make(password)).pipe(
+      Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto)),
+    ),
   );
 
 const removeCluster = (settings: DevPostgresSettings) => {
@@ -83,7 +90,7 @@ const as = (port: number, username: string, database: string) =>
   );
 
 const query = <A extends object>(
-  layer: ReturnType<typeof as>,
+  layer: Layer.Layer<SqlClient.SqlClient, SqlError>,
   run: (sql: SqlClient.SqlClient) => Effect.Effect<ReadonlyArray<A>, unknown>,
 ) => Effect.runPromise(Effect.flatMap(SqlClient.SqlClient, run).pipe(Effect.provide(layer)));
 
@@ -141,7 +148,7 @@ describe("local dev cluster", { skip: !haveImage }, () => {
       const startOnce = () =>
         Effect.runPromise(
           withClusterLock(home, ensureDevPostgres(race, Redacted.make("admin-race"))).pipe(
-            Effect.provide(BunServices.layer),
+            Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto)),
           ),
         );
       const [one, two] = await Promise.all([startOnce(), startOnce()]);

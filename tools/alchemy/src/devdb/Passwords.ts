@@ -5,7 +5,7 @@
  */
 import * as path from "node:path";
 import * as Config from "effect/Config";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -30,7 +30,7 @@ const lockPathFor = (home: string) => path.join(stateDir(home), "dev-db.lock");
 const lockPidPath = (lock: string) => path.join(lock, "pid");
 
 const generatePassword = Effect.fn("devdb.generatePassword")(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   return Hex.encode(yield* crypto.randomBytes(32));
 });
 
