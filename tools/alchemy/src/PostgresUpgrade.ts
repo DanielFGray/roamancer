@@ -17,6 +17,7 @@ import {
   Cause,
   Console,
   Context,
+  Duration,
   Schedule,
   Effect,
   FileSystem,
@@ -71,6 +72,8 @@ export class PostgresHost extends Context.Service<
     /** Removes every running service job of an app stage, live or staged, and returns them. */
     readonly stopApps: Effect.Effect<ReadonlyArray<StoppedApp>, JobCommandError>;
     readonly startApps: (apps: ReadonlyArray<StoppedApp>) => Effect.Effect<void, JobCommandError>;
+    /** Empties the data folder of `major`, a major no job runs on. */
+    readonly clearFolder: (major: number) => Effect.Effect<void, JobCommandError>;
     /** Deploys the platform's data stage with the image and data volume of `major`. */
     readonly pointAt: (major: number) => Effect.Effect<void, JobCommandError>;
   }
@@ -79,6 +82,15 @@ export class PostgresHost extends Context.Service<
   static readonly layerDeploying = (
     deploy: (major: number) => Effect.Effect<void, JobCommandError>,
   ) => Layer.effect(PostgresHost, makeHost(deploy));
+}
+
+/** How long the upgrade waits for a server to accept connections and run the major it expects. */
+export class ServerWait extends Context.Reference<Duration.Duration>(
+  "alchemy/PostgresUpgrade/ServerWait",
+  { defaultValue: () => Duration.minutes(3) },
+) {
+  static readonly layer = (wait: Duration.Input) =>
+    Layer.succeed(ServerWait, Duration.fromInputUnsafe(wait));
 }
 
 export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
@@ -102,6 +114,9 @@ export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
     });
   }
   yield* Console.log(`Upgrading Postgres ${current} to ${target}.`);
+  // A failed earlier run may have restored part of a dump into the new major's folder, and a
+  // restore into a non-empty cluster fails. Nothing runs on that folder, so the apps keep running.
+  yield* host.clearFolder(target);
 
   // The dump holds every password hash, so only the runner's user may read it.
   yield* fs
@@ -124,8 +139,7 @@ export const upgrade = Effect.fn("PostgresUpgrade.upgrade")(function* (input: {
     yield* dumpCluster(old, dumpFile);
     yield* Ref.set(pointed, true);
     yield* host.pointAt(target);
-    const next = yield* host.endpoint;
-    yield* waitUntilReady(next);
+    const next = yield* reachMajor(host, target);
     // The new server is the one authority on what it can create: ask it before the restore,
     // while its folder is still empty and the old one untouched.
     yield* requireExtensions(before, yield* availableExtensions(next), target);
@@ -227,6 +241,23 @@ const makeHost = (deploy: (major: number) => Effect.Effect<void, JobCommandError
       mountedVolume: deployedVolume(nomad),
       stopApps: stopApps(nomad),
       startApps: startApps(nomad),
+      clearFolder: (major) =>
+        Option.match(PostgresMajor.imageOf(setting, major), {
+          onNone: () =>
+            Effect.fail(
+              new JobCommandError({
+                message: `postgres.json lists no image for Postgres ${major}.`,
+              }),
+            ),
+          onSome: (image) =>
+            runWipe(`postgres-clear-${major}`, {
+              volume: PostgresMajor.dataVolume(major),
+              image,
+            }).pipe(
+              Effect.provideService(Nomad, nomad),
+              Effect.mapError(messageOf(`empty Postgres ${major}'s folder`)),
+            ),
+        }),
       pointAt: deploy,
     });
   });
@@ -584,16 +615,52 @@ const serverMajor = (endpoint: Endpoint) =>
     }),
   );
 
-/** Retries a connection for three minutes: a new container takes a while to initialize. */
+/**
+ * The service's endpoint once the server behind it runs `major`. Right after a deploy, Nomad
+ * can still list the old allocation under the service name, and a restore into the old server
+ * would duplicate every row of a table with no primary key; so the endpoint is read again on
+ * each try. Retries for the server wait, which also covers a new container's initialization.
+ */
+const reachMajor = (host: PostgresHost["Service"], major: number) =>
+  untilServerWait(
+    host.endpoint.pipe(
+      Effect.flatMap((endpoint) =>
+        serverMajor(endpoint).pipe(
+          Effect.flatMap((found) =>
+            found === major
+              ? Effect.succeed(endpoint)
+              : Effect.fail(
+                  new JobCommandError({
+                    message: `the Postgres service answers with Postgres ${found}, not ${major}`,
+                  }),
+                ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+/** Retries a connection for the server wait: a new container takes a while to initialize. */
 const waitUntilReady = (endpoint: Endpoint) =>
-  onDatabase(
-    endpoint,
-    "postgres",
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`SELECT 1`;
-    }),
-  ).pipe(Effect.retry({ times: 60, schedule: Schedule.spaced("3 seconds") }));
+  untilServerWait(
+    onDatabase(
+      endpoint,
+      "postgres",
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`SELECT 1`;
+      }),
+    ),
+  );
+
+/** Retries `effect` every three seconds until it succeeds or the server wait runs out. */
+const untilServerWait = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const wait = yield* ServerWait;
+    return yield* effect.pipe(
+      Effect.retry(Schedule.spaced("3 seconds").pipe(Schedule.upTo({ duration: wait }))),
+    );
+  });
 
 /**
  * Points the platform at the major that ran before and reads its databases again. The text it
@@ -604,8 +671,7 @@ const rollBack = Effect.fn("PostgresUpgrade.rollBack")(function* (
   major: number,
 ) {
   return yield* host.pointAt(major).pipe(
-    Effect.andThen(host.endpoint),
-    Effect.flatMap((endpoint) => waitUntilReady(endpoint).pipe(Effect.as(endpoint))),
+    Effect.andThen(reachMajor(host, major)),
     Effect.flatMap(inventory),
     Effect.map((found) => `Postgres ${major} serves ${describe(found)} `),
   );

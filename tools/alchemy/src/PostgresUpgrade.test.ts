@@ -16,6 +16,7 @@ import {
   type Inventory,
   type StoppedApp,
   PostgresHost,
+  ServerWait,
   appJobs,
   compareInventories,
   forget,
@@ -128,10 +129,32 @@ const seed = (server: { readonly port: number }) => {
 /** pgsodium has no server key on the platform (no shared_preload_libraries), so the caller keys values. */
 const vaultKey = "decode(repeat('0b', 32), 'hex')";
 
+/** Returns the new server to the state of a fresh folder: no databases or roles but postgres. */
+const emptyServer = (server: { readonly port: number }) => {
+  const databases = psql(
+    server,
+    "postgres",
+    "SELECT datname FROM pg_database WHERE datname <> 'postgres' AND NOT datistemplate",
+  );
+  for (const name of databases.split("\n").filter((line) => line !== ""))
+    psql(server, "postgres", `DROP DATABASE "${name}" WITH (FORCE)`);
+  const roles = psql(
+    server,
+    "postgres",
+    "SELECT rolname FROM pg_roles WHERE rolname <> 'postgres' AND rolname NOT LIKE 'pg\\_%'",
+  );
+  for (const name of roles.split("\n").filter((line) => line !== ""))
+    psql(server, "postgres", `DROP ROLE "${name}"`);
+};
+
 const hostLayer = (state: {
   readonly serving: Ref.Ref<{ readonly port: number }>;
   readonly calls: Array<string>;
   readonly pointFails?: boolean;
+  /** Runs on the new server right after the platform points at it. */
+  readonly afterPoint?: () => void;
+  /** The deploy succeeds, but the service keeps naming the old server. */
+  readonly serviceStaysOld?: boolean;
 }) =>
   Layer.succeed(
     PostgresHost,
@@ -152,7 +175,20 @@ const hostLayer = (state: {
           ? Effect.fail(new JobCommandError({ message: "deploy failed" }))
           : Effect.sync(() => {
               state.calls.push(`point at ${major}`);
-            }).pipe(Effect.andThen(Ref.set(state.serving, major === NEW ? newServer : oldServer))),
+              if (major === NEW) state.afterPoint?.();
+            }).pipe(
+              Effect.andThen(
+                Ref.set(
+                  state.serving,
+                  major === NEW && state.serviceStaysOld !== true ? newServer : oldServer,
+                ),
+              ),
+            ),
+      clearFolder: (major) =>
+        Effect.sync(() => {
+          state.calls.push(`clear ${major}`);
+          emptyServer(newServer);
+        }),
     }),
   );
 
@@ -180,7 +216,12 @@ describe("postgres upgrade", { skip }, () => {
       ),
     );
 
-    assert.deepEqual(state.calls, ["stop apps", `point at ${NEW}`, "start apps shop"]);
+    assert.deepEqual(state.calls, [
+      `clear ${NEW}`,
+      "stop apps",
+      `point at ${NEW}`,
+      "start apps shop",
+    ]);
     assert.equal(psql(newServer, "shop", "SELECT count(*) FROM items"), "250");
     assert.equal(psql(newServer, "shop", "SELECT count(*) FROM ids"), "7");
     assert.equal(psql(newServer, "blog", "SELECT count(*) FROM posts"), "40");
@@ -245,11 +286,10 @@ describe("postgres upgrade", { skip }, () => {
 
   it("points back at the old major and starts the apps when the restore fails", async () => {
     // A database named `shop` on the new server makes the restore print an error.
-    psql(newServer, "postgres", "DROP DATABASE IF EXISTS shop");
-    psql(newServer, "postgres", "CREATE DATABASE shop");
     const state = {
       serving: Ref.makeUnsafe<{ readonly port: number }>(oldServer),
       calls: [] as Array<string>,
+      afterPoint: () => psql(newServer, "postgres", "CREATE DATABASE shop"),
     };
     const message = await Effect.runPromise(
       upgrade({ jobId: 2, directory }).pipe(
@@ -262,6 +302,7 @@ describe("postgres upgrade", { skip }, () => {
     assert.match(message, /Postgres 17 runs again with its apps/);
     assert.match(message, /database "shop" already exists/);
     assert.deepEqual(state.calls, [
+      `clear ${NEW}`,
       "stop apps",
       `point at ${NEW}`,
       `point at ${OLD}`,
@@ -291,7 +332,41 @@ describe("postgres upgrade", { skip }, () => {
     ).finally(() => rmSync(directory, { recursive: true, force: true }));
     assert.match(message, /rollback to Postgres 17 failed too/);
     assert.match(message, /apps-3\.json/);
-    assert.deepEqual(state.calls, ["stop apps"]);
+    assert.deepEqual(state.calls, [`clear ${NEW}`, "stop apps"]);
+  });
+
+  it("runs again after a failed restore left part of the dump on the new server", async () => {
+    psql(newServer, "postgres", "CREATE DATABASE shop");
+    const state = {
+      serving: Ref.makeUnsafe<{ readonly port: number }>(oldServer),
+      calls: [] as Array<string>,
+    };
+    await Effect.runPromise(
+      upgrade({ jobId: 4, directory }).pipe(
+        Effect.provide(Layer.mergeAll(hostLayer(state), BunServices.layer)),
+      ),
+    );
+    assert.equal(psql(newServer, "shop", "SELECT count(*) FROM items"), "250");
+  });
+
+  it("does not restore into the old server while the service still names it", async () => {
+    const state = {
+      serving: Ref.makeUnsafe<{ readonly port: number }>(oldServer),
+      calls: [] as Array<string>,
+      serviceStaysOld: true,
+    };
+    const before = psql(oldServer, "shop", "SELECT count(*) FROM items");
+    const message = await Effect.runPromise(
+      upgrade({ jobId: 5, directory }).pipe(
+        Effect.provide(
+          Layer.mergeAll(hostLayer(state), ServerWait.layer("4 seconds"), BunServices.layer),
+        ),
+        Effect.flip,
+        Effect.map((error) => error.message),
+      ),
+    );
+    assert.match(message, /answers with Postgres 17, not 18/);
+    assert.equal(psql(oldServer, "shop", "SELECT count(*) FROM items"), before);
   });
 });
 
@@ -368,6 +443,7 @@ describe("postgres forget", () => {
         stopApps: Effect.die("forget does not stop apps"),
         startApps: () => Effect.die("forget does not start apps"),
         pointAt: () => Effect.die("forget does not deploy"),
+        clearFolder: () => Effect.die("forget does not clear the new folder"),
       }),
     );
   const refusal = (major: number, mounted: Option.Option<string>) =>

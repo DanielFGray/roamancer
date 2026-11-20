@@ -41,8 +41,9 @@ export const wipeJobSpec = (nomadJob: string, wipe: Wipe) => ({
           Driver: "podman",
           Config: {
             image: wipe.image,
-            command: "/bin/sh",
-            args: ["-ec", wipeScript],
+            // `entrypoint`, not `command`: an image's own entrypoint, such as the Postgres
+            // image's server start, would otherwise run with the script as its arguments.
+            entrypoint: ["/bin/sh", "-ec", wipeScript],
           },
           VolumeMounts: [{ Volume: "data", Destination: "/data", ReadOnly: false }],
           Resources: { CPU: 100, MemoryMB: 64 },
