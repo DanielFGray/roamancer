@@ -10,4 +10,5 @@
 
 - New `tools/alchemy` code reaches the control host through `ops switch <commit>`, which needs the OpenBao login token. A change to `nixos/`, `flake.nix`, `flake.lock` or `tools/alchemy/src/gate/` needs `ops rebuild`, which needs the operator's password. Ask the operator for a switch or a rebuild only when a deploy needs the change. A commit that adds a key to a job request or a cartridge makes `ops` fail against the older runner, so keep it on a branch and merge it into develop just before the switch or rebuild.
 - A change that removes a job kind or adds a required key to a job request needs a queue store migration (src/queue/Store.ts) for the rows already stored, or the runner's front end fails to start.
+- A privileged action is one operation in `tools/alchemy/src/operations.ts`; see docs/design/control-plane-operations.md.
 - Retiring an app: `ops retire run <app>`, then remove the lines `ops retire check <app>` lists; see docs/design/app-retirement.md.

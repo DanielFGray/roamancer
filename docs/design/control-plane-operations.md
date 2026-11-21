@@ -1,14 +1,14 @@
 # Control-plane operations
 
-Status: proposed (ep-9a8f2b, task ts-1bd0a1). Nothing here is built yet.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Nothing here is built yet.
 
 ## Summary
 
 Each privileged action is one **operation**: a value that names the action, its payload schema, where it runs, and its handler. The **registry** is the one list of operations. The job kinds, the submit union, the subject and recovery rules, the runner's dispatch, the workstation call and the runner's published operation list all derive from it. Adding an operation then costs its own module and one registry line.
 
-The registry runs over today's line protocol on the front end's socket (shape A below). `effect/rpc` works over the same socket (shape B), but it is marked unstable in Effect 4.1.4 and it does not remove the fixed cost that the registry removes. So shape B is not part of this plan.
+The registry builds `effect/rpc` groups, and `ops` reaches the host only through their clients. The front end serves its group on its unix socket, which `ops` reaches through ssh. Operator actions use the same rpc client over ssh's stdio.
 
-The queue stays. `effect/workflow` replays an interrupted step, which breaks the rule that an interrupted deploy is never applied again (ts-26fcb1).
+The hand-built queue stays. `effect/workflow` replays an interrupted step, which breaks the rule that an interrupted deploy is never applied again (ts-26fcb1). So rpc carries requests, and the queue keeps the turns, the stored rows and the crash recovery.
 
 ## Why
 
@@ -20,6 +20,8 @@ Adding one operation today costs about 45 to 85 routing lines across 5 files, ho
 - a workstation command that calls `Remote.run`, registered in `src/ops.ts`;
 - the merge-order rule: a new kind or key makes `ops` fail against an older runner (AGENTS.md);
 - the closed union: stored rows decode with `JobCommand` and `JobSubmit`, so removing a kind or adding a required key needs a queue store migration (AGENTS.md; exec's `task` key needed 72 lines in ca4fd4c).
+
+The transport adds its own fixed code: `queue/Protocol.ts` (145 lines), `queue/Client.ts` (81), the request switch in `queue/Serve.ts` (307) and `queue/Upload.ts` (32). Every direct request is a member of the `Request` union and a case of that switch. The rpc server replaces both.
 
 ## The operation
 
@@ -35,15 +37,16 @@ export const PostgresForget = Operation.job("postgres-forget", {
 
 An operation has:
 
-- `name`: the stored kind and the request tag. It never changes; a rename is a new operation.
+- `name`: the stored kind and the rpc tag. It never changes; a rename is a new operation.
 - `payload`: a Schema struct. It is the only input. A new key carries a default (`withDecodingDefaultKey`), so a newer runner reads rows that an older one stored.
+- `success` and `error` (direct and operator operations): the answer schemas. A job's answer is fixed: its id on submit, and its output stream and exit through `wait`.
 - `where`: one of three executors, set by the constructor:
   - `Operation.job`: queued, stored, run in its own `alchemy-job@<id>` unit, one at a time.
-  - `Operation.direct`: answered by the front end at once, never stored. Examples are `list`, `show`, `wait`, `token`, `signoff`, `setSecret` and `findImage`.
+  - `Operation.direct`: answered by the front end at once, never stored. Examples are `list`, `show`, `wait`, `signoff`, `setSecret` and `findImage`.
   - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
 - `subject` (jobs): the stage or resource that the fleet page shows.
 - `recovery` (jobs): what an interruption leaves behind. `Recovery.planStage(payload => stage)` queues one plan for that stage, and `Recovery.none` queues nothing. This replaces `recoveryStage`.
-- `run`: the handler. A job handler gets the job's id and its services, and a direct handler gets the front end's services.
+- `run`: the handler. A job handler gets the job's id and its services, and a direct or operator handler gets its executor's services.
 
 The workstation command stays hand-written, because it holds real interface logic such as the `--yes` confirmation. It calls `Remote.call(PostgresForget, { major })`. That call is typed by the operation, so the command cannot send a payload the runner does not accept.
 
@@ -54,31 +57,37 @@ The workstation command stays hand-written, because it holds real interface logi
 | Today, by hand | Derived |
 | --- | --- |
 | `JobCommand` literals | the job operations' names |
-| `JobSubmit` and `StagelessSubmit` unions | one tagged union of the job payloads |
+| `JobSubmit` and `StagelessSubmit` unions | one tagged union of the job payloads, for the stored rows |
 | `subject` switch, `recoveryStage` | each operation's `subject` and `recovery` |
 | the job dispatch in `cli.ts` | a lookup by name, then `run` |
-| the request union in `queue/Protocol.ts` and its switch in `queue/Serve.ts` | the direct operations |
-| the `Remote.ts` method for each operation | one `Remote.call(operation, payload)`, which routes by `where` |
+| `queue/Protocol.ts`, `queue/Client.ts` and the switch in `queue/Serve.ts` | the front end's `RpcGroup`: one `submit` rpc per job operation, `wait` as a streaming rpc, and one rpc per direct operation |
+| direct `alchemy-runner` subcommands and raw ssh in `Remote.ts` | the operator `RpcGroup`, served by `alchemy-runner operator` on stdio |
+| each `Remote.ts` method | one `Remote.call(operation, payload)`, which picks the group by `where` |
 | the fleet page's kind labels | each operation's `summary` |
-| the runner's operation list (new) | each operation's name and payload keys |
+| the runner's operation list (new) | the `operations` rpc: each name and its payload keys |
 
 ## One path to the host
 
-`ops` reaches the host only through `Remote.call`:
+`ops` reaches the host only through `Remote.call`, with one rpc client and two transports:
 
-- a job: `alchemy-runner submit`, then `wait` to follow it (as today);
-- a direct operation: one request line on the front end's socket, through ssh (as today);
-- an operator operation: `ssh <host> alchemy-runner operator <name>`, with the payload as one JSON line on stdin.
+- **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer` with `RpcSerialization.layerNdjson`, so the front end has no protocol code of its own.
+- **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns.
 
-Raw ssh in `Remote.ts`, such as the mirror's `git config` and `run`, becomes operator operations, so every action on the host is named in the registry.
+A job keeps today's flow. `submit` stores the row and answers with its id. Then `wait` streams the job's output lines and ends with its exit. The spike carried typed errors and a streamed output across this hop.
+
+The client's layer is built into the caller's scope (`Layer.build`, then `provideContext`). Providing it to `RpcClient.make` directly closes the client's scope when `make` returns, and the client then hangs (found in the spike).
 
 ## Turn and token rules
 
-- **One job at a time.** The SQLite reservation (`queued -> starting`) stays the lock. A dropped ssh connection interrupts whatever serves it, so the turn cannot live in the connection.
+- **One job at a time.** The SQLite reservation (`queued -> starting`) stays the lock, not an rpc middleware. A dropped ssh connection interrupts the rpc handler that serves it, so the turn cannot live in the connection. A dropped `wait` stops following the job; the job runs on in its unit.
 - **Direct operations do not take turns.** Each one must be safe to interrupt, because a dropped connection interrupts it.
-- **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `setSecret` keeps its value on ssh's stdin and the socket, as today.
+- **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `setSecret` sends its value in the rpc payload over ssh, never on a command line.
 - **Tokens stay on the host.** No payload or answer schema has a token field. The front end reads tokens from its own service, as today.
-- **Large bodies stay a side path.** The build upload sends a JSON line, then raw tar bytes. It stays one direct operation with a byte body after its line.
+- **Exact keys.** Each rpc sets `Rpc.ParseOptions` to `onExcessProperty: "error"`, as `queue/Protocol.ts` does today. Dropping an unknown key would run a request with an older meaning, so the rule stays as the last guard behind the ops check.
+
+## The build upload
+
+Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The ndjson rpc protocol carries no raw bytes. The build becomes a direct operation whose payload is a stream of byte chunks, encoded with the rpc's binary-safe serialization. If the ndjson stream of base64 chunks is too slow for the tree sizes in use (up to 1.6 GB exported), the build keeps `alchemy-runner build` on stdin as an operator-side step that hands the archive to the front end on the host. The pilot measures this before ts-2b4735 moves the build.
 
 ## Stored rows: lazy decode
 
@@ -92,27 +101,38 @@ So removing a kind needs no migration: old rows stay listed. Adding a key needs 
 
 ## The runner's operation list and the ops check
 
-Requests keep exact keys (`onExcessProperty: "error"` in `queue/Protocol.ts`). Dropping an unknown key would run a request with an older meaning. That rule is correct, and it stays as the last guard.
+Before its first call, `ops` calls the `operations` rpc: each operation's name, `where` and payload key names. `ops` caches the list against the runner revision that `noteRunnerRevision` already reads. When the list lacks the operation, or lacks a key that this call sets, `ops` stops before it sends anything with "this runner is older than ops: run `ops switch <commit>`". An unknown rpc tag (the server's "Unknown request tag" defect) gets the same message, for a call that skipped the check.
 
-Before its first call, `ops` asks the runner for its operation list: each operation's name, `where` and payload key names. `ops` caches the list against the runner revision that `noteRunnerRevision` already reads. When the list lacks the operation, or lacks a key that this call sets, `ops` stops before it sends anything with "this runner is older than ops: run `ops switch <commit>`". The merge-order rule becomes this check: a branch can merge whenever, and only a call that needs the newer runner waits for `ops switch`.
+The merge-order rule becomes this check: a branch can merge whenever, and only a call that needs the newer runner waits for `ops switch`.
 
-## The gate's token hand-off
+## The gate and the cutover
 
-`alchemy-gate` is installed by `ops rebuild`. It sends `{ _tag: "token" }` on the front end's socket (`gate/Commands.ts` for `ops login`, and `gate/Switch.ts` `handOff` after a switch). A switch changes the front end but not the gate. The rebuild check (`needsRebuild` in `gate/Rules.ts`) covers `src/gate/`, not `src/queue/`.
+`alchemy-gate` is installed by `ops rebuild`, and a switch never changes it. It sends the runner token to the front end on its socket: `gate/Commands.ts` for `ops login`, and `handOff` in `gate/Switch.ts` after a switch. The rebuild check (`needsRebuild` in `gate/Rules.ts`) covers `src/gate/`, not `src/queue/`.
 
-So the `token` request and its answer are a contract between two versions. The design keeps that contract fixed:
+So the token hand-off is a contract between two versions, and it moves into the gate:
 
-- Move the `token` request schema, its answer and the socket client the gate uses into `src/gate/HandOff.ts`. A change to it then needs a rebuild, and the switch service refuses it.
-- The front end keeps answering that exact request shape. The registry does not own `token`.
+- `src/gate/HandOff.ts` holds the `token` rpc (its own small `RpcGroup`), its client, and the schema the front end serves it with. A change to it needs a rebuild, and the switch service refuses it.
+- The front end serves the hand-off group beside the registry's group. The registry does not own `token`.
+
+The first change to the front end's transport ships through **`ops rebuild`**, not `ops switch`, because the gate must speak rpc in the same step. Rule 6 of docs/design/runner-switch.md (a rebuild wins) makes the rebuild's runner the only generation, so the gate and the front end start on one commit.
+
+While the operations move (ts-5e186c through ts-2b4735), the front end serves the rpc groups on a second socket beside the line protocol. Each operation moves in one commit with its old request member and case deleted. ts-2b4735 deletes the line protocol, `queue/Protocol.ts`, `queue/Client.ts` and the second socket's name. Nothing is shipped outside this platform, so no step keeps an old shape for compatibility.
 
 ## Test seam
 
-The registry is the interface that tests use. A test runs an operation through `Remote.call` against an in-memory host: the real `Store` service on a temporary SQLite file, as `queue.test.ts` already builds it (`storeLayer` with a stub `Units` layer for the systemd unit). One test file proves for every registered operation that:
+The registry is the interface that tests use. A test runs an operation through `Remote.call` against the real `Store` service on a temporary SQLite file, as `queue.test.ts` already builds it (`storeLayer` with a stub `Units` layer for the systemd unit). The rpc groups run in process with `RpcTest`, so a test needs no socket or ssh. One test file proves for every registered operation that:
 
 - the payload round-trips through the stored row;
 - `subject` and `recovery` are defined for jobs;
 - no job payload has a secret field;
+- each rpc sets exact keys;
 - the derived union has no duplicate names.
+
+## Risks
+
+- **`effect/rpc` is marked unstable** in every module of Effect 4.1.4. An Effect upgrade can change its API. `tools/alchemy/package.json` pins Effect to an exact version, so a change arrives only with a deliberate bump, and the rpc code sits in two modules (`src/operations/Rpc.ts` for the groups and `src/Remote.ts` for the client).
+- **The cutover needs `ops rebuild`**, which needs the operator's password.
+- **The build upload** may stay on ssh stdin (see above).
 
 ## What this does not shrink
 
@@ -120,19 +140,9 @@ The registry is the interface that tests use. A test runs an operation through `
 - Host packaging: a new Nix package, a pinned host key, and `ops rebuild` for anything under `nixos/`.
 - Hand-written workstation commands and their prompts.
 
-## Shape B: the registry as an `effect/rpc` group
+## Not chosen: the registry on the line protocol
 
-The spike (ts-a3f4d7) served an `RpcGroup` on the front end's unix socket with no protocol code, reached it over a stdio hop like ssh, and carried typed errors and a streamed job output. Each operation would become an `Rpc`, and the registry would build the group.
-
-It is not chosen now:
-
-- **It removes the protocol code, not the per-operation cost.** About 560 lines would go (`queue/Protocol.ts` 145, `queue/Client.ts` 81, `queue/Serve.ts` 307, `queue/Upload.ts` 32), but the registry in shape A already removes the cost that each new operation pays.
-- **`effect/rpc` is marked unstable** in every module of Effect 4.1.4.
-- **The gate speaks the socket protocol.** Moving the front end to rpc needs the gate's hand-off on rpc too, so the cutover needs a rebuild that ships both.
-- **The build upload does not fit.** Raw tar bytes after a line need a chunked byte stream in rpc.
-- **Turns and recovery stay in the queue either way.** A dropped connection interrupts an rpc handler, so a job that must outlive ssh cannot run in one.
-
-Shape B stays open: when the registry is in, the group can derive from the same list, and only the transport changes.
+The registry alone removes the cost that each new operation pays, and it could keep `queue/Protocol.ts` as the transport. The operator chose rpc so that the transport's own code (about 560 lines) goes too, and the front end, the operator executor and the gate use one protocol.
 
 ## Rules this design replaces
 
@@ -141,15 +151,16 @@ Shape B stays open: when the registry is in, the group can derive from the same 
 | A commit that adds a key to a job request or a cartridge makes `ops` fail against the older runner, so keep it on a branch until the switch | AGENTS.md, Platform changes | The ops check: merge whenever, and a call that needs the newer runner stops with "run ops switch". The cartridge half of the rule stays. |
 | Removing a job kind or adding a required key needs a queue store migration | AGENTS.md, Platform changes; `src/queue/Store.ts` migrations | Lazy decode: unknown kinds are listed, new keys have defaults. |
 | `JobCommand` is one of the queue's "two closed vocabularies" | `src/queue/Kinds.ts` header | The job vocabulary derives from the registry and is closed per runner, not in stored rows. |
+| New `tools/alchemy` code reaches the host through `ops switch` | AGENTS.md, Platform changes; docs/design/runner-switch.md | Kept, except the one transport cutover, which ships by `ops rebuild`. |
 | An interrupted stage gets one plan (`recoveryStage`) | docs/design/host-owned-staged-runner.md | Kept; it moves into each operation's `recovery`. |
 | Gate code needs a rebuild (rule 5) | docs/design/runner-switch.md | Kept and widened: the token hand-off moves into `src/gate/`. |
-| Requests fail on undeclared keys | `src/queue/Protocol.ts` | Kept, as the last guard behind the ops check. |
+| Requests fail on undeclared keys | `src/queue/Protocol.ts` | Kept, through `Rpc.ParseOptions`, as the last guard behind the ops check. |
 
 ## Order of work
 
-1. Move the gate's token hand-off into `src/gate/HandOff.ts`. It ships with the next `ops rebuild`, before any protocol change.
-2. ts-0f4293 and this design's ops check: lazy decode, unknown kinds, the runner's operation list.
-3. ts-5e186c: postgres-forget on the registry, its old cases deleted.
-4. ts-2b4735: every other operation, then delete `JobCommand`'s hand list, the dispatch switch and the `Remote.ts` methods.
+1. The rpc transport and the hand-off group: `alchemy-runner connect`, the front end's rpc socket, `src/gate/HandOff.ts`, and the `operations` rpc. It ships through `ops rebuild`.
+2. ts-0f4293: lazy decode of stored rows and unknown kinds.
+3. ts-5e186c: postgres-forget on the registry, its old cases deleted. It measures the build upload's chunked stream.
+4. ts-2b4735: every other operation, then delete `JobCommand`'s hand list, the dispatch switch, the `Remote.ts` methods and the line protocol.
 5. ts-0177d7: AGENTS.md rules to match the table above.
 6. ts-bc0e1b: measure the next operation against the baseline.
