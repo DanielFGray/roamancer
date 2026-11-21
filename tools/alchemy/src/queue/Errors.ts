@@ -62,6 +62,16 @@ export class InvalidJobRow extends S.TaggedError<InvalidJobRow>()("InvalidJobRow
   }
 }
 
+/** A stored job names a kind that this runner does not have; an older runner meets a newer row. */
+export class UnknownOperation extends S.TaggedError<UnknownOperation>()("UnknownOperation", {
+  id: S.Number,
+  command: S.String,
+}) {
+  override get message() {
+    return `this runner has no operation ${this.command}; run ops switch`;
+  }
+}
+
 export class UnitsError extends S.TaggedError<UnitsError>()("UnitsError", {
   message: S.String,
 }) {}

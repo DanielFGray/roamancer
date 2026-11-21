@@ -209,9 +209,10 @@ describe("allocationStatus", () => {
 });
 
 describe("runnerJob", () => {
-  const job = (submit: Job["submit"]): Job => ({
+  const job = (command: string, subject: string | null): Job => ({
     id: 4,
-    submit,
+    command,
+    subject,
     state: "succeeded",
     exitCode: 0,
     runnerRevision: "abc",
@@ -220,24 +221,17 @@ describe("runnerJob", () => {
     finishedAt: null,
   });
 
-  it("names the stage, app or nothing a job acts on, never its payload", () => {
-    const deploy = runnerJob(
-      job({
-        command: "deploy",
-        stage: "giglist",
-        cartridge: "{}",
-        revision: "r",
-        stagedImage: null,
-        planJobId: 3,
-      }),
-    );
-    assert.equal(deploy.subject, "giglist");
-    assert.ok(!("cartridge" in deploy));
-    assert.equal(
-      runnerJob(job({ command: "rollback", name: "giglist", deploymentId: 2 })).subject,
-      "giglist",
-    );
-    assert.equal(runnerJob(job({ command: "place-queued" })).subject, null);
+  it("shows the stored kind and subject, and no revision", () => {
+    const shown = runnerJob(job("deploy", "giglist"));
+    assert.equal(shown.command, "deploy");
+    assert.equal(shown.subject, "giglist");
+    assert.ok(!("runnerRevision" in shown));
+  });
+
+  it("shows a kind this runner does not know, with no subject", () => {
+    const shown = runnerJob(job("dash", null));
+    assert.equal(shown.command, "dash");
+    assert.equal(shown.subject, null);
   });
 });
 

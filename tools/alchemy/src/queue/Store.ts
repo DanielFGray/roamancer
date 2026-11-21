@@ -16,6 +16,7 @@ import {
   JobNotStarting,
   NewerDatabase,
   PlanStale,
+  UnknownOperation,
 } from "./Errors.ts";
 import {
   JobCommand,
@@ -29,12 +30,14 @@ import {
   type DeploySubmit,
   type Job as JobT,
   type JobSubmit as JobSubmitT,
+  type RunnableJob,
   recoveryStage,
+  subject,
 } from "./Schema.ts";
 
 const JobRow = S.Struct({
   id: S.Number,
-  command: JobCommand,
+  command: S.String,
   payload: S.String,
   state: JobState,
   exit_code: S.NullOr(S.Number),
@@ -157,23 +160,44 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
   checkedAt: row.checked_at,
 });
 
-const decodePayload = S.decodeUnknownEffect(S.fromJsonString(JobSubmit));
-const encodePayload = S.encodeEffect(S.fromJsonString(JobSubmit));
+const payloadJson = S.fromJsonString(JobSubmit);
+const decodePayload = S.decodeUnknownEffect(payloadJson);
+const encodePayload = S.encodeEffect(payloadJson);
+const isKnownCommand = S.is(JobCommand);
 
-const toJob = Effect.fn("Store.toJob")(function* (row: typeof JobRow.Type) {
-  const submit = yield* decodePayload(row.payload).pipe(
-    Effect.mapError((cause) => new InvalidJobRow({ cause })),
-  );
-  return {
+/**
+ * What listing shows of a row: its kind as the stored name, state and times. The subject is
+ * read from the payload when this runner can decode it and is null otherwise, so a row of a
+ * kind this runner does not know, or with a payload it cannot read, is still listed.
+ */
+const toJob = (row: typeof JobRow.Type) =>
+  ({
     id: row.id,
-    submit,
+    command: row.command,
+    subject: S.decodeUnknownOption(payloadJson)(row.payload).pipe(
+      Option.flatMap((submit) => Option.fromNullishOr(subject(submit))),
+      Option.getOrNull,
+    ),
     state: row.state,
     exitCode: row.exit_code,
     runnerRevision: row.runner_revision,
     createdAt: row.created_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
-  } satisfies JobT;
+  }) satisfies JobT;
+
+/**
+ * A row with its payload decoded, to run it or to read what it did. Fails with
+ * `UnknownOperation` when this runner has no such kind: the row stays valid, the runner is old.
+ */
+const toRunnableJob = Effect.fn("Store.toRunnableJob")(function* (row: typeof JobRow.Type) {
+  if (!isKnownCommand(row.command)) {
+    return yield* new UnknownOperation({ id: row.id, command: row.command });
+  }
+  const submit = yield* decodePayload(row.payload).pipe(
+    Effect.mapError((cause) => new InvalidJobRow({ cause })),
+  );
+  return { ...toJob(row), submit } satisfies RunnableJob;
 });
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -217,11 +241,19 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       execute: (id) => sql`SELECT * FROM jobs WHERE id = ${id}`,
     });
 
-    const get = Effect.fn("Store.get")(function* (id: number) {
-      const row = yield* selectJob(id).pipe(
+    const selectRow = (id: number) =>
+      selectJob(id).pipe(
         Effect.catchTag("NoSuchElementError", () => Effect.fail(new JobNotFound({ id }))),
       );
-      return yield* toJob(row);
+
+    /** The row as listing shows it: any stored kind reads, and the subject only when this runner can. */
+    const get = Effect.fn("Store.get")(function* (id: number) {
+      return toJob(yield* selectRow(id));
+    });
+
+    /** The row with its payload decoded, for running it. */
+    const load = Effect.fn("Store.load")(function* (id: number) {
+      return yield* toRunnableJob(yield* selectRow(id));
     });
 
     const getOption = Effect.fn("Store.getOption")(function* (id: number) {
@@ -404,8 +436,11 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           `;
           const stages = new Set<string>();
           for (const row of active) {
-            const job = yield* toJob(row);
-            const stage = recoveryStage(job.submit);
+            // A kind this runner does not know is marked interrupted and planned for nothing.
+            const stage = yield* toRunnableJob(row).pipe(
+              Effect.map((job) => recoveryStage(job.submit)),
+              Effect.catchTag("UnknownOperation", () => Effect.succeedNone),
+            );
             if (Option.isSome(stage)) stages.add(stage.value);
             yield* sql`
               UPDATE jobs
@@ -450,7 +485,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           : yield* sql<typeof JobRow.Type>`
               SELECT * FROM jobs ORDER BY id DESC LIMIT ${sql.literal(String(limit))}
             `;
-      return yield* Effect.forEach(rows, toJob, { concurrency: 1 });
+      return rows.map(toJob);
     });
 
     const recordSignoff = Effect.fn("Store.recordSignoff")(function* (input: SignoffInput) {
@@ -560,9 +595,12 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     ) {
       const planJobId = deploy.planJobId;
       const stale = (reason: string) => Effect.fail(new PlanStale({ planJobId, reason }));
-      const found = yield* getOption(planJobId);
-      if (Option.isNone(found)) return yield* stale("no such job");
-      const plan = found.value;
+      const plan = yield* load(planJobId).pipe(
+        Effect.catchTags({
+          JobNotFound: () => stale("no such job"),
+          UnknownOperation: () => stale("not a plan"),
+        }),
+      );
       if (plan.submit.command !== "plan") return yield* stale("not a plan");
       if (plan.state !== "succeeded" || plan.finishedAt === null) {
         return yield* stale(`the plan ${plan.state}`);
@@ -618,6 +656,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       enqueue,
       get,
       getOption,
+      load,
       reserveNext,
       claim,
       finish,
@@ -660,6 +699,7 @@ export type StoreError =
   | JobNotActive
   | CancelRefused
   | InvalidJobRow
+  | UnknownOperation
   | PlanStale;
 
 /**

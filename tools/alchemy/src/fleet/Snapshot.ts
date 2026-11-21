@@ -7,7 +7,7 @@
  * reason, so a failing node-stats read still shows the jobs.
  */
 import * as S from "effect/Schema";
-import { JobCommand, JobState, MirrorStatus, ReconcileStatus } from "../queue/Kinds.ts";
+import { JobState, MirrorStatus, ReconcileStatus } from "../queue/Kinds.ts";
 
 export const Health = S.Literals(["healthy", "degraded", "down", "stopped"]);
 export type Health = typeof Health.Type;
@@ -89,7 +89,7 @@ export type AppRelease = typeof AppRelease.Type;
 /** One job of the Alchemy runner queue: an `ops` command on the control host. */
 export const RunnerJob = S.Struct({
   id: S.Number,
-  command: JobCommand,
+  command: S.String,
   subject: S.NullOr(S.String),
   state: JobState,
   exitCode: S.NullOr(S.Number),

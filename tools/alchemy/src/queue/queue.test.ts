@@ -609,12 +609,9 @@ describe("queue crash recovery", () => {
           yield* recover();
           const jobs = yield* store.list();
           const interrupted = jobs.find((row) => row.id === job.id);
-          const plan = jobs.find((row) => row.submit.command === "plan" && row.state === "queued");
+          const plan = jobs.find((row) => row.command === "plan" && row.state === "queued");
           assert.equal(interrupted?.state, "interrupted");
-          assert.ok(plan !== undefined);
-          if (plan?.submit.command === "plan") {
-            assert.equal(plan.submit.stage, "shop");
-          }
+          assert.equal(plan?.subject, "shop");
         }),
       );
     } finally {
@@ -1085,7 +1082,7 @@ describe("queue migration", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const listed = yield* store.list();
+          const listed = yield* Effect.forEach(yield* store.list(), (job) => store.load(job.id));
           assert.deepEqual(
             listed.map((job) => job.submit),
             [
@@ -1101,6 +1098,140 @@ describe("queue migration", () => {
           yield* store.recoverInterrupted();
         }),
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Insert a row as an older or newer runner stored it, past this runner's own encoder. */
+const seedRow = (paths: Paths, row: { command: string; payload: string; state: string }) => {
+  const seeded = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `
+      const { Database } = require("bun:sqlite");
+      const db = new Database(${JSON.stringify(paths.database)});
+      db.run(
+        "INSERT INTO jobs (command, payload, state, created_at) VALUES (?, ?, ?, '2026-11-07T10:00:00.000Z')",
+        [${JSON.stringify(row.command)}, ${JSON.stringify(row.payload)}, ${JSON.stringify(row.state)}],
+      );
+      db.close();
+      `,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(seeded.status, 0, seeded.stderr);
+};
+
+/** Open the store once so its tables exist for `seedRow`. */
+const createStore = (paths: Paths) =>
+  withStore(
+    paths,
+    fakeUnits().layer,
+    Effect.flatMap(Store, () => Effect.void),
+  );
+
+describe("queue lazy decode of stored rows", () => {
+  it("lists and shows a row of a kind this runner does not know, and the front end starts with it", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      seedRow(paths, {
+        command: "retired-op",
+        payload: '{"command":"retired-op"}',
+        state: "running",
+      });
+      seedRow(paths, { command: "plan", payload: "not json", state: "succeeded" });
+      const server = await runServe(paths, fakeUnits().layer);
+      try {
+        const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
+        assert.equal(listed._tag, "listed");
+        if (listed._tag === "listed") {
+          assert.deepEqual(
+            listed.jobs.map((job) => [job.id, job.command, job.subject]),
+            [
+              [2, "plan", null],
+              [1, "retired-op", null],
+            ],
+          );
+        }
+        const shown = await Effect.runPromise(request(paths.socket, { _tag: "show", id: 1 }));
+        assert.equal(shown._tag, "shown");
+        if (shown._tag === "shown") assert.equal(shown.job.command, "retired-op");
+      } finally {
+        await server.stop();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails running a job of an unknown kind with a message that names ops switch", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      seedRow(paths, { command: "retired-op", payload: "{}", state: "starting" });
+      const error = await Effect.runPromise(
+        runJob(1, paths, () => Effect.void).pipe(
+          Effect.flip,
+          Effect.provide(storeLayer(paths.database)),
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      assert.equal(error._tag, "JobCommandError");
+      assert.equal(error.message, "this runner has no operation retired-op; run ops switch");
+      const job = await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.flatMap(Store, (store) => store.get(1)),
+      );
+      assert.equal(job.state, "failed");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("marks an unknown kind interrupted on recovery and queues nothing for it", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      seedRow(paths, { command: "retired-op", payload: "{}", state: "running" });
+      await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          assert.deepEqual(yield* store.recoverInterrupted(), []);
+          assert.equal((yield* store.get(1)).state, "interrupted");
+          assert.deepEqual(
+            (yield* store.list()).map((row) => row.id),
+            [1],
+          );
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("decodes a row stored before a payload key had a default", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      // `retry` came after reconcile jobs existed; the stored payload has no such key.
+      seedRow(paths, {
+        command: "reconcile",
+        payload: '{"command":"reconcile","stage":"shop"}',
+        state: "queued",
+      });
+      const job = await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.flatMap(Store, (store) => store.load(1)),
+      );
+      assert.deepEqual(job.submit, { command: "reconcile", stage: "shop", retry: false });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1515,7 +1646,7 @@ describe("build upload", () => {
       const job = await withStore(
         paths,
         fakeUnits().layer,
-        Effect.flatMap(Store, (store) => store.get(answer.id!)),
+        Effect.flatMap(Store, (store) => store.load(answer.id!)),
       );
       assert.ok(job.submit.command === "build");
       assert.equal(job.submit.repository, upload.repository);
@@ -1678,7 +1809,7 @@ describe("queue reconcile jobs", () => {
           );
           const blog = Option.getOrThrow(yield* store.getReconcile("blog"));
           assert.equal(blog.status, "no-branch");
-          assert.deepEqual((yield* store.get(id)).submit, reconcileOf("shop"));
+          assert.deepEqual((yield* store.load(id)).submit, reconcileOf("shop"));
           yield* store.saveReconcile(state("shop-staged", { status: "staged", triedTree: "t2" }));
           assert.deepEqual(
             (yield* store.listReconciles()).map((row) => row.stage),

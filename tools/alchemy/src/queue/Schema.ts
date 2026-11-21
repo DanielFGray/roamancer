@@ -216,9 +216,15 @@ export const JobSubmit = S.Union([
 ]);
 export type JobSubmit = typeof JobSubmit.Type;
 
+/**
+ * A stored job as listing shows it. `command` is the kind as stored: a runner that has no such
+ * operation still lists the row. The payload stays text until the job runs (`RunnableJob`).
+ * `subject` is null when the runner cannot read the payload.
+ */
 export const Job = S.Struct({
   id: S.Number,
-  submit: JobSubmit,
+  command: S.String,
+  subject: S.NullOr(S.String),
   state: JobState,
   exitCode: S.NullOr(S.Number),
   runnerRevision: S.NullOr(S.String),
@@ -227,6 +233,9 @@ export const Job = S.Struct({
   finishedAt: S.NullOr(S.String),
 });
 export type Job = typeof Job.Type;
+
+/** A job whose kind this runner knows, with its payload decoded. */
+export type RunnableJob = Job & { readonly submit: JobSubmit };
 
 /** systemd template unit that runs one job. */
 export const unitName = (id: number) => `alchemy-job@${id}.service`;

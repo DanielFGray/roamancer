@@ -206,10 +206,14 @@ const receiveBuild = (
 export const sweepSpool = Effect.fn("queue.sweepSpool")(function* (paths: Paths) {
   const fs = yield* FileSystem.FileSystem;
   const store = yield* Store;
+  const builds = yield* Effect.forEach(
+    (yield* store.list()).filter(
+      (job) => job.command === "build" && ["queued", "starting", "running"].includes(job.state),
+    ),
+    (job) => store.load(job.id),
+  );
   const live = new Set(
-    (yield* store.list())
-      .filter((job) => ["queued", "starting", "running"].includes(job.state))
-      .flatMap((job) => (job.submit.command === "build" ? [`${job.submit.spool}.tar`] : [])),
+    builds.flatMap(({ submit }) => (submit.command === "build" ? [`${submit.spool}.tar`] : [])),
   );
   const names = yield* fs.readDirectory(paths.spool).pipe(Effect.orElseSucceed(() => []));
   yield* Effect.forEach(

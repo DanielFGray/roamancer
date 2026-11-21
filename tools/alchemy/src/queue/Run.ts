@@ -6,7 +6,7 @@ import { Config, Effect, FileSystem, Option, Path, Schema as S } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { JobNotFound, JobNotStarting, LoginRequired } from "./Errors.ts";
 import type { Paths } from "./Paths.ts";
-import type { Job } from "./Schema.ts";
+import type { RunnableJob } from "./Schema.ts";
 import { Store } from "./Store.ts";
 
 /** Exit code from a failed Alchemy run; matched by `_tag` only. */
@@ -20,7 +20,7 @@ export class JobCommandError extends S.TaggedError<JobCommandError>()("JobComman
 }) {}
 
 export type Execute = (
-  job: Job,
+  job: RunnableJob,
   env: Record<string, string>,
 ) => Effect.Effect<
   void,
@@ -53,9 +53,22 @@ export const runJob = Effect.fn("queue.runJob")(function* (
   const store = yield* Store;
   const fs = yield* FileSystem.FileSystem;
 
-  const queued = yield* store
-    .get(id)
-    .pipe(Effect.catchTag("JobNotFound", () => new JobNotFound({ id })));
+  // A row of a kind this runner lacks fails here, before the token or Alchemy is touched.
+  const queued = yield* store.load(id).pipe(
+    Effect.catchTag("JobNotFound", () => new JobNotFound({ id })),
+    Effect.catchTag("UnknownOperation", (error) =>
+      Effect.gen(function* () {
+        yield* store.abandon(id, "failed", 1);
+        return yield* new JobCommandError({ message: error.message });
+      }),
+    ),
+    Effect.catchTag("InvalidJobRow", (error) =>
+      Effect.gen(function* () {
+        yield* store.abandon(id, "failed", 1);
+        return yield* new JobCommandError({ message: `job ${id}: ${error.message}` });
+      }),
+    ),
+  );
 
   // A reconcile job decides for itself what a missing token means: it records "run ops login"
   // and exits 0, so the timer does not fill the queue with failed rows while nobody is logged in.
@@ -73,8 +86,9 @@ export const runJob = Effect.fn("queue.runJob")(function* (
     .claim(id, runnerRevision)
     .pipe(Effect.catchTag("JobNotStarting", (error) => new JobNotStarting(error)));
 
-  if (marked.submit.command === "deploy") {
-    yield* store.requireFreshPlan(marked.submit, runnerRevision).pipe(
+  const submit = queued.submit;
+  if (submit.command === "deploy") {
+    yield* store.requireFreshPlan(submit, runnerRevision).pipe(
       Effect.catchTag("PlanStale", (error) =>
         Effect.gen(function* () {
           yield* store.finish(id, 1);
@@ -91,7 +105,6 @@ export const runJob = Effect.fn("queue.runJob")(function* (
 
   yield* Effect.scoped(
     Effect.gen(function* () {
-      const submit = marked.submit;
       if ("cartridge" in submit) {
         if (submit.cartridge !== null) {
           const cartridgeFile = yield* fs.makeTempFileScoped();
@@ -104,7 +117,7 @@ export const runJob = Effect.fn("queue.runJob")(function* (
         if (submit.stagedImage !== null) env.STAGED_IMAGE = submit.stagedImage;
       }
 
-      const outcome = yield* execute(marked, env).pipe(
+      const outcome = yield* execute({ ...marked, submit }, env).pipe(
         Effect.as(0),
         Effect.catchTag("JobExit", (error) => Effect.succeed(error.code)),
         Effect.catchTag("LoginRequired", () =>

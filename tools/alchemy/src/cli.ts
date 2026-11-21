@@ -60,7 +60,7 @@ import * as QueueSignoff from "./queue/Signoff.ts";
 import type {
   DeploySubmit,
   BuildSubmit,
-  Job as QueuedJob,
+  RunnableJob as QueuedJob,
   ReconcileSubmit,
   RollbackSubmit,
   StageSubmit,

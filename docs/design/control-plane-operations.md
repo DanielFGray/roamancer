@@ -93,7 +93,7 @@ Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through 
 
 Each `jobs` row keeps `command` and `payload` as text.
 
-- `list`, `show` and the fleet page decode only `id`, `command` as a string, `state` and the times. A row whose kind this runner does not know is listed with its name, not refused.
+- `list`, `show` and the fleet page decode `id`, `command` as a string, `state` and the times. They read the subject from the payload when this runner can decode it, and show none otherwise. A row whose kind this runner does not know is listed with its name, not refused.
 - Running a job decodes the payload with its operation's schema. When this runner has no such operation, the job fails with "this runner has no operation <name>; run ops switch".
 - `recoverInterrupted` marks an unknown kind interrupted and queues nothing for it.
 

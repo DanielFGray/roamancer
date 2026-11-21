@@ -33,7 +33,7 @@ import type {
   RunnerJob,
   Snapshot,
 } from "./fleet/Snapshot.ts";
-import { type Job, subject } from "./queue/Schema.ts";
+import type { Job } from "./queue/Schema.ts";
 import { type Mirror, type Reconcile, Store } from "./queue/Store.ts";
 
 const runnerJobs = 20;
@@ -96,11 +96,11 @@ export const mirrorOutcome = (row: Mirror): MirrorOutcome => ({
   checkedAt: row.checkedAt,
 });
 
-/** A runner job as the snapshot shows it; the payload is reduced to what it acts on. */
+/** A runner job as the snapshot shows it; the store reduced its payload to what it acts on. */
 export const runnerJob = (job: Job): RunnerJob => ({
   id: job.id,
-  command: job.submit.command,
-  subject: subject(job.submit),
+  command: job.command,
+  subject: job.subject,
   state: job.state,
   exitCode: job.exitCode,
   createdAt: job.createdAt,
