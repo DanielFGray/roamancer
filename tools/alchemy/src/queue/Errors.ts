@@ -68,10 +68,6 @@ export class UnitsError extends S.TaggedError<UnitsError>()("UnitsError", {
   message: S.String,
 }) {}
 
-export class QueueProtocolError extends S.TaggedError<QueueProtocolError>()("QueueProtocolError", {
-  message: S.String,
-}) {}
-
 export class TokenWriteError extends S.TaggedError<TokenWriteError>()("TokenWriteError", {
   message: S.String,
 }) {}

@@ -32,7 +32,7 @@ import { Builder, type BuildImage } from "./Builder.ts";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
-import { type FakeHost, fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
+import { type FakeHost, fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 import {
   commands as signoffCommands,
   deployPushes,
@@ -137,7 +137,7 @@ describe("ops signoff", () => {
       writeFileSync(join(repo, "status.txt"), "edited\n");
       const { error, log, inputs, consoleErrors } = await execute(run(repo));
       assert.equal(error, undefined);
-      assert.ok(!log.some((line) => line.endsWith("alchemy-runner version")));
+      assert.ok(!log.some((line) => line.endsWith("alchemy-runner operator")));
       const record = JSON.parse(inputs.at(-1)!).payload;
       assert.equal(record.app, "signoff-probe");
       assert.equal(record.tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
@@ -770,7 +770,9 @@ const recordingSpawner = (
         log.push(line);
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
-        if (line.endsWith("alchemy-runner version")) return handle(0, "abc123\n");
+        if (line.endsWith("alchemy-runner operator")) {
+          return yield* fakeOperator(inputs, { revision: "abc123" });
+        }
         if (line.endsWith("alchemy-runner connect")) {
           return yield* fakeFrontEnd(inputs, signoffs === undefined ? {} : { signoffs });
         }

@@ -23,19 +23,17 @@ import {
 import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import * as path from "node:path";
+import * as OperatorServe from "./OperatorServe.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Reconcile from "./Reconcile.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
 import { submitOperation } from "./Remote.ts";
 import { dial } from "./gate/Dial.ts";
-import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
 import { AlchemyFailed } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
 import { operations } from "./operations.ts";
-import * as FleetApi from "./fleet/Api.ts";
 import * as FleetServer from "./fleet/Server.ts";
-import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
 import { loopbackAddr } from "./OpenBao.ts";
@@ -119,41 +117,8 @@ const makeCli = () =>
     Command.withDescription(
       "The control host's side of ops: its rpc front end, job units, and the fleet's Nomad health and logs",
     ),
-    Command.withSubcommands([
-      wait,
-      connect,
-      repository,
-      version,
-      logs,
-      dash,
-      fleet,
-      queue,
-      job,
-      reconcile,
-    ]),
+    Command.withSubcommands([wait, connect, operator, logs, fleet, queue, job, reconcile]),
   );
-
-const repository = Command.make(
-  "repository",
-  {
-    app: Argument.String("app").pipe(Argument.withDescription("The cartridge name of the app")),
-    delete: Flag.Boolean("delete").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription("Delete the repository instead, so reconcile stops releasing the app"),
-    ),
-  },
-  Effect.fn(function* ({ app, delete: remove }) {
-    const repositories = QueuePaths.production.repositories;
-    const changed = yield* (
-      remove ? Repositories.remove(repositories, app) : Repositories.create(repositories, app)
-    ).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-    yield* Console.log(remove ? (changed ? "deleted" : "absent") : changed ? "created" : "exists");
-  }),
-).pipe(
-  Command.withDescription(
-    "Make an app's bare repository on this host, as the operator, so reconcile releases its pushes to main; with --delete, remove it",
-  ),
-);
 
 const connect = Command.make(
   "connect",
@@ -166,6 +131,18 @@ const connect = Command.make(
 ).pipe(
   Command.withDescription(
     "Join stdin and stdout to the front end's rpc socket, for `ssh <host> alchemy-runner connect`",
+  ),
+);
+
+const operator = Command.make(
+  "operator",
+  {},
+  Effect.fn(function* () {
+    yield* OperatorServe.serve.pipe(Effect.provide(Operations.layer(operations)));
+  }),
+).pipe(
+  Command.withDescription(
+    "Serve the operator operations as rpc on stdin and stdout, for `ssh <host> alchemy-runner operator`",
   ),
 );
 
@@ -186,20 +163,6 @@ const wait = Command.make(
     "Stream a job's output until it ends and exit with its code; interrupt cancels a queued job",
   ),
 );
-
-const version = Command.make(
-  "version",
-  {},
-  Effect.fn(function* () {
-    const revision = yield* Config.option(Config.String("ALCHEMY_RUNNER_REVISION"));
-    if (Option.isNone(revision) || revision.value === "") {
-      return yield* new CliError({
-        message: "This runner was built from a dirty tree and has no revision. Run `ops rebuild`.",
-      });
-    }
-    yield* Console.log(revision.value);
-  }),
-).pipe(Command.withDescription("Print the roamancer commit this runner was built from"));
 
 const logs = Command.make(
   "logs",
@@ -255,27 +218,6 @@ const logs = Command.make(
     Effect.provide(readOnlyNomad(operatorEnvPath)),
   ),
 ).pipe(Command.withDescription("Print a Nomad job's recent output, or why it is not running"));
-
-const fleetUrl = `http://127.0.0.1:${FleetApi.port}`;
-
-const dash = Command.make(
-  "dash",
-  {},
-  Effect.fn(function* () {
-    const client = yield* HttpApiClient.make(FleetApi.FleetApi, {
-      baseUrl: fleetUrl,
-    });
-    const snapshot = yield* client.fleet.snapshot().pipe(
-      Effect.mapError(
-        (error) =>
-          new CliError({
-            message: `the fleet service did not answer at ${fleetUrl} (${error.message}). See systemctl status alchemy-fleet.`,
-          }),
-      ),
-    );
-    yield* Console.log(FleetStatus.render(snapshot));
-  }, Effect.provide(FetchHttpClient.layer)),
-).pipe(Command.withDescription("Print the fleet service's snapshot once"));
 
 const fleetServe = Command.make(
   "serve",

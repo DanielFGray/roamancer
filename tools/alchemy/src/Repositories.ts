@@ -67,7 +67,8 @@ export const create = Effect.fn("Repositories.create")(function* (
 ) {
   yield* checkName(app);
   if (yield* has(repositories, app)) return false;
-  yield* Exec.run("git", [
+  // Its output is captured: `alchemy-runner operator` keeps stdout for rpc frames.
+  yield* Exec.output("git", [
     "init",
     "--bare",
     "--quiet",
@@ -77,4 +78,24 @@ export const create = Effect.fn("Repositories.create")(function* (
     repositoryOf(repositories, app),
   ]);
   return true;
+});
+
+/**
+ * Set the URL of `app`'s repository's `remote`, as the operator. Reconcile mirrors an app whose
+ * repository has the mirror remote (Mirror.ts).
+ */
+export const setRemoteUrl = Effect.fn("Repositories.setRemoteUrl")(function* (
+  repositories: string,
+  app: string,
+  remote: string,
+  url: string,
+) {
+  yield* checkName(app);
+  yield* Exec.output("git", [
+    "-C",
+    repositoryOf(repositories, app),
+    "config",
+    `remote.${remote}.url`,
+    url,
+  ]);
 });

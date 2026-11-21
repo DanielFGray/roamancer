@@ -1,17 +1,18 @@
 /**
- * A stand-in for the runner's front end as `ssh <host> alchemy-runner connect` reaches it, for
- * tests that fake `ssh` with a spawner. It is a real rpc server on the child's stdio, with the
- * registry's own handlers, so it speaks the socket's serialization as the front end does.
+ * Stand-ins for the runner as `ssh <host> alchemy-runner connect` and `ssh <host> alchemy-runner
+ * operator` reach it, for tests that fake `ssh` with a spawner. Each is a real rpc server on the
+ * child's stdio, with the registry's own rpcs, so it speaks the runner's serialization.
  */
 import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from "effect";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
-import { Listing, listingLayer, type Operation } from "../Operation.ts";
+import * as Host from "../HostOperations.ts";
+import { Listing, listingLayer, type Operation, type Registered, Refused } from "../Operation.ts";
 import { operations } from "../operations.ts";
+import * as Repository from "../RepositoryOperations.ts";
 import * as Secret from "../SecretOperations.ts";
 import * as Signoff from "../SignoffOperations.ts";
-import { Refused } from "../Operation.ts";
 
 /** The registry's job operations: the fake serves their submits. */
 const jobs = operations.filter((operation): operation is Operation => operation.executor === "job");
@@ -19,8 +20,12 @@ const jobs = operations.filter((operation): operation is Operation => operation.
 /** What the fake serves: the job operations, the secret operations and the signoff ones. */
 const served = [...jobs, Secret.SetSecret, Secret.SecretKeys, Signoff.Signoff, Signoff.Signoffs];
 
-/** What the fake front end holds. */
+/** What the fake host holds. */
 export interface FakeHost {
+  /** The runner's revision; none means `version` is refused, as by a dirty build. */
+  readonly revision?: string;
+  /** The apps that have a bare repository. */
+  readonly repositories?: ReadonlyArray<string>;
   /** The key names at each KV path. */
   readonly secrets?: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Every app's signoffs; none means `signoffs` is refused, as by a host that cannot answer. */
@@ -39,8 +44,6 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
-  const toServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const fromServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const handlers = Layer.mergeAll(
     listingLayer(served),
     RpcGroup.make(Secret.SetSecret.rpc).toLayerHandler("set-secret", ({ path, key, value }) =>
@@ -66,6 +69,62 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       ),
     ),
   );
+  return yield* stdioServer(servedBy(served, handlers));
+});
+
+/** What the fake operator executor serves: the registry's operator operations. */
+const operatorServed = [
+  Repository.CreateRepository,
+  Repository.DeleteRepository,
+  Repository.SetMirrorRemote,
+  Host.Version,
+  Host.Dash,
+];
+
+/**
+ * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each change
+ * in `inputs` as `{ operation, payload }`, and answers reads from `host`.
+ */
+export const fakeOperator = Effect.fnUntraced(function* (
+  inputs: Array<string>,
+  host: FakeHost = {},
+) {
+  const record = (operation: string, payload: object) =>
+    Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
+  const has = (app: string) => (host.repositories ?? []).includes(app);
+  const handlers = Layer.mergeAll(
+    listingLayer(operatorServed),
+    RpcGroup.make(Repository.CreateRepository.rpc).toLayerHandler("create-repository", (payload) =>
+      Effect.as(record("create-repository", payload), !has(payload.app)),
+    ),
+    RpcGroup.make(Repository.DeleteRepository.rpc).toLayerHandler("delete-repository", (payload) =>
+      Effect.as(record("delete-repository", payload), has(payload.app)),
+    ),
+    RpcGroup.make(Repository.SetMirrorRemote.rpc).toLayerHandler("set-mirror-remote", (payload) =>
+      record("set-mirror-remote", payload),
+    ),
+    RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
+      host.revision === undefined
+        ? Effect.fail(new Refused({ message: "this runner has no revision" }))
+        : Effect.succeed(host.revision),
+    ),
+    RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
+  );
+  return yield* stdioServer(servedBy(operatorServed, handlers));
+});
+
+/** An rpc server of `served`'s rpcs and the `operations` list, with `handlers`. */
+const servedBy = <H>(served: ReadonlyArray<Registered>, handlers: Layer.Layer<H>) =>
+  RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
+    Layer.provide(handlers),
+  );
+
+/** A child handle whose stdin and stdout are `server`'s. The server lives in the spawn's scope. */
+const stdioServer = Effect.fnUntraced(function* (
+  server: Layer.Layer<never, never, RpcServer.Protocol>,
+) {
+  const toServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const fromServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const stdio = Stdio.layerTest({
     stdin: Stream.fromQueue(toServer),
     // The binary serialization writes bytes; a text chunk would come from a JSON one.
@@ -80,11 +139,7 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
   // The stdio protocol interrupts the fiber that built it when the client ends, as a stdio
   // server process exits; its own fiber keeps that from reaching the caller.
   yield* Layer.launch(
-    RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
-      Layer.provide(handlers),
-      Layer.provide(RpcServer.layerProtocolStdio),
-      Layer.provide([stdio, serialization]),
-    ),
+    server.pipe(Layer.provide(RpcServer.layerProtocolStdio), Layer.provide([stdio, serialization])),
   ).pipe(Effect.forkScoped);
   return Spawner.makeHandle({
     pid: Spawner.ProcessId(1),

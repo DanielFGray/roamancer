@@ -1,8 +1,9 @@
 /**
  * An operation: one privileged action, defined once (docs/design/control-plane-operations.md).
- * `Operation.job` makes a queued one and `Operation.direct` one the front end answers at once.
- * The value holds its payload type; the registry keeps only the `Operation` or `Direct` view of
- * it, so a list of operations needs no cast and no payload type.
+ * `Operation.job` makes a queued one, `Operation.direct` one the front end answers at once, and
+ * `Operation.operator` one that `alchemy-runner operator` answers as the operator. The value
+ * holds its payload type; the registry keeps only the `Operation`, `Direct` or `Operator` view
+ * of it, so a list of operations needs no cast and no payload type.
  */
 import { Effect, Option, Schema as S } from "effect";
 import { type FileSystem, type Layer, type Path, SchemaAST } from "effect";
@@ -40,6 +41,12 @@ export type FrontEndServices =
   | LoginToken
   | FileSystem.FileSystem;
 
+/**
+ * What an operator handler may need: the platform. It runs as the operator over ssh, so it reads
+ * no token and touches only what the operator owns. A handler provides its own extra layers.
+ */
+export type OperatorServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner;
+
 /** The front end refused a direct operation, or failed while it answered one. */
 export class Refused extends S.TaggedError<Refused>()("Refused", {
   message: S.String,
@@ -49,49 +56,68 @@ export class Refused extends S.TaggedError<Refused>()("Refused", {
 export const refuse = (error: { readonly message: string }) =>
   new Refused({ message: error.message });
 
-/** An entry of the registry: a job, or a direct operation. */
-export type Registered = Operation | Direct;
+/** An entry of the registry: a job, a direct operation or an operator operation. */
+export type Registered = Operation | Direct | Operator;
 
 /**
- * The registry's view of a direct operation: the front end answers it at once and stores
- * nothing. Its handler runs in the front end, interrupted when the connection drops.
+ * The registry's view of an operation that is answered at once and stores nothing: by the front
+ * end (`direct`) or by `alchemy-runner operator` (`operator`). Its handler is interrupted when
+ * the connection drops.
  */
-export interface Direct {
-  readonly executor: "direct";
+export interface Answered<Executor extends string, Services> {
+  readonly executor: Executor;
   /** The rpc tag. It never changes; a rename is a new operation. */
   readonly name: string;
   readonly summary: string;
   readonly rpc: Rpc.AnyWithProps;
   /** The payload's key names, which the `operations` rpc publishes for the ops check. */
   readonly keys: ReadonlyArray<string>;
-  /** The handler layer, which the front end's rpc server provides with its services. */
-  readonly serve: Layer.Layer<never, never, FrontEndServices>;
+  /** The handler layer, which its executor's rpc server provides with `Services`. */
+  readonly serve: Layer.Layer<never, never, Services>;
 }
 
-/** A direct operation with its rpc's type, which a client needs to type a call. */
-export interface DirectOperation<R extends Rpc.AnyWithProps> extends Direct {
+export type Direct = Answered<"direct", FrontEndServices>;
+export type Operator = Answered<"operator", OperatorServices>;
+
+/** An answered operation with its rpc's type, which a client needs to type a call. */
+export interface AnsweredOperation<
+  Executor extends string,
+  Services,
+  R extends Rpc.AnyWithProps,
+> extends Answered<Executor, Services> {
   readonly rpc: R;
 }
 
 /**
- * Answered by the front end at once, never stored. `rpc` names the operation and carries the
- * payload, success and error schemas; its payload is a struct, as a job's is. `serve` makes
+ * The constructor of an answered operation for `executor`. `rpc` names the operation and carries
+ * the payload, success and error schemas; its payload is a struct, as a job's is. `serve` makes
  * the handler layer from the rpc's group, where the rpc's own type types the handler.
  */
-export const direct = <R extends Rpc.AnyWithProps>(
-  rpc: R,
-  spec: {
-    readonly summary: string;
-    readonly serve: (group: RpcGroup.RpcGroup<R>) => Layer.Layer<never, never, FrontEndServices>;
-  },
-): DirectOperation<R> => ({
-  executor: "direct",
-  name: rpc._tag,
-  summary: spec.summary,
-  rpc,
-  keys: structKeys(rpc.payloadSchema),
-  serve: spec.serve(RpcGroup.make(rpc)),
-});
+const answered =
+  <Executor extends string, Services>(executor: Executor) =>
+  <R extends Rpc.AnyWithProps>(
+    rpc: R,
+    spec: {
+      readonly summary: string;
+      readonly serve: (group: RpcGroup.RpcGroup<R>) => Layer.Layer<never, never, Services>;
+    },
+  ): AnsweredOperation<Executor, Services, R> => ({
+    executor,
+    name: rpc._tag,
+    summary: spec.summary,
+    rpc,
+    keys: structKeys(rpc.payloadSchema),
+    serve: spec.serve(RpcGroup.make(rpc)),
+  });
+
+/** Answered by the front end at once, never stored; its handler gets the front end's services. */
+export const direct = answered<"direct", FrontEndServices>("direct");
+
+/**
+ * Answered by `alchemy-runner operator`, which `ops` starts over ssh as the operator: for actions
+ * on files the runner user cannot write, such as an app's bare repository.
+ */
+export const operator = answered<"operator", OperatorServices>("operator");
 
 /** The field names of a struct schema; none for any other schema. */
 const structKeys = (schema: S.Top) => {

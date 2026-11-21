@@ -27,7 +27,7 @@ import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
 import * as Stage from "./StageOperations.ts";
 import { Remote } from "./Remote.ts";
-import { fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
+import { type FakeHost, fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
 
@@ -62,9 +62,6 @@ describe("HostName", () => {
   });
 });
 
-/** What the fake control host prints: the runner's revision. */
-const host = (line: string) => (line.endsWith("alchemy-runner version") ? "abc123\n" : "");
-
 describe("Remote", () => {
   it("checks the runner revision once, submits over the rpc connection, then waits", async () => {
     const { log, inputs } = await execute(
@@ -74,10 +71,9 @@ describe("Remote", () => {
           remote.call(StagelessJobs.PlaceQueued, {}),
         ),
       ),
-      { output: host },
     );
     assert.deepEqual(log, [
-      "ssh ctl alchemy-runner version",
+      "ssh ctl alchemy-runner operator",
       `git -C ${Git.repository} cat-file -e abc123^{commit}`,
       `git -C ${Git.repository} diff --quiet abc123 -- tools/alchemy :!*.test.ts :!*.md`,
       "ssh ctl alchemy-runner connect",
@@ -97,7 +93,7 @@ describe("Remote", () => {
   it("notes runner code here that is not live, and still submits the job", async () => {
     const { log, error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
-      { output: host, reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0) },
+      { reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /ctl runs roamancer abc123, .* `ops switch <commit>`/);
@@ -111,7 +107,7 @@ describe("Remote", () => {
         output: (line) =>
           line.includes(" diff --no-renames --name-only abc123")
             ? "tools/alchemy/src/cli.ts\nnixos/modules/alchemy-runner.nix\n"
-            : host(line),
+            : "",
         reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0),
       },
     );
@@ -121,10 +117,10 @@ describe("Remote", () => {
     );
   });
 
-  it("still submits the job when the runner prints no revision", async () => {
+  it("still submits the job when the runner has no revision", async () => {
     const { log, error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
-      { output: host, reply: (line) => (line.endsWith("alchemy-runner version") ? 1 : 0) },
+      { host: { revision: undefined } },
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /could not read the runner's revision on ctl/);
@@ -134,7 +130,7 @@ describe("Remote", () => {
   it("names a runner revision this checkout lacks, rather than calling it a difference", async () => {
     const { error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
-      { output: host, reply: (line) => (line.includes(" cat-file ") ? 1 : 0) },
+      { reply: (line) => (line.includes(" cat-file ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /abc123, which this checkout does not have/);
@@ -148,13 +144,31 @@ describe("Remote", () => {
     assert.deepEqual(log, ["ssh -t ctl '/run/current-system/sw/bin/alchemy-gate' 'login'"]);
   });
 
-  it("deletes a repository with the runner's --delete flag, and says whether one existed", async () => {
-    const { log, error } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
-      { output: (line) => (line.endsWith("--delete") ? "deleted\n" : "") },
+  it("deletes a repository as the operator, and says whether one existed", async () => {
+    const { log, inputs, error } = await execute(
+      Effect.all([
+        Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
+        Effect.flatMap(Remote, (remote) => remote.deleteRepository("cart")),
+      ]),
+      { host: { repositories: ["shop"] } },
     );
-    assert.equal(error, undefined);
-    assert.deepEqual(log.slice(-1), ["ssh ctl alchemy-runner repository 'shop' --delete"]);
+    assert.deepEqual(error, undefined);
+    assert.deepEqual(log, ["ssh ctl alchemy-runner operator", "ssh ctl alchemy-runner operator"]);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        { operation: "delete-repository", payload: { app: "shop" } },
+        { operation: "delete-repository", payload: { app: "cart" } },
+      ],
+    );
+  });
+
+  it("names the runner as older when it has no operator executor", async () => {
+    const { error } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
+      { olderRunner: true, output: () => "Usage: alchemy-runner\n" },
+    );
+    assert.match(String(error), /run ops switch/);
   });
 
   it("uses OPS_HOST in place of the site's server", async () => {
@@ -167,32 +181,24 @@ describe("Remote", () => {
 });
 
 describe("retireApp", () => {
-  const reply = (line: string) =>
-    line.endsWith("alchemy-runner version")
-      ? "abc123\n"
-      : line.endsWith("--delete")
-        ? "deleted\n"
-        : "";
+  const host = { repositories: ["shop"] };
 
   it("deletes the repository first, destroys both stages, then runs the retire job", async () => {
-    const { log, inputs, error } = await execute(retireApp("shop", true), { output: reply });
+    const { inputs, error } = await execute(retireApp("shop", true), { host });
     assert.equal(error, undefined);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
+        { operation: "delete-repository", payload: { app: "shop" } },
         { operation: "destroy", payload: Stage.recorded("shop") },
         { operation: "destroy", payload: Stage.recorded("shop-staged") },
         { operation: "retire", payload: { app: "shop" } },
       ],
     );
-    assert.ok(
-      log.indexOf("ssh ctl alchemy-runner repository 'shop' --delete") <
-        log.indexOf("ssh ctl alchemy-runner connect"),
-    );
   });
 
   it("changes nothing when it is not confirmed and there is no terminal", async () => {
-    const { log, error } = await execute(retireApp("shop", false), { output: reply });
+    const { log, error } = await execute(retireApp("shop", false), { host });
     assert.match(String(error), /pass --yes/);
     assert.deepEqual(log, []);
   });
@@ -230,13 +236,17 @@ describe("repo mirror", () => {
     const stored = log.indexOf("ssh ctl alchemy-runner connect", at("deploy-key add"));
     assert.ok(stored > at("deploy-key add"));
     assert.ok(at("--method DELETE repos/o/shop/keys/11") > stored);
-    assert.ok(at("config remote.github.url 'git@github.com:o/shop.git'") > at("--method DELETE"));
+    assert.ok(log.indexOf("ssh ctl alchemy-runner operator", stored) > at("--method DELETE"));
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
         {
           operation: "set-secret",
           payload: { path: "platform/data/mirror/shop", key: "privateKey", value: "PRIVATE KEY\n" },
+        },
+        {
+          operation: "set-mirror-remote",
+          payload: { app: "shop", url: "git@github.com:o/shop.git" },
         },
       ],
     );
@@ -246,7 +256,7 @@ describe("repo mirror", () => {
   it("changes nothing without --yes when there is no terminal to ask on", async () => {
     const { log, error } = await execute(run(["shop", "o/shop"]), { output: reply });
     assert.match(String(error), /pass --yes/);
-    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|connect|config remote/.test(line)));
+    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|connect|operator/.test(line)));
   });
 
   it("refuses a repository on another host before it calls anything", async () => {
@@ -296,7 +306,7 @@ describe("secret", () => {
 
   it("reads key names from the host and checks them here", async () => {
     const storedSecrets = { "secret/data/giglist": ["session_secret", "old_key"] };
-    const listed = await execute(run(["list", giglist]), { storedSecrets });
+    const listed = await execute(run(["list", giglist]), { host: { secrets: storedSecrets } });
     assert.equal(listed.error, undefined);
     assert.deepEqual(listed.log, ["ssh ctl alchemy-runner connect"]);
     assert.deepEqual(listed.printed, [
@@ -308,7 +318,7 @@ describe("secret", () => {
       ].join("\n"),
     ]);
 
-    const checked = await execute(run(["check", giglist]), { storedSecrets });
+    const checked = await execute(run(["check", giglist]), { host: { secrets: storedSecrets } });
     assert.ok(checked.error instanceof OpsError);
     assert.match(checked.error.message, /secret\/data\/giglist cloudflare_email_api_token/);
   });
@@ -346,9 +356,7 @@ describe("deployStage", () => {
 
 describe("rebuild", () => {
   it("pushes both repositories and switches the named host", async () => {
-    const { log, site } = await execute(rebuild(Option.some("cynic"), Option.some("root@z")), {
-      output: host,
-    });
+    const { log, site } = await execute(rebuild(Option.some("cynic"), Option.some("root@z")));
     assert.deepEqual(log.slice(0, 8), [
       ...sent("root@z", Git.repository, Git.checkout),
       ...sent("root@z", site, "site"),
@@ -468,8 +476,10 @@ const execute = <A, E>(
     readonly terminal?: boolean;
     /** What the program reads on stdin when it is not a terminal. */
     readonly stdin?: string;
-    /** The key names the fake front end holds at each KV path. */
-    readonly storedSecrets?: Record<string, ReadonlyArray<string>>;
+    /** A runner from before `alchemy-runner operator`, which prints its usage instead. */
+    readonly olderRunner?: boolean;
+    /** What the fake host holds; its runner's revision is abc123 unless this names another. */
+    readonly host?: FakeHost;
     readonly env?: Record<string, string>;
     readonly extraFiles?: string;
   } = {},
@@ -538,7 +548,8 @@ const recordingSpawner = (
   options: {
     readonly reply?: (line: string) => number;
     readonly output?: (line: string) => string;
-    readonly storedSecrets?: Record<string, ReadonlyArray<string>>;
+    readonly olderRunner?: boolean;
+    readonly host?: FakeHost;
   },
 ) =>
   Layer.succeed(
@@ -551,8 +562,10 @@ const recordingSpawner = (
         }
         const line = [command.command, ...command.args].join(" ");
         log.push(line);
-        if (line.endsWith("alchemy-runner connect")) {
-          return yield* fakeFrontEnd(inputs, { secrets: options.storedSecrets ?? {} });
+        const host = { revision: "abc123", ...options.host };
+        if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs, host);
+        if (line.endsWith("alchemy-runner operator") && options.olderRunner !== true) {
+          return yield* fakeOperator(inputs, host);
         }
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
@@ -572,7 +585,6 @@ describe("exec job request", () => {
           argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
         }),
       ),
-      { output: host },
     );
     assert.equal(error, undefined);
     assert.deepEqual(

@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` is not built (ts-2b4735).
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` serves `create-repository`, `delete-repository`, `set-mirror-remote`, `version` and `dash` through `alchemy-runner operator` (`src/OperatorServe.ts`). `Operation.direct` and `Operation.operator` share one constructor; they differ in the executor and in the services a handler gets.
 
 ## Summary
 
@@ -44,7 +44,7 @@ An operation has:
 - `where`: one of three executors, set by the constructor:
   - `Operation.job`: queued, stored, run in its own `alchemy-job@<id>` unit, one at a time.
   - `Operation.direct`: answered by the front end at once, never stored. Examples are `wait-job`, `signoff`, `set-secret` and `find-image`.
-  - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
+  - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`create-repository`, the mirror's remote URL). It never reads a token. Its handler gets the platform only (`OperatorServices`) and provides its own extra layers.
 - `subject` (jobs): the stage or resource that the fleet page shows.
 - `recovery` (jobs): the job crash recovery queues after an interruption, as a followup: an operation's name and its encoded payload, which `followup(payload)` on a job operation builds. `Recovery.none` queues nothing. The stage operations (`src/StageOperations.ts`) queue a plan of the stage's recorded cartridge. The store queues each distinct followup once, and skips one when a queued row has the same kind and payload text. The store cannot import the plan operation, because the plan's module imports the store; the followup carries the plan in from its own module.
 - `needsLogin` (jobs, default true): the job fails with "run ops login" before `run` when the runner token is missing or no longer valid. Reconcile sets it false: the minute timer queues it whether or not anyone is logged in, and it records a missing login as its own outcome, so the queue does not fill with failed rows.
@@ -78,7 +78,7 @@ The workstation command stays hand-written, because it holds real interface logi
 `ops` reaches the host only through `Remote.call`, with one rpc client and two transports:
 
 - **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer`, so the front end has no protocol code of its own. The gate, the front end and `ops` share one serialization, `serialization` in `src/gate/HandOff.ts`: Effect's binary frames (`RpcSerialization.layerSchemaBinary`), so a byte field travels as raw bytes, not as base64 in JSON. `connect` opens the socket before it reads stdin, and retries the open for 30 s while the socket file is missing or refuses, so a call sent while a switch restarts the front end waits and is queued once. On the host, the reconcile timer (`alchemy-runner reconcile enqueue`) submits through `Remote.submitOperation` on the socket itself, with no ssh.
-- **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns.
+- **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns. Stdout carries only rpc frames, so it logs to stderr, and a handler captures each child's output. Each connection lists only what its executor serves. A runner from before `alchemy-runner operator` prints its usage and exits; `ops` reads that closed connection as "run ops switch".
 
 A job keeps today's flow. `submit` stores the row and answers with its id. Then `wait` streams the job's output lines and ends with its exit. The spike carried typed errors and a streamed output across this hop.
 

@@ -7,7 +7,7 @@ import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { Effect, FileSystem, Layer, Match, Redacted, Schedule } from "effect";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { HandOff, HandOffFailed, serialization } from "../gate/HandOff.ts";
-import { Listing, listingLayer, type Registered, SubmitRefused } from "../Operation.ts";
+import { type Direct, Listing, listingLayer, type Operation, SubmitRefused } from "../Operation.ts";
 import { TokenWriteError } from "./Errors.ts";
 import { Operations } from "./Operations.ts";
 import type { Paths } from "./Paths.ts";
@@ -45,11 +45,11 @@ export const serve = Effect.gen(function* () {
 }).pipe(Effect.scoped);
 
 /**
- * The rpc handlers: the gate's token hand-off, the registry's `operations` list, one submit rpc
- * for each job operation, and each direct operation's own handler. A submit stores the payload
+ * The rpc handlers: the gate's token hand-off, the `operations` list of what the front end
+ * serves, one submit rpc for each job operation, and each direct operation's own handler. A submit stores the payload
  * as a row, starts the next job, and answers with the row's id.
  */
-const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Registered>) =>
+const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation | Direct>) =>
   Layer.mergeAll(
     HandOff.toLayer({
       token: ({ value }) =>
@@ -84,7 +84,10 @@ const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Registered>) =>
 export const layerRpcServer = (paths: Paths) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const operations = yield* Operations;
+      // The operator operations are `alchemy-runner operator`'s (OperatorServe.ts).
+      const operations = (yield* Operations).filter(
+        (operation): operation is Operation | Direct => operation.executor !== "operator",
+      );
       const group = HandOff.merge(
         Listing,
         RpcGroup.make(...operations.map((operation) => operation.rpc)),

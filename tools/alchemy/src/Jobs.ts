@@ -3,7 +3,7 @@
  * `logs` and `wait` is a job in the host's queue (src/Remote.ts). A deploy is two jobs
  * (StageOperations.ts): a plan, shown here, then a deploy that names that plan.
  */
-import { Config, Effect, FileSystem, Option, Stdio } from "effect";
+import { Config, Console, Effect, FileSystem, Option, Stdio } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { DbQuery } from "./DbQuery.ts";
 import { State } from "./Deploy.ts";
@@ -243,7 +243,7 @@ const dash = Command.make(
   "dash",
   {},
   Effect.fn(function* () {
-    yield* (yield* Remote).direct(["dash"]);
+    yield* Console.log(yield* (yield* Remote).dash());
   }),
 ).pipe(
   Command.withDescription(

@@ -1,9 +1,11 @@
 /**
- * The registry: every operation this runner has, jobs and direct operations. The Store, the rpc
+ * The registry: every operation this runner has: jobs, direct operations and operator operations. The Store, the rpc
  * server and the job dispatch read this list through `Operations` (queue/Operations.ts), which
  * cli.ts provides. A new operation is its own module and one line here.
  */
 import * as Build from "./BuildOperations.ts";
+import * as Host from "./HostOperations.ts";
+import * as Repository from "./RepositoryOperations.ts";
 import * as Queue from "./QueueOperations.ts";
 import * as Secret from "./SecretOperations.ts";
 import * as Signoff from "./SignoffOperations.ts";
@@ -45,4 +47,9 @@ export const operations: ReadonlyArray<Registered> = [
   Retire,
   Postgres.Upgrade,
   Postgres.Forget,
+  Repository.CreateRepository,
+  Repository.DeleteRepository,
+  Repository.SetMirrorRemote,
+  Host.Version,
+  Host.Dash,
 ];

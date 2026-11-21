@@ -31,13 +31,14 @@ import { type Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
-import * as Mirror from "./Mirror.ts";
 import { production, repositoryOf } from "./queue/Paths.ts";
 import { type Connection, protocolOver } from "./RpcConnection.ts";
 import * as Secrets from "./SecretOperations.ts";
 import * as Signoffs from "./SignoffOperations.ts";
 import { needsRebuild } from "./gate/Rules.ts";
 import * as Build from "./BuildOperations.ts";
+import * as Host from "./HostOperations.ts";
+import * as Repository from "./RepositoryOperations.ts";
 import { type Entry, type JobOperation, Listing } from "./Operation.ts";
 import { Site } from "./Site.ts";
 
@@ -73,7 +74,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     /** Record a signoff on the host (not a job) and return its id. */
     const signoff = Effect.fn("Remote.signoff")(
       function* (record: SignoffSend) {
-        const { client, check } = yield* frontEnd(
+        const { client, check } = yield* runnerClient(
           RpcGroup.make(Signoffs.Signoff.rpc),
           frontEndSocket(yield* site.host),
         );
@@ -81,13 +82,13 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         return yield* client("signoff", record);
       },
       Effect.scoped,
-      fromFrontEnd(Signoffs.Signoff.name),
+      fromRunner(Signoffs.Signoff.name),
     );
 
     /** The app's signoffs on the host, newest first. */
     const listSignoffs = Effect.fn("Remote.listSignoffs")(
       function* (app: string) {
-        const { client, check } = yield* frontEnd(
+        const { client, check } = yield* runnerClient(
           RpcGroup.make(Signoffs.Signoffs.rpc),
           frontEndSocket(yield* site.host),
         );
@@ -95,7 +96,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         return yield* client("signoffs", { app });
       },
       Effect.scoped,
-      fromFrontEnd(Signoffs.Signoffs.name),
+      fromRunner(Signoffs.Signoffs.name),
     );
 
     /** The ssh URL of `app`'s bare repository on the host, which may not exist yet. */
@@ -104,45 +105,69 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
-     * Make `app`'s bare repository on the host unless it has one, as the operator over ssh,
-     * and return the URL to push to.
+     * Make `app`'s bare repository on the host unless it has one, as the operator, and return
+     * the URL to push to.
      */
-    const createRepository = Effect.fn("Remote.createRepository")(function* (app: string) {
-      const host = yield* site.host;
-      const printed = yield* Exec.output("ssh", [host, `${runner} repository ${Exec.quote(app)}`]);
-      return {
-        created: printed.trim() === "created",
-        url: yield* repositoryUrl(app),
-      };
-    });
+    const createRepository = Effect.fn("Remote.createRepository")(
+      function* (app: string) {
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Repository.CreateRepository.rpc),
+          operatorSocket(yield* site.host),
+        );
+        yield* check(Repository.CreateRepository.name, Repository.CreateRepository.keys);
+        return {
+          created: yield* client("create-repository", { app }),
+          url: yield* repositoryUrl(app),
+        };
+      },
+      Effect.scoped,
+      fromRunner(Repository.CreateRepository.name),
+    );
+
+    /** Delete `app`'s bare repository on the host as the operator; whether there was one. */
+    const deleteRepository = Effect.fn("Remote.deleteRepository")(
+      function* (app: string) {
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Repository.DeleteRepository.rpc),
+          operatorSocket(yield* site.host),
+        );
+        yield* check(Repository.DeleteRepository.name, Repository.DeleteRepository.keys);
+        return yield* client("delete-repository", { app });
+      },
+      Effect.scoped,
+      fromRunner(Repository.DeleteRepository.name),
+    );
 
     /**
-     * Delete `app`'s bare repository on the host as the operator over ssh, and return whether
-     * there was one. A runner that predates `--delete` refuses the flag, so it never creates.
+     * Point `app`'s bare repository on the host at its GitHub repository, as the operator.
+     * Reconcile mirrors an app whose repository has the mirror remote.
      */
-    const deleteRepository = Effect.fn("Remote.deleteRepository")(function* (app: string) {
-      const host = yield* site.host;
-      const printed = yield* Exec.output("ssh", [
-        host,
-        `${runner} repository ${Exec.quote(app)} --delete`,
-      ]);
-      return printed.trim() === "deleted";
-    });
+    const setMirrorRemote = Effect.fn("Remote.setMirrorRemote")(
+      function* (app: string, url: string) {
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Repository.SetMirrorRemote.rpc),
+          operatorSocket(yield* site.host),
+        );
+        yield* check(Repository.SetMirrorRemote.name, Repository.SetMirrorRemote.keys);
+        yield* client("set-mirror-remote", { app, url });
+      },
+      Effect.scoped,
+      fromRunner(Repository.SetMirrorRemote.name),
+    );
 
-    /**
-     * Point `app`'s bare repository on the host at its GitHub repository: set the URL of its
-     * `github` remote, as the operator over ssh. Reconcile mirrors an app whose repository has it.
-     */
-    const setMirrorRemote = Effect.fn("Remote.setMirrorRemote")(function* (
-      app: string,
-      url: string,
-    ) {
-      const repository = repositoryOf(production.repositories, app);
-      yield* Exec.output("ssh", [
-        yield* site.host,
-        `git -C ${Exec.quote(repository)} config remote.${Mirror.remoteName}.url ${Exec.quote(url)}`,
-      ]);
-    });
+    /** The fleet service's snapshot on the host, as text. */
+    const dash = Effect.fn("Remote.dash")(
+      function* () {
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Host.Dash.rpc),
+          operatorSocket(yield* site.host),
+        );
+        yield* check(Host.Dash.name, Host.Dash.keys);
+        return yield* client("dash", {});
+      },
+      Effect.scoped,
+      fromRunner(Host.Dash.name),
+    );
 
     /**
      * Store `value` at the KV v2 `path` with the `ops login` token the host holds. The value
@@ -150,7 +175,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
      */
     const setSecret = Effect.fn("Remote.setSecret")(
       function* (path: string, key: string, value: Redacted.Redacted<string>) {
-        const { client, check } = yield* frontEnd(
+        const { client, check } = yield* runnerClient(
           RpcGroup.make(Secrets.SetSecret.rpc),
           frontEndSocket(yield* site.host),
         );
@@ -158,7 +183,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         yield* client("set-secret", { path, key, value });
       },
       Effect.scoped,
-      fromFrontEnd(Secrets.SetSecret.name),
+      fromRunner(Secrets.SetSecret.name),
     );
 
     /**
@@ -167,7 +192,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
      */
     const secretKeys = Effect.fn("Remote.secretKeys")(
       function* (paths: ReadonlyArray<string>) {
-        const { client, check } = yield* frontEnd(
+        const { client, check } = yield* runnerClient(
           RpcGroup.make(Secrets.SecretKeys.rpc),
           frontEndSocket(yield* site.host),
         );
@@ -175,7 +200,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         return new Map(Object.entries(yield* client("secret-keys", { paths })));
       },
       Effect.scoped,
-      fromFrontEnd(Secrets.SecretKeys.name),
+      fromRunner(Secrets.SecretKeys.name),
     );
 
     /**
@@ -235,7 +260,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const findImage = Effect.fn("Remote.findImage")(
       function* (image: { readonly repository: string; readonly key: string }) {
         yield* noteRevision;
-        const { client, check } = yield* frontEnd(
+        const { client, check } = yield* runnerClient(
           RpcGroup.make(Build.FindImage.rpc),
           frontEndSocket(yield* site.host),
         );
@@ -243,7 +268,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         return yield* client("find-image", image);
       },
       Effect.scoped,
-      fromFrontEnd(Build.FindImage.name),
+      fromRunner(Build.FindImage.name),
     );
 
     return {
@@ -254,6 +279,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       createRepository,
       deleteRepository,
       setMirrorRemote,
+      dash,
       setSecret,
       secretKeys,
       call,
@@ -278,7 +304,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
  */
 const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
   function* (host: string) {
-    const revision = (yield* Exec.output("ssh", [host, `${runner} version`])).trim();
+    const revision = yield* runnerVersion(host);
     const short = revision.slice(0, 12);
     const known = yield* Exec.succeeds("git", [
       "-C",
@@ -358,12 +384,12 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
     payload: Payload,
     connection: Connection<R>,
   ) {
-    const { client, check } = yield* frontEnd(RpcGroup.make(operation.rpc), connection);
+    const { client, check } = yield* runnerClient(RpcGroup.make(operation.rpc), connection);
     yield* check(operation.name, Object.keys(payload));
     return yield* client(operation.name, payload);
   },
   Effect.scoped,
-  (effect, operation) => fromFrontEnd(operation.name)(effect),
+  (effect, operation) => fromRunner(operation.name)(effect),
 );
 
 /** What a build needs besides its tree: the image it makes and the memory it may use. */
@@ -388,7 +414,7 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
     const fs = yield* FileSystem.FileSystem;
     const size = Number((yield* fs.stat(archive)).size);
     const payload = { ...request, size };
-    const { client, check } = yield* frontEnd(
+    const { client, check } = yield* runnerClient(
       RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc),
       connection,
     );
@@ -427,7 +453,7 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
     });
   },
   Effect.scoped,
-  (effect) => fromFrontEnd(Build.Upload.name)(effect),
+  (effect) => fromRunner(Build.Upload.name)(effect),
 );
 
 /**
@@ -435,7 +461,7 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
  * runner's operation list, which it reads first on the same connection. The two clients share
  * the connection; the protocol routes each answer by request id.
  */
-const frontEnd = Effect.fn("Remote.frontEnd")(function* <Rpcs extends Rpc.Any, R>(
+const runnerClient = Effect.fn("Remote.runnerClient")(function* <Rpcs extends Rpc.Any, R>(
   group: RpcGroup.RpcGroup<Rpcs>,
   connection: Connection<R>,
 ) {
@@ -444,7 +470,15 @@ const frontEnd = Effect.fn("Remote.frontEnd")(function* <Rpcs extends Rpc.Any, R
     RpcClient.make(Listing, { flatten: true }),
     RpcClient.make(group, { flatten: true }),
   ]).pipe(Effect.provideContext(context));
-  const offered = yield* listing("operations", undefined);
+  // A runner from before this executor prints its usage and exits, which closes the connection.
+  const offered = yield* listing("operations", undefined).pipe(
+    Effect.mapError(
+      (error) =>
+        new Exec.OpsError({
+          message: `the runner closed the connection before it listed its operations (${error.message}); if it is older than ops, run ops switch <commit>`,
+        }),
+    ),
+  );
   return {
     client,
     /** Stop a call to `name` with `keys` that the runner's list lacks, before it is sent. */
@@ -456,7 +490,7 @@ const frontEnd = Effect.fn("Remote.frontEnd")(function* <Rpcs extends Rpc.Any, R
  * A call's failures as the operator reads them: the ops check's own, or the operation's name
  * with what the runner or the connection said.
  */
-const fromFrontEnd =
+const fromRunner =
   (name: string) =>
   <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -500,11 +534,28 @@ const runnerOlder = (detail: string) =>
     }),
   );
 
+/** The roamancer commit the host's runner was built from, as the operator reads it. */
+const runnerVersion = Effect.fn("Remote.runnerVersion")(
+  function* (host: string) {
+    const { client, check } = yield* runnerClient(
+      RpcGroup.make(Host.Version.rpc),
+      operatorSocket(host),
+    );
+    yield* check(Host.Version.name, Host.Version.keys);
+    return yield* client("version", {});
+  },
+  Effect.scoped,
+  fromRunner(Host.Version.name),
+);
+
 /** The defect an rpc server answers with for a tag it has no handler for. */
 const UnknownRequestTag = S.String.check(S.isStartingWith("Unknown request tag: "));
 
 /** The front end's rpc socket on `host`, through `ssh <host> alchemy-runner connect`. */
 const frontEndSocket = (host: string) => stdioSocket("ssh", [host, `${runner} connect`]);
+
+/** The operator executor on `host`: `ssh <host> alchemy-runner operator`, as the operator. */
+const operatorSocket = (host: string) => stdioSocket("ssh", [host, `${runner} operator`]);
 
 /**
  * A `Socket` whose reads are the child's stdout and whose writes are its stdin. A child that
