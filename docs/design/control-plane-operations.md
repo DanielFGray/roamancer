@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Nothing here is built yet.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` and postgres-forget (ts-5e186c). The other kinds, `Operation.direct`, `Operation.operator` and `Recovery.planStage` are not built.
 
 ## Summary
 
@@ -29,9 +29,10 @@ The transport adds its own fixed code: `queue/Protocol.ts` (145 lines), `queue/C
 export const PostgresForget = Operation.job("postgres-forget", {
   summary: "Empty the data folder of an old Postgres major",
   payload: S.Struct({ major: PostgresMajor }),
-  subject: () => "postgres",
+  subject: ({ major }) => String(major),
   recovery: Recovery.none,
-  run: ({ major }, job) => PostgresUpgrade.forget(major, job.id),
+  run: ({ major }, job) =>
+    PostgresUpgrade.forget(major, job.id).pipe(Effect.provide(postgresHostLayer(job.env))),
 });
 ```
 
@@ -45,8 +46,12 @@ An operation has:
   - `Operation.direct`: answered by the front end at once, never stored. Examples are `list`, `show`, `wait`, `signoff`, `setSecret` and `findImage`.
   - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
 - `subject` (jobs): the stage or resource that the fleet page shows.
-- `recovery` (jobs): what an interruption leaves behind. `Recovery.planStage(payload => stage)` queues one plan for that stage, and `Recovery.none` queues nothing. This replaces `recoveryStage`.
-- `run`: the handler. A job handler gets the job's id and its services, and a direct or operator handler gets its executor's services.
+- `recovery` (jobs): what an interruption leaves behind. `Recovery.none` queues nothing and is built. `Recovery.planStage(payload => stage)` queues one plan for that stage; the first operation that needs it adds it, and it then replaces `recoveryStage`.
+- `run`: the handler. A job handler gets the payload and `job = { id, env }`, where `env` is the job's environment. It returns an effect that needs only the common job services (`JobServices` in `src/Operation.ts`: what `jobServices` in `src/JobServices.ts` builds, and the platform), and it provides its own extra layers. A direct or operator handler gets its executor's services.
+
+`Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored; only the rpc refuses it.
+
+A registered row is stored as its bare payload, and its `command` column is the operation's name. `Store.load` resolves a row to `Registered { operation, payload }` when the registry has the kind, and to `Legacy { submit }` for a kind that still has a hand-written payload; ts-2b4735 deletes `Legacy`. `src/queue/Operations.ts` carries the registry to the store and the rpc server, so neither imports an operation. It has no default, because a runner built without it would read every registered row as unknown. The submit rpc answers with the job id or fails with `SubmitRefused` (the store or the job unit failed); a runner without the rpc answers "Unknown request tag", which `ops` reports as "run ops switch".
 
 The workstation command stays hand-written, because it holds real interface logic such as the `--yes` confirmation. It calls `Remote.call(PostgresForget, { major })`. That call is typed by the operation, so the command cannot send a payload the runner does not accept.
 
@@ -87,7 +92,7 @@ The client's layer is built into the caller's scope (`Layer.build`, then `provid
 
 ## The build upload
 
-Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The ndjson rpc protocol carries no raw bytes. The build becomes a direct operation whose payload is a stream of byte chunks, encoded with the rpc's binary-safe serialization. If the ndjson stream of base64 chunks is too slow for the tree sizes in use (up to 1.6 GB exported), the build keeps `alchemy-runner build` on stdin as an operator-side step that hands the archive to the front end on the host. The pilot measures this before ts-2b4735 moves the build.
+Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The ndjson rpc protocol carries no raw bytes. The build becomes a direct operation whose payload is a stream of byte chunks, encoded with the rpc's binary-safe serialization. If the ndjson stream of base64 chunks is too slow for the tree sizes in use (up to 1.6 GB exported), the build keeps `alchemy-runner build` on stdin as an operator-side step that hands the archive to the front end on the host. ts-b741eb measures this before ts-2b4735 moves the build.
 
 ## Stored rows: lazy decode
 
@@ -120,7 +125,7 @@ While the operations move (ts-5e186c through ts-2b4735), the front end serves th
 
 ## Test seam
 
-The registry is the interface that tests use. A test runs an operation through `Remote.call` against the real `Store` service on a temporary SQLite file, as `queue.test.ts` already builds it (`storeLayer` with a stub `Units` layer for the systemd unit). The rpc groups run in process with `RpcTest`, so a test needs no socket or ssh. One test file proves for every registered operation that:
+The registry is the interface that tests use. A test runs an operation through `Remote.call` against the real `Store` service on a temporary SQLite file, as `queue.test.ts` already builds it (`storeLayer` with a stub `Units` layer for the systemd unit). `src/operations.test.ts` serves the registry on a temporary socket and reaches it through the same stdio bridge as `ssh`, so a test needs no ssh. The ssh half of `Remote.call` and the dispatch in `cli.ts` (controller environment, `jobServices`) have no test: injecting the environment loader and the services layer into `executeQueuedJob` would make the dispatch testable. One test file proves for every registered operation that:
 
 - the payload round-trips through the stored row;
 - `subject` and `recovery` are defined for jobs;
@@ -130,7 +135,7 @@ The registry is the interface that tests use. A test runs an operation through `
 
 ## Risks
 
-- **`effect/rpc` is marked unstable** in every module of Effect 4.1.4. An Effect upgrade can change its API. `tools/alchemy/package.json` pins Effect to an exact version, so a change arrives only with a deliberate bump, and the rpc code sits in two modules (`src/operations/Rpc.ts` for the groups and `src/Remote.ts` for the client).
+- **`effect/rpc` is marked unstable** in every module of Effect 4.1.4. An Effect upgrade can change its API. `tools/alchemy/package.json` pins Effect to an exact version, so a change arrives only with a deliberate bump, and the rpc code sits in two modules (`src/Operation.ts` for the groups and `src/Remote.ts` for the client).
 - **The cutover needs `ops rebuild`**, which needs the operator's password.
 - **The build upload** may stay on ssh stdin (see above).
 
@@ -160,7 +165,7 @@ The registry alone removes the cost that each new operation pays, and it could k
 
 1. The rpc transport and the hand-off group: `alchemy-runner connect`, the front end's rpc socket, `src/gate/HandOff.ts`, and the `operations` rpc. It ships through `ops rebuild`.
 2. ts-0f4293: lazy decode of stored rows and unknown kinds.
-3. ts-5e186c: postgres-forget on the registry, its old cases deleted. It measures the build upload's chunked stream.
+3. ts-5e186c: postgres-forget on the registry, its old cases deleted.
 4. ts-2b4735: every other operation, then delete `JobCommand`'s hand list, the dispatch switch, the `Remote.ts` methods and the line protocol.
 5. ts-0177d7: AGENTS.md rules to match the table above.
 6. ts-bc0e1b: measure the next operation against the baseline.

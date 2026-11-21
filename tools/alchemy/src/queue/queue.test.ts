@@ -38,12 +38,13 @@ import { spoolFile, under, type Paths } from "./Paths.ts";
 import { decodeRequest } from "./Protocol.ts";
 import * as Mirror from "../Mirror.ts";
 import { runJob } from "./Run.ts";
-import { unitName } from "./Schema.ts";
+import { legacySubmit, unitName } from "./Schema.ts";
 import { handOffToken } from "../gate/HandOff.ts";
 import { layerRpcServer, layerServer, recover, serve, sweepSpool } from "./Serve.ts";
 import { KvSecrets, pipedValue } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
+import { Operations } from "./Operations.ts";
 import { recordSignoff } from "./Signoff.ts";
 import { submitJob, waitJob } from "./Submit.ts";
 import { Units } from "./Units.ts";
@@ -110,7 +111,10 @@ const fakeUnits = (options?: {
 };
 
 const storeUnits = (paths: Paths, units: Layer.Layer<Units>) =>
-  Layer.mergeAll(storeLayer(paths.database), units).pipe(Layer.provideMerge(BunServices.layer));
+  Layer.mergeAll(storeLayer(paths.database), units).pipe(
+    Layer.provideMerge(Operations.layer([])),
+    Layer.provideMerge(BunServices.layer),
+  );
 
 const withStore = <A, E>(
   paths: Paths,
@@ -839,6 +843,7 @@ describe("queue stop hook", () => {
         runJob(1, paths, () => Effect.void).pipe(
           Effect.flip,
           Effect.provide(storeLayer(paths.database)),
+          Effect.provide(Operations.layer([])),
           Effect.provide(BunServices.layer),
         ),
       );
@@ -1085,18 +1090,15 @@ describe("queue migration", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const listed = yield* Effect.forEach(yield* store.list(), (job) => store.load(job.id));
-          assert.deepEqual(
-            listed.map((job) => job.submit),
-            [
-              {
-                command: "exec",
-                stage: "shop-staged",
-                job: "shop-staged",
-                task: null,
-                argv: ["true"],
-              },
-            ],
-          );
+          assert.deepEqual(listed.map(legacySubmit), [
+            Option.some({
+              command: "exec",
+              stage: "shop-staged",
+              job: "shop-staged",
+              task: null,
+              argv: ["true"],
+            }),
+          ]);
           yield* store.recoverInterrupted();
         }),
       );
@@ -1179,6 +1181,7 @@ describe("queue lazy decode of stored rows", () => {
         runJob(1, paths, () => Effect.void).pipe(
           Effect.flip,
           Effect.provide(storeLayer(paths.database)),
+          Effect.provide(Operations.layer([])),
           Effect.provide(BunServices.layer),
         ),
       );
@@ -1233,7 +1236,10 @@ describe("queue lazy decode of stored rows", () => {
         fakeUnits().layer,
         Effect.flatMap(Store, (store) => store.load(1)),
       );
-      assert.deepEqual(job.submit, { command: "reconcile", stage: "shop", retry: false });
+      assert.deepEqual(
+        legacySubmit(job),
+        Option.some({ command: "reconcile", stage: "shop", retry: false }),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1650,9 +1656,10 @@ describe("build upload", () => {
         fakeUnits().layer,
         Effect.flatMap(Store, (store) => store.load(answer.id!)),
       );
-      assert.ok(job.submit.command === "build");
-      assert.equal(job.submit.repository, upload.repository);
-      assert.deepEqual(readFileSync(spoolFile(paths, job.submit.spool)), tar);
+      const submit = legacySubmit(job);
+      assert.ok(Option.isSome(submit) && submit.value.command === "build");
+      assert.equal(submit.value.repository, upload.repository);
+      assert.deepEqual(readFileSync(spoolFile(paths, submit.value.spool)), tar);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -1811,7 +1818,7 @@ describe("queue reconcile jobs", () => {
           );
           const blog = Option.getOrThrow(yield* store.getReconcile("blog"));
           assert.equal(blog.status, "no-branch");
-          assert.deepEqual((yield* store.load(id)).submit, reconcileOf("shop"));
+          assert.deepEqual(legacySubmit(yield* store.load(id)), Option.some(reconcileOf("shop")));
           yield* store.saveReconcile(state("shop-staged", { status: "staged", triedTree: "t2" }));
           assert.deepEqual(
             (yield* store.listReconciles()).map((row) => row.stage),

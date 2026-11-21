@@ -1,0 +1,241 @@
+import { describe, it } from "node:test";
+import * as assert from "node:assert/strict";
+import { createConnection } from "node:net";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as BunServices from "@effect/platform-bun/BunServices";
+import {
+  Effect,
+  type FileSystem,
+  Layer,
+  Match,
+  Option,
+  type Path,
+  Schema as S,
+  type Scope,
+} from "effect";
+import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
+import * as Operation from "./Operation.ts";
+import { operations } from "./operations.ts";
+import { PostgresForget } from "./PostgresForget.ts";
+import { Operations } from "./queue/Operations.ts";
+import { under, type Paths } from "./queue/Paths.ts";
+import { type Execute, JobCommandError, runJob } from "./queue/Run.ts";
+import { layerRpcServer } from "./queue/Serve.ts";
+import { layer as storeLayer, Store } from "./queue/Store.ts";
+import { Units } from "./queue/Units.ts";
+import { submitOperation } from "./Remote.ts";
+import { unusedJobServices } from "./testing/unused.ts";
+
+const stdioConnect = join(import.meta.dirname, "testing/stdioConnect.ts");
+
+/** The front end's rpc server over a temp folder, with a stub unit that records its starts. */
+const withFrontEnd = async <A, E>(
+  registry: ReadonlyArray<Operation.Operation>,
+  use: (
+    paths: Paths,
+    started: ReadonlyArray<number>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Scope.Scope | ChildProcessSpawner | FileSystem.FileSystem | Path.Path | Store
+  >,
+) => {
+  const root = mkdtempSync(join(tmpdir(), "alchemy-operations-"));
+  const paths = under(root);
+  const started: Array<number> = [];
+  const units = Layer.succeed(
+    Units,
+    Units.of({
+      start: (id) => Effect.sync(() => void started.push(id)),
+      isActive: () => Effect.succeed(false),
+    }),
+  );
+  const services = Layer.mergeAll(storeLayer(paths.database), units).pipe(
+    Layer.provideMerge(Operations.layer(registry)),
+    Layer.provideMerge(BunServices.layer),
+  );
+  try {
+    return await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* Layer.build(layerRpcServer(paths));
+          return yield* use(paths, started);
+        }),
+      ).pipe(Effect.provide(services)),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+const viaStdio = (paths: Paths) => ["bun", [stdioConnect, paths.rpcSocket]] as const;
+
+/**
+ * Send one raw ndjson line and read the answer line. It bypasses the client, whose own
+ * encoder would refuse an excess key before it reached the server.
+ */
+const sendRaw = (socketPath: string, line: object) =>
+  new Promise<string>((resolve, reject) => {
+    const sock = createConnection(socketPath);
+    let raw = "";
+    sock.on("data", (chunk) => {
+      raw += chunk.toString("utf8");
+      if (raw.includes("\n")) {
+        sock.end();
+        resolve(raw.slice(0, raw.indexOf("\n")));
+      }
+    });
+    sock.on("error", reject);
+    sock.write(`${JSON.stringify(line)}\n`);
+  });
+
+describe("postgres-forget through the registry", () => {
+  it("submits over the rpc socket, as ssh reaches it, and stores the bare payload", async () => {
+    await withFrontEnd(operations, (paths, started) =>
+      Effect.gen(function* () {
+        const [command, args] = viaStdio(paths);
+        const id = yield* submitOperation(PostgresForget, { major: 16 }, command, args);
+        const job = yield* (yield* Store).load(id);
+        assert.ok(job._tag === "Registered");
+        assert.deepEqual(
+          [job.command, job.payload, job.subject, job.state, started],
+          ["postgres-forget", '{"major":16}', "16", "starting", [id]],
+        );
+      }),
+    );
+  });
+
+  it("refuses a request with a key the payload does not declare, and queues nothing", async () => {
+    await withFrontEnd(operations, (paths) =>
+      Effect.gen(function* () {
+        const refused = yield* Effect.promise(() =>
+          sendRaw(paths.rpcSocket, {
+            _tag: "Request",
+            id: "1",
+            tag: "postgres-forget",
+            payload: { major: 16, extra: true },
+            headers: [],
+          }),
+        );
+        assert.equal(JSON.parse(refused).exit._tag, "Failure");
+        assert.deepEqual(yield* (yield* Store).list(), []);
+
+        // The same request without the extra key succeeds: the key was the only fault.
+        const accepted = yield* Effect.promise(() =>
+          sendRaw(paths.rpcSocket, {
+            _tag: "Request",
+            id: "2",
+            tag: "postgres-forget",
+            payload: { major: 16 },
+            headers: [],
+          }),
+        );
+        assert.equal(JSON.parse(accepted).exit._tag, "Success");
+        assert.equal((yield* (yield* Store).list()).length, 1);
+      }),
+    );
+  });
+
+  it("tells the operator to switch when the runner has no such operation", async () => {
+    await withFrontEnd([], (paths) =>
+      Effect.gen(function* () {
+        const [command, args] = viaStdio(paths);
+        const error = yield* Effect.flip(
+          submitOperation(PostgresForget, { major: 16 }, command, args),
+        );
+        assert.equal(error._tag, "OpsError");
+        assert.match(error.message, /older than ops.*ops switch <commit>/);
+      }),
+    );
+  });
+
+  it("still loads a row stored before the registry, which kept `command` in its payload", async () => {
+    await withFrontEnd(operations, () =>
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const stored = yield* store.enqueueRegistered(
+          "postgres-forget",
+          '{"command":"postgres-forget","major":17}',
+        );
+        const job = yield* store.load(stored.id);
+        assert.ok(job._tag === "Registered");
+        assert.deepEqual(job.operation.subjectOf(job.payload), Option.some("17"));
+        assert.equal(job.subject, "17");
+      }),
+    );
+  });
+});
+
+describe("a registered row run by the job runner", () => {
+  const ran: Array<{ readonly n: number; readonly job: Operation.JobContext }> = [];
+  const Stub = (outcome: Effect.Effect<void, JobCommandError>) =>
+    Operation.job("stub-kind", {
+      summary: "A test operation",
+      payload: S.Struct({ n: S.Int }),
+      subject: ({ n }) => `n${n}`,
+      recovery: Operation.Recovery.none,
+      run: ({ n }, job) =>
+        Effect.sync(() => void ran.push({ n, job })).pipe(Effect.andThen(outcome)),
+    });
+
+  // What cli.ts's dispatch does for a Registered row, without its controller env and services.
+  const execute: Execute = (job, env) =>
+    Match.value(job).pipe(
+      Match.tag("Registered", ({ operation, payload }) =>
+        operation.start(payload, { id: job.id, env }).pipe(Effect.provide(unusedJobServices)),
+      ),
+      Match.tag("Legacy", () => Effect.die("a registered row only")),
+      Match.exhaustive,
+    );
+
+  const runStub = (outcome: Effect.Effect<void, JobCommandError>, payload: string) =>
+    withFrontEnd([Stub(outcome)], (paths) =>
+      Effect.gen(function* () {
+        writeFileSync(paths.tokenFile, "tok");
+        const store = yield* Store;
+        const queued = yield* store.enqueueRegistered("stub-kind", payload);
+        yield* store.reserveNext();
+        const result = yield* Effect.result(runJob(queued.id, paths, execute));
+        return { result, row: yield* store.get(queued.id) };
+      }),
+    );
+
+  it("starts the operation with the decoded payload, its job id and its environment", async () => {
+    ran.length = 0;
+    const { result, row } = await runStub(Effect.void, '{"n":3}');
+    assert.equal(result._tag, "Success");
+    assert.deepEqual([row.state, row.exitCode], ["succeeded", 0]);
+    assert.deepEqual(
+      ran.map(({ n, job }) => [n, job.id, job.env.OPENBAO_TOKEN]),
+      [[3, row.id, "tok"]],
+    );
+  });
+
+  it("fails the job with the operation's message", async () => {
+    const { result, row } = await runStub(
+      Effect.fail(new JobCommandError({ message: "boom" })),
+      '{"n":3}',
+    );
+    assert.ok(result._tag === "Failure");
+    assert.match(result.failure.message, /boom/);
+    assert.deepEqual([row.state, row.exitCode], ["failed", 1]);
+  });
+
+  it("runs a row stored with the old `command` key, which the payload schema ignores", async () => {
+    ran.length = 0;
+    const { result } = await runStub(Effect.void, '{"command":"stub-kind","n":4}');
+    assert.equal(result._tag, "Success");
+    assert.deepEqual(
+      ran.map(({ n }) => n),
+      [4],
+    );
+  });
+
+  it("fails the job, running nothing, when the stored payload does not decode", async () => {
+    ran.length = 0;
+    const { row } = await runStub(Effect.void, '{"n":"three"}');
+    assert.deepEqual([row.state, row.exitCode, ran.length], ["failed", 1, 0]);
+  });
+});

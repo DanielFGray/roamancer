@@ -2,9 +2,15 @@
  * Services whose every method kills the test. A test spreads one and overrides only the
  * methods its subject may call, so a call outside that set fails loudly.
  */
+import * as Alchemy from "alchemy";
+import { Layer } from "effect";
 import * as Effect from "effect/Effect";
+import { FetchHttpClient } from "effect/http";
 import * as Stream from "effect/Stream";
+import { BuildStore } from "../BuildStore.ts";
+import { Deployments } from "../Deployments.ts";
 import { Nomad } from "../Nomad.ts";
+import { Registry } from "../Registry.ts";
 import { OpenBao } from "../OpenBao.ts";
 import { OperationJournal } from "../OperationJournal.ts";
 
@@ -61,3 +67,35 @@ export const passThroughJournal = OperationJournal.of({
   history: Effect.succeed([]),
   hasPending: () => Effect.succeed(false),
 });
+
+/**
+ * The services a job's body runs with (src/JobServices.ts), each one dying on use, for a test
+ * that runs an operation whose `run` calls none of them.
+ */
+export const unusedJobServices = Layer.mergeAll(
+  Layer.succeed(Nomad, unusedNomad),
+  Layer.succeed(OpenBao, unusedOpenBao),
+  Layer.succeed(
+    BuildStore,
+    BuildStore.of({
+      put: unused("BuildStore", "put"),
+      getUrl: unused("BuildStore", "getUrl"),
+      remove: unused("BuildStore", "remove"),
+    }),
+  ),
+  Layer.succeed(Registry, Registry.of({ digest: unused("Registry", "digest") })),
+  Layer.succeed(
+    Deployments,
+    Deployments.of({
+      list: unused("Deployments", "list"),
+      latest: unused("Deployments", "latest"),
+      newest: unused("Deployments", "newest"),
+      get: unused("Deployments", "get"),
+      checkOrigin: unused("Deployments", "checkOrigin"),
+      forget: unused("Deployments", "forget"),
+      record: unused("Deployments", "record"),
+    }),
+  ),
+  Alchemy.inMemoryState(),
+  FetchHttpClient.layer,
+);

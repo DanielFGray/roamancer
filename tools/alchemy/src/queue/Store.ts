@@ -8,6 +8,7 @@ import { Context, Effect, FileSystem, Layer, Option, Schema as S } from "effect"
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import { Operations } from "./Operations.ts";
 import {
   CancelRefused,
   InvalidJobRow,
@@ -31,9 +32,11 @@ import {
   type Job as JobT,
   type JobSubmit as JobSubmitT,
   type RunnableJob,
-  recoveryStage,
+  legacySubmit,
+  recoveryOf,
   subject,
 } from "./Schema.ts";
+import type { Operation } from "../Operation.ts";
 
 const JobRow = S.Struct({
   id: S.Number,
@@ -166,45 +169,70 @@ const encodePayload = S.encodeEffect(payloadJson);
 const isKnownCommand = S.is(JobCommand);
 
 /**
- * What listing shows of a row: its kind as the stored name, state and times. The subject is
- * read from the payload when this runner can decode it and is null otherwise, so a row of a
- * kind this runner does not know, or with a payload it cannot read, is still listed.
+ * Reads a stored row as the registry and the hand-written kinds see it. A kind in the registry
+ * keeps its payload as text for the operation to decode; any other kind is a hand-written
+ * `JobSubmit` or unknown to this runner.
  */
-const toJob = (row: typeof JobRow.Type) =>
-  ({
-    id: row.id,
-    command: row.command,
-    subject: S.decodeUnknownOption(payloadJson)(row.payload).pipe(
-      Option.flatMap((submit) => Option.fromNullishOr(subject(submit))),
-      Option.getOrNull,
-    ),
-    state: row.state,
-    exitCode: row.exit_code,
-    runnerRevision: row.runner_revision,
-    createdAt: row.created_at,
-    startedAt: row.started_at,
-    finishedAt: row.finished_at,
-  }) satisfies JobT;
+const readers = (operations: ReadonlyArray<Operation>) => {
+  const operationOf = (command: string) =>
+    Option.fromUndefinedOr(operations.find((operation) => operation.name === command));
 
-/**
- * A row with its payload decoded, to run it or to read what it did. Fails with
- * `UnknownOperation` when this runner has no such kind: the row stays valid, the runner is old.
- */
-const toRunnableJob = Effect.fn("Store.toRunnableJob")(function* (row: typeof JobRow.Type) {
-  if (!isKnownCommand(row.command)) {
-    return yield* new UnknownOperation({ id: row.id, command: row.command });
-  }
-  const submit = yield* decodePayload(row.payload).pipe(
-    Effect.mapError((cause) => new InvalidJobRow({ cause })),
-  );
-  return { ...toJob(row), submit } satisfies RunnableJob;
-});
+  /**
+   * What listing shows of a row: its kind as the stored name, state and times. The subject is
+   * read from the payload when this runner can decode it and is null otherwise, so a row of a
+   * kind this runner does not know, or with a payload it cannot read, is still listed.
+   */
+  const toJob = (row: typeof JobRow.Type) =>
+    ({
+      id: row.id,
+      command: row.command,
+      subject: Option.match(operationOf(row.command), {
+        onSome: (operation) => operation.subjectOf(row.payload),
+        onNone: () =>
+          S.decodeUnknownOption(payloadJson)(row.payload).pipe(
+            Option.flatMap((submit) => Option.fromNullishOr(subject(submit))),
+          ),
+      }).pipe(Option.getOrNull),
+      state: row.state,
+      exitCode: row.exit_code,
+      runnerRevision: row.runner_revision,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+    }) satisfies JobT;
+
+  /**
+   * A row ready to run or to read what it did. Fails with `UnknownOperation` when this runner
+   * has no such kind: the row stays valid, the runner is old.
+   */
+  const toRunnableJob = Effect.fn("Store.toRunnableJob")(function* (row: typeof JobRow.Type) {
+    const operation = operationOf(row.command);
+    if (Option.isSome(operation)) {
+      return {
+        ...toJob(row),
+        _tag: "Registered",
+        operation: operation.value,
+        payload: row.payload,
+      } satisfies RunnableJob;
+    }
+    if (!isKnownCommand(row.command)) {
+      return yield* new UnknownOperation({ id: row.id, command: row.command });
+    }
+    const submit = yield* decodePayload(row.payload).pipe(
+      Effect.mapError((cause) => new InvalidJobRow({ cause })),
+    );
+    return { ...toJob(row), _tag: "Legacy", submit } satisfies RunnableJob;
+  });
+
+  return { toJob, toRunnableJob };
+};
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
   make: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const { toJob, toRunnableJob } = readers(yield* Operations);
 
     yield* sql`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -271,7 +299,8 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
      * timer does not fill the queue's list; the journal keeps their output.
      */
     const enqueue = Effect.fn("Store.enqueue")(function* (submit: JobSubmitT) {
-      if (submit.command !== "reconcile") return yield* insert(submit);
+      const payload = yield* encodePayload(submit).pipe(Effect.orDie);
+      if (submit.command !== "reconcile") return yield* insert(submit.command, payload);
       const stage = submit.stage;
       return yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -291,16 +320,19 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
               AND state IN ('succeeded', 'canceled')
               AND id NOT IN (SELECT tried_job FROM reconciles WHERE tried_job IS NOT NULL)
           `;
-          return yield* insert(submit);
+          return yield* insert(submit.command, payload);
         }),
       );
     });
 
-    const insert = Effect.fn("Store.insert")(function* (submit: JobSubmitT) {
-      const payload = yield* encodePayload(submit).pipe(Effect.orDie);
+    /**
+     * Store a row of any kind; `payload` is the text the kind's own schema reads. A registered
+     * operation's rpc handler calls this as `enqueueRegistered`, with the bare payload.
+     */
+    const insert = Effect.fn("Store.insert")(function* (command: string, payload: string) {
       const rows = yield* sql<{ id: number }>`
         INSERT INTO jobs (command, payload, state, created_at)
-        VALUES (${submit.command}, ${payload}, 'queued', ${sql.literal(nowSql)})
+        VALUES (${command}, ${payload}, 'queued', ${sql.literal(nowSql)})
         RETURNING id
       `;
       const id = rows[0]?.id;
@@ -438,7 +470,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           for (const row of active) {
             // A kind this runner does not know is marked interrupted and planned for nothing.
             const stage = yield* toRunnableJob(row).pipe(
-              Effect.map((job) => recoveryStage(job.submit)),
+              Effect.map(recoveryOf),
               Effect.catchTag("UnknownOperation", () => Effect.succeedNone),
             );
             if (Option.isSome(stage)) stages.add(stage.value);
@@ -595,30 +627,32 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     ) {
       const planJobId = deploy.planJobId;
       const stale = (reason: string) => Effect.fail(new PlanStale({ planJobId, reason }));
-      const plan = yield* load(planJobId).pipe(
+      const loaded = yield* load(planJobId).pipe(
         Effect.catchTags({
           JobNotFound: () => stale("no such job"),
           UnknownOperation: () => stale("not a plan"),
         }),
       );
-      if (plan.submit.command !== "plan") return yield* stale("not a plan");
-      if (plan.state !== "succeeded" || plan.finishedAt === null) {
-        return yield* stale(`the plan ${plan.state}`);
+      const submit = legacySubmit(loaded);
+      if (Option.isNone(submit) || submit.value.command !== "plan")
+        return yield* stale("not a plan");
+      const planned = submit.value;
+      if (loaded.state !== "succeeded" || loaded.finishedAt === null) {
+        return yield* stale(`the plan ${loaded.state}`);
       }
-      if (plan.submit.stage !== deploy.stage) return yield* stale("another stage");
-      if (plan.submit.cartridge !== deploy.cartridge) return yield* stale("another cartridge");
-      if (plan.submit.stagedImage !== deploy.stagedImage)
-        return yield* stale("another staged image");
-      if (plan.submit.revision !== deploy.revision) return yield* stale("another commit");
-      if (plan.runnerRevision !== runnerRevision) return yield* stale("another runner revision");
+      if (planned.stage !== deploy.stage) return yield* stale("another stage");
+      if (planned.cartridge !== deploy.cartridge) return yield* stale("another cartridge");
+      if (planned.stagedImage !== deploy.stagedImage) return yield* stale("another staged image");
+      if (planned.revision !== deploy.revision) return yield* stale("another commit");
+      if (loaded.runnerRevision !== runnerRevision) return yield* stale("another runner revision");
       // Only a job that changes resources outdates a plan; reads and plans in between do not.
       const later = yield* sql<{ id: number }>`
         SELECT id FROM jobs
         WHERE command IN ('deploy', 'destroy', 'rollback')
           AND finished_at IS NOT NULL
           AND (
-            finished_at > ${plan.finishedAt}
-            OR (finished_at = ${plan.finishedAt} AND id > ${planJobId})
+            finished_at > ${loaded.finishedAt}
+            OR (finished_at = ${loaded.finishedAt} AND id > ${planJobId})
           )
         LIMIT 1
       `;
@@ -654,6 +688,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       recordImage,
       findImage,
       enqueue,
+      enqueueRegistered: insert,
       get,
       getOption,
       load,

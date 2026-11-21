@@ -2,9 +2,9 @@
  * A queued Alchemy operation: data only. The runner is Nix-pinned; the row carries a
  * command-specific payload. No free argv reaches a child process.
  */
-import { Effect, Option, Schema as S } from "effect";
+import { Effect, Match, Option, Schema as S } from "effect";
 import { BuildMemoryMB } from "../BuildLimits.ts";
-import { Major } from "../PostgresMajor.ts";
+import type { Operation } from "../Operation.ts";
 import { isPlatformStage } from "../Workload.ts";
 import { JobState } from "./Kinds.ts";
 
@@ -153,13 +153,6 @@ export type RetireSubmit = typeof RetireSubmit.Type;
 export const PostgresUpgradeSubmit = S.Struct({ command: S.Literals(["postgres-upgrade"]) });
 export type PostgresUpgradeSubmit = typeof PostgresUpgradeSubmit.Type;
 
-/** postgres-forget: empty the data folder of an old Postgres major (src/PostgresUpgrade.ts). */
-export const PostgresForgetSubmit = S.Struct({
-  command: S.Literals(["postgres-forget"]),
-  major: Major,
-});
-export type PostgresForgetSubmit = typeof PostgresForgetSubmit.Type;
-
 /** The most argv words, and characters in all, one exec job carries; the job row stores them. */
 export const maxExecWords = 64;
 export const maxExecChars = 16 * 1024;
@@ -202,7 +195,6 @@ export const StagelessSubmit = S.Union([
   ReconcileSubmit,
   RetireSubmit,
   PostgresUpgradeSubmit,
-  PostgresForgetSubmit,
   ExecSubmit,
   DbQuerySubmit,
 ]);
@@ -234,8 +226,35 @@ export const Job = S.Struct({
 });
 export type Job = typeof Job.Type;
 
-/** A job whose kind this runner knows, with its payload decoded. */
-export type RunnableJob = Job & { readonly submit: JobSubmit };
+/**
+ * A registered operation's job: the operation holds the payload's schema, so the payload stays
+ * the stored text until `operation.start` decodes it.
+ */
+export interface Registered {
+  readonly _tag: "Registered";
+  readonly operation: Operation;
+  readonly payload: string;
+}
+
+/**
+ * A job of a kind that still has a hand-written payload in `JobSubmit`. ts-2b4735 moves the last
+ * of these into the registry and deletes this variant.
+ */
+export interface Legacy {
+  readonly _tag: "Legacy";
+  readonly submit: JobSubmit;
+}
+
+/** A job whose kind this runner knows. */
+export type RunnableJob = Job & (Registered | Legacy);
+
+/** The hand-written payload of a job, none for a registered operation's. */
+export const legacySubmit = (job: RunnableJob): Option.Option<JobSubmit> =>
+  Match.value(job).pipe(
+    Match.tag("Legacy", ({ submit }) => Option.some(submit)),
+    Match.tag("Registered", () => Option.none()),
+    Match.exhaustive,
+  );
 
 /** systemd template unit that runs one job. */
 export const unitName = (id: number) => `alchemy-job@${id}.service`;
@@ -264,8 +283,6 @@ export const subject = (submit: JobSubmit): string | null => {
       return submit.app;
     case "postgres-upgrade":
       return "postgres";
-    case "postgres-forget":
-      return String(submit.major);
     case "exec":
       return submit.stage;
     case "place-queued":
@@ -274,7 +291,14 @@ export const subject = (submit: JobSubmit): string | null => {
 };
 
 /** The stage crash recovery plans again after this job; none for a stageless job. */
-export const recoveryStage = (submit: JobSubmit): Option.Option<string> => {
+export const recoveryOf = (job: RunnableJob): Option.Option<string> =>
+  Match.value(job).pipe(
+    Match.tag("Registered", ({ operation, payload }) => operation.recoveryOf(payload)),
+    Match.tag("Legacy", ({ submit }) => recoveryStage(submit)),
+    Match.exhaustive,
+  );
+
+const recoveryStage = (submit: JobSubmit): Option.Option<string> => {
   switch (submit.command) {
     case "plan":
     case "deploy":

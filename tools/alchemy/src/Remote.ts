@@ -1,7 +1,8 @@
 /**
  * The control host's job queue, seen from the workstation. Every Alchemy and Nomad command
  * that needs the host's state or tokens is a job: `ops` sends one JSON request to
- * `alchemy-runner submit` over ssh, then follows the job with `alchemy-runner wait`. The host
+ * `alchemy-runner submit` over ssh, then follows the job with `alchemy-runner wait`. A registered
+ * operation (operations.ts) submits through the front end's rpc socket instead (`call`). The host
  * runs only the runner its last `ops switch` or `ops rebuild` installed. That runner refuses a request with a
  * key it does not know (queue/Protocol.ts), so a checkout newer than the runner cannot send a
  * request it would misread; before the first job, `ops` only notes that runner code here is
@@ -25,7 +26,7 @@ import {
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { type Rpc, RpcClient, type RpcGroup, RpcSerialization } from "effect/rpc";
+import { type Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
@@ -34,6 +35,7 @@ import { production, repositoryOf } from "./queue/Paths.ts";
 import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
 import type { JobSubmit } from "./queue/Schema.ts";
 import { needsRebuild } from "./gate/Rules.ts";
+import type { JobOperation } from "./Operation.ts";
 import { Site } from "./Site.ts";
 
 const runner = "alchemy-runner";
@@ -189,6 +191,22 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
+     * Run a registered operation: submit `payload` to the front end over its rpc socket, then
+     * stream the job's output on this terminal, as `run` does. Fails unless the job succeeds,
+     * and returns its id.
+     */
+    const call = Effect.fn("Remote.call")(function* <Payload, Encoded>(
+      operation: JobOperation<Payload, Encoded>,
+      payload: Payload,
+    ) {
+      yield* noteRevision;
+      const host = yield* site.host;
+      const id = yield* submitOperation(operation, payload, ...frontEndCommand(host));
+      yield* direct(["wait", `${id}`]);
+      return id;
+    });
+
+    /**
      * Run `program` on the host on this terminal. Piped input is not a terminal: it reaches
      * the command over ssh's stdin.
      */
@@ -263,6 +281,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       setMirrorRemote,
       setSecret,
       run,
+      call,
       direct,
       gate,
       switchTo,
@@ -352,34 +371,90 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
 );
 
 /**
- * An rpc client of `group` over the stdio of `command`, which in production is
+ * The rpc protocol over the stdio of `command`, which in production is
  * `ssh <host> alchemy-runner connect`: the front end's rpc socket, reached through ssh. The
- * client and its connection live in the caller's scope; the child process ends with it.
+ * connection lives in the caller's scope; the child process ends with it.
  *
  * The protocol layer is built into the caller's scope and then provided as a context.
  * Providing the layer straight to `RpcClient.make` would close its scope as soon as `make`
  * returns, and the client would then wait for answers that no reader receives.
  */
-export const rpcClient = Effect.fn("Remote.rpcClient")(function* <Rpcs extends Rpc.Any>(
-  group: RpcGroup.RpcGroup<Rpcs>,
+const stdioProtocol = Effect.fn("Remote.stdioProtocol")(function* (
   command: string,
   args: ReadonlyArray<string>,
 ) {
   const socket = yield* childStdioSocket(command, args);
-  const context = yield* Layer.build(
+  return yield* Layer.build(
     RpcClient.layerProtocolSocket().pipe(
       Layer.provide(Layer.succeed(Socket.Socket)(socket)),
       Layer.provide(RpcSerialization.layerNdjson),
     ),
   );
+});
+
+/** An rpc client of `group` over the stdio of `command` (see `stdioProtocol`). */
+export const rpcClient = Effect.fn("Remote.rpcClient")(function* <Rpcs extends Rpc.Any>(
+  group: RpcGroup.RpcGroup<Rpcs>,
+  command: string,
+  args: ReadonlyArray<string>,
+) {
+  const context = yield* stdioProtocol(command, args);
   return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
 });
+
+/**
+ * Submit `payload` to `operation` through the front end that `command args` reaches, and
+ * return the job's id. The connection ends when the answer arrives, so the ssh child is gone
+ * before a caller follows the job on its terminal. A server that has no such rpc answers with
+ * an "Unknown request tag" defect: the runner is older than this checkout.
+ */
+export const submitOperation = Effect.fn("Remote.submitOperation")(
+  function* <Payload, Encoded>(
+    operation: JobOperation<Payload, Encoded>,
+    payload: Payload,
+    command: string,
+    args: ReadonlyArray<string>,
+  ) {
+    const context = yield* stdioProtocol(command, args);
+    const client = yield* RpcClient.make(RpcGroup.make(operation.rpc), { flatten: true }).pipe(
+      Effect.provideContext(context),
+    );
+    return yield* client(operation.name, payload);
+  },
+  Effect.scoped,
+  (effect, operation) =>
+    effect.pipe(
+      // The runner refused the job, or the connection to it failed.
+      Effect.catchTags({
+        RpcClientError: (error) => refused(operation, error),
+        SubmitRefused: (error) => refused(operation, error),
+      }),
+      Effect.catchDefect((defect) =>
+        S.is(UnknownRequestTag)(defect)
+          ? Effect.fail(
+              new Exec.OpsError({
+                message: `this runner is older than ops and has no operation ${operation.name}: run ops switch <commit>`,
+              }),
+            )
+          : Effect.die(defect),
+      ),
+    ),
+);
+
+const refused = (operation: { readonly name: string }, error: { readonly message: string }) =>
+  Effect.fail(new Exec.OpsError({ message: `${operation.name}: ${error.message}` }));
+
+/** The defect an rpc server answers with for a tag it has no handler for. */
+const UnknownRequestTag = S.String.check(S.isStartingWith("Unknown request tag: "));
+
+/** The command and arguments that reach the front end's rpc socket through ssh. */
+const frontEndCommand = (host: string) => ["ssh", [host, `${runner} connect`]] as const;
 
 /** The front end's rpc client, through `ssh <host> alchemy-runner connect`. */
 export const frontEndClient = <Rpcs extends Rpc.Any>(
   group: RpcGroup.RpcGroup<Rpcs>,
   host: string,
-) => rpcClient(group, "ssh", [host, `${runner} connect`]);
+) => rpcClient(group, ...frontEndCommand(host));
 
 /**
  * A `Socket` whose reads are the child's stdout and whose writes are its stdin. A child that

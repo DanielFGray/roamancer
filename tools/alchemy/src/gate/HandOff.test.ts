@@ -10,9 +10,18 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { rpcClient } from "../Remote.ts";
 import { under, type Paths } from "../queue/Paths.ts";
 import { layerRpcServer } from "../queue/Serve.ts";
+import { layer as storeLayer } from "../queue/Store.ts";
+import { Operations } from "../queue/Operations.ts";
+import { Units } from "../queue/Units.ts";
 import { HandOff, handOffToken } from "./HandOff.ts";
 
 const stdioConnect = join(import.meta.dirname, "../testing/stdioConnect.ts");
+
+/** A unit that never runs: the hand-off group starts no job. */
+const idleUnits = Layer.succeed(
+  Units,
+  Units.of({ start: () => Effect.void, isActive: () => Effect.succeed(false) }),
+);
 
 /** Serve the rpc socket on a temp folder for the life of `use`. */
 const withServer = async <A>(
@@ -27,7 +36,14 @@ const withServer = async <A>(
           yield* Layer.build(layerRpcServer(paths));
           return yield* use(paths);
         }),
-      ).pipe(Effect.provide(BunServices.layer)),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(storeLayer(paths.database), idleUnits).pipe(
+            Layer.provideMerge(Operations.layer([])),
+            Layer.provideMerge(BunServices.layer),
+          ),
+        ),
+      ),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -5,14 +5,9 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, FileSystem, Layer, Option, Redacted, Schema as S, Sink, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import {
-  AlchemyFailed,
-  alchemyArgv,
-  loadNomadEnvironment,
-  mapQueuedFailure,
-  parseEnvFile,
-  planOrDeploy,
-} from "./cli.ts";
+import { loadNomadEnvironment, parseEnvFile } from "./cli.ts";
+import { AlchemyFailed, alchemyArgv, planOrDeploy } from "./Deploy.ts";
+import { mapQueuedFailure } from "./queue/Run.ts";
 import * as Deployments from "./Deployments.ts";
 import * as Package from "./Package.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";

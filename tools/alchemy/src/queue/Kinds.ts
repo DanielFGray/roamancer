@@ -20,7 +20,6 @@ export const JobCommand = S.Literals([
   "reconcile",
   "retire",
   "postgres-upgrade",
-  "postgres-forget",
   "exec",
 ]);
 export type JobCommand = typeof JobCommand.Type;

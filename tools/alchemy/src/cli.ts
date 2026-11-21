@@ -16,28 +16,35 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Match,
   Option,
   Redacted,
-  Runtime,
   Stdio,
   Stream,
 } from "effect";
 import { Schema as S } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
-import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import type { PlatformError } from "effect/PlatformError";
 import * as path from "node:path";
 import * as BuildJobs from "./BuildJob.ts";
-import * as BuildStoreLive from "./BuildStore.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Mirror from "./Mirror.ts";
 import * as Reconcile from "./Reconcile.ts";
-import * as RegistryLive from "./Registry.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
+import {
+  AlchemyFailed,
+  alchemyArgv,
+  planOrDeploy,
+  postgresHostLayer,
+  requireSecrets,
+  runAlchemy,
+} from "./Deploy.ts";
+import { jobServices } from "./JobServices.ts";
+import type { Operation } from "./Operation.ts";
+import { operations } from "./operations.ts";
 import * as FleetApi from "./fleet/Api.ts";
 import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
@@ -61,7 +68,7 @@ import * as QueueSignoff from "./queue/Signoff.ts";
 import type {
   DeploySubmit,
   BuildSubmit,
-  RunnableJob as QueuedJob,
+  JobSubmit,
   ReconcileSubmit,
   RollbackSubmit,
   StageSubmit,
@@ -70,20 +77,11 @@ import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import * as DbQuery from "./DbQuery.ts";
-import { layer as queueStoreLayer } from "./queue/Store.ts";
+import { Operations } from "./queue/Operations.ts";
+import { layer as storeLayer } from "./queue/Store.ts";
 import * as QueueSubmit from "./queue/Submit.ts";
 import * as QueueUpload from "./queue/Upload.ts";
 import * as QueueUnits from "./queue/Units.ts";
-
-/** Alchemy exited non-zero; the process exits with that code and prints nothing further. */
-export class AlchemyFailed extends S.TaggedError<AlchemyFailed>()("AlchemyFailed", {
-  code: S.Number,
-}) {
-  readonly [Runtime.errorReported] = false;
-  get [Runtime.errorExitCode]() {
-    return this.code;
-  }
-}
 
 /**
  * Nomad tokens `nomad-acl-issue-<name>` writes: read-write for jobs, read-only for the
@@ -142,26 +140,6 @@ const readOnlyNomad = (file: string) =>
           }),
         ),
       ),
-    ),
-  );
-
-/** OpenBao, Nomad, Deployments, the Alchemy state and the build services over `env`, for a job's body. */
-const jobServices = (env: Record<string, string>) =>
-  Layer.mergeAll(BuildStoreLive.layer, RegistryLive.layer).pipe(
-    Layer.provideMerge(
-      Layer.mergeAll(
-        OpenBao.layer,
-        NomadLive.layer(),
-        Deployments.layer(),
-        // The working directory's .alchemy/state, which the runner's deploys write.
-        Alchemy.localState(),
-      ),
-    ),
-    Layer.provideMerge(FetchHttpClient.layer),
-    Layer.provideMerge(
-      ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord(env), {
-        asPrimary: true,
-      }),
     ),
   );
 
@@ -519,14 +497,21 @@ const fleet = Command.make("fleet").pipe(
   Command.withSubcommands([fleetServe]),
 );
 
+/** The job queue's store, reading the registry's operations (src/operations.ts). */
+const queueStoreLayer = (filename: string) =>
+  storeLayer(filename).pipe(Layer.provide(Operations.layer(operations)));
+
 const queueLayer = (paths: typeof QueuePaths.production) =>
   Layer.mergeAll(
-    queueStoreLayer(paths.database),
-    QueueUnits.layer,
     QueueServe.layerServer(paths),
     QueueServe.layerRpcServer(paths),
     kvSecretsLayer,
-  ).pipe(Layer.provideMerge(BunServices.layer));
+  ).pipe(
+    Layer.provideMerge(Layer.mergeAll(storeLayer(paths.database), QueueUnits.layer)),
+    // The rpc server and the store both read the registry.
+    Layer.provideMerge(Operations.layer(operations)),
+    Layer.provideMerge(BunServices.layer),
+  );
 
 /** The front end's secret reads and writes, each with the token it is given and nothing else. */
 const kvSecretsLayer = Layer.succeed(KvSecrets, {
@@ -598,84 +583,81 @@ const job = Command.make("job").pipe(
  * A queued job's body, as the runner user with the controller Nomad token. `env` carries the
  * OpenBao token and any sent CARTRIDGE_FILE, ORIGIN and REVISION.
  */
-export const executeQueuedJob: QueueRun.Execute = (job: QueuedJob, env) =>
+export const executeQueuedJob: QueueRun.Execute = (job, env) =>
   Effect.gen(function* () {
     const controller = yield* loadNomadEnvironment(controllerEnvPath).pipe(
       Effect.mapError((error) => new QueueRun.JobCommandError({ message: error.message })),
     );
     const jobEnv = { ...controller, ...env };
-    yield* Effect.gen(function* () {
-      const submit = job.submit;
-      // Reconcile records a missing login as its outcome, so it checks the token itself.
-      if (submit.command === "reconcile") return yield* reconcileJob(submit, job.id, jobEnv);
-      const bao = yield* OpenBao;
-      yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
-      switch (submit.command) {
-        case "plan":
-        case "deploy":
-        case "destroy":
-        case "drift":
-        case "rollback":
-          return yield* runStageJob(submit, jobEnv);
-        case "state":
-          return yield* runAlchemy(
-            [
-              "state",
-              submit.verb,
-              ...(submit.path === null ? [] : [submit.path]),
-              "-c",
-              Package.stateEntry,
-            ],
-            jobEnv,
-          );
-        case "deployment":
-          return yield* StagelessJobs.listDeployments(submit.name);
-        case "status":
-          return yield* StagelessJobs.status(submit.name);
-        case "stage-image":
-          return yield* StagelessJobs.stageImage(submit.name, submit.stable);
-        case "place-queued":
-          return yield* StagelessJobs.placeQueued();
-        case "exec":
-          return yield* StagedExec.exec(submit, job.id);
-        case "retire":
-          return yield* Retire.retire(submit.app, job.id);
-        case "postgres-upgrade":
-          return yield* postgresUpgradeJob(job.id, jobEnv);
-        case "postgres-forget":
-          return yield* PostgresUpgrade.forget(submit.major, job.id).pipe(
-            Effect.provide(postgresHostLayer(jobEnv)),
-          );
-        case "build":
-          return yield* buildJob(submit, job.id);
-        case "db-query":
-          return yield* DbQuery.dbQueryJob(submit);
-        default:
-          return submit satisfies never;
-      }
-    }).pipe(Effect.provide(jobServices(jobEnv)), mapQueuedFailure);
+    yield* Match.value(job).pipe(
+      Match.tag("Registered", ({ operation, payload }) =>
+        registeredJob(operation, payload, job.id, jobEnv),
+      ),
+      // ts-2b4735 moves the remaining kinds into the registry and deletes this branch.
+      Match.tag("Legacy", ({ submit }) => legacyJob(submit, job.id, jobEnv)),
+      Match.exhaustive,
+    );
   });
 
-/**
- * Alchemy argv for a job that changes a stage. A queued job is already approved (the
- * workstation showed the plan and asked), so deploy, destroy and rollback pass `--yes`.
- * Rollback reports the deploy it runs after restoring the cartridge.
- */
-export const alchemyArgv = (
-  submit: StageSubmit | DeploySubmit | RollbackSubmit,
-): ReadonlyArray<string> =>
-  submit.command === "rollback"
-    ? stageArgv("deploy", submit.name)
-    : stageArgv(submit.command, submit.stage);
+/** A registered operation's body, after the same token check every job but reconcile makes. */
+const registeredJob = (
+  operation: Operation,
+  payload: string,
+  jobId: number,
+  env: Record<string, string>,
+) =>
+  Effect.gen(function* () {
+    const bao = yield* OpenBao;
+    yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
+    yield* operation.start(payload, { id: jobId, env });
+  }).pipe(Effect.provide(jobServices(env)), QueueRun.mapQueuedFailure);
 
-const stageArgv = (command: "plan" | "deploy" | "destroy" | "drift", stage: string) => [
-  command,
-  "--stage",
-  stage,
-  ...(command === "deploy" || command === "destroy" ? ["--yes"] : []),
-  "-c",
-  command === "destroy" ? Package.stateEntry : Package.appEntry,
-];
+const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, string>) =>
+  Effect.gen(function* () {
+    // Reconcile records a missing login as its outcome, so it checks the token itself.
+    if (submit.command === "reconcile") return yield* reconcileJob(submit, jobId, jobEnv);
+    const bao = yield* OpenBao;
+    yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
+    switch (submit.command) {
+      case "plan":
+      case "deploy":
+      case "destroy":
+      case "drift":
+      case "rollback":
+        return yield* runStageJob(submit, jobEnv);
+      case "state":
+        return yield* runAlchemy(
+          [
+            "state",
+            submit.verb,
+            ...(submit.path === null ? [] : [submit.path]),
+            "-c",
+            Package.stateEntry,
+          ],
+          jobEnv,
+        );
+      case "deployment":
+        return yield* StagelessJobs.listDeployments(submit.name);
+      case "status":
+        return yield* StagelessJobs.status(submit.name);
+      case "stage-image":
+        return yield* StagelessJobs.stageImage(submit.name, submit.stable);
+      case "place-queued":
+        return yield* StagelessJobs.placeQueued();
+      case "exec":
+        return yield* StagedExec.exec(submit, jobId);
+      case "retire":
+        return yield* Retire.retire(submit.app, jobId);
+      case "postgres-upgrade":
+        return yield* postgresUpgradeJob(jobId, jobEnv);
+      case "build":
+        return yield* buildJob(submit, jobId);
+      case "db-query":
+        return yield* DbQuery.dbQueryJob(submit);
+      default:
+        return submit satisfies never;
+    }
+  }).pipe(Effect.provide(jobServices(jobEnv)), QueueRun.mapQueuedFailure);
 
 const runStageJob = Effect.fn("runStageJob")(function* (
   submit: StageSubmit | DeploySubmit | RollbackSubmit,
@@ -707,146 +689,10 @@ const runStageJob = Effect.fn("runStageJob")(function* (
   }
 });
 
-/**
- * Plan or deploy one stage. A sent app cartridge must pin its images and come from the
- * repository the app was first deployed from; a deploy of one is recorded once Alchemy
- * exits 0. `env` is one record: host settings plus any CARTRIDGE_FILE, ORIGIN and REVISION.
- *
- * Every deploy of a stage passes here (queued deploys, rollbacks, reconcile, the upgrade job),
- * so the Postgres guard lives here: a deploy of the data stage fails while the running Postgres
- * job mounts another major's volume than postgres.json names, because it would start the new
- * major on an empty folder beside live apps. Only the upgrade job names `postgresMajor`, the
- * major its deploy runs; `POSTGRES_MAJOR` is the channel to the Alchemy child process, so any
- * value arriving in `env` is dropped.
- */
-export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
-  command: "plan" | "deploy",
-  stage: string,
-  inherited: Record<string, string>,
-  postgresMajor?: number,
-) {
-  const { POSTGRES_MAJOR: _dropped, ...env } = inherited;
-  if (postgresMajor !== undefined) env["POSTGRES_MAJOR"] = String(postgresMajor);
-  else if (command === "deploy" && stage === platformDataStage) {
-    yield* PostgresUpgrade.requireUpgraded();
-  }
-  const cartridgeFile = env["CARTRIDGE_FILE"];
-  const origin = env["ORIGIN"];
-  const revision = env["REVISION"];
-  const signoff = env["SIGNOFF"] === undefined ? null : Number(env["SIGNOFF"]);
-  const recorded = cartridgeFile !== undefined && origin !== undefined && revision !== undefined;
-  if (recorded) yield* checkDeployment(stage, cartridgeFile, origin, revision);
-  yield* checkSecrets(stage, cartridgeFile);
-  yield* runAlchemy(stageArgv(command, stage), env);
-  if (recorded && command === "deploy") {
-    yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
-  }
-});
-
-const platformDataStage = "platform-data";
-
-/** The host's Postgres services, deploying the data stage through this runner's own deploy. */
-const postgresHostLayer = (env: Record<string, string>) =>
-  Layer.unwrap(
-    Effect.context<
-      ChildProcessSpawner | Deployments.Deployments | FileSystem.FileSystem | Nomad | OpenBao
-    >().pipe(
-      Effect.map((services) =>
-        PostgresUpgrade.PostgresHost.layerDeploying((major) =>
-          planOrDeploy("deploy", platformDataStage, env, major).pipe(
-            Effect.provide(services),
-            Effect.mapError(
-              (error) => new QueueRun.JobCommandError({ message: String(error.message) }),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-
 const postgresUpgradeJob = (jobId: number, env: Record<string, string>) =>
   PostgresUpgrade.upgrade({ jobId, directory: QueuePaths.production.postgresUpgrades }).pipe(
     Effect.provide(postgresHostLayer(env)),
   );
-
-export const mapQueuedFailure = <
-  A,
-  E extends {
-    readonly _tag: string;
-    readonly message?: string;
-    readonly code?: number;
-  },
-  R,
->(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, QueueRun.JobExit | QueueRun.JobCommandError | LoginRequired, R> =>
-  effect.pipe(
-    Effect.mapError((error): QueueRun.JobExit | QueueRun.JobCommandError | LoginRequired => {
-      if (
-        (error._tag === "AlchemyFailed" || error._tag === "TaskExited") &&
-        typeof error.code === "number"
-      ) {
-        return new QueueRun.JobExit({ code: error.code });
-      }
-      // Only the token check at the job's start means the login ended; any later OpenBao
-      // failure, such as a denied path, keeps its own message.
-      if (error._tag === "LoginRequired") return new LoginRequired();
-      if (error._tag === "OpenBaoError") {
-        return new QueueRun.JobCommandError({ message: `OpenBao: ${error.message ?? ""}` });
-      }
-      return new QueueRun.JobCommandError({
-        message: typeof error.message === "string" ? error.message : error._tag,
-      });
-    }),
-  );
-
-/** Fail when a secret the cartridge references is not set. */
-const checkSecrets = Effect.fn("checkSecrets")(function* (
-  name: string,
-  cartridgeFile: string | undefined,
-) {
-  const cartridgeName = Cartridge.liveName(name);
-  const cartridge =
-    cartridgeFile === undefined
-      ? yield* Cartridge.resolve(Package.root, cartridgeName)
-      : yield* appCartridgeAt(cartridgeFile, cartridgeName);
-  const references = Cartridge.kvKeys(cartridge);
-  yield* requireSecrets(name, references, yield* storedKeys(references));
-});
-
-/** Fail, naming each key, when a secret `name` reads from `references` is not `stored`. */
-const requireSecrets = Effect.fn("requireSecrets")(function* (
-  name: string,
-  references: Cartridge.KvReferences,
-  stored: Cartridge.KvReferences,
-) {
-  const missing = Cartridge.missingSecrets(references, stored);
-  if (missing.length > 0) {
-    return yield* new CliError({
-      message: [
-        `${name} reads secrets that are not set, so its tasks would wait forever:`,
-        ...missing.map(({ path, key }) => `  ${path} ${key}`),
-        "Set each with `ops secret set <key>` in the cartridge's repository.",
-      ].join("\n"),
-    });
-  }
-});
-
-/** The key names stored at each referenced KV path; none where nothing is stored. */
-const storedKeys = Effect.fn("storedKeys")(function* (references: Cartridge.KvReferences) {
-  const bao = yield* OpenBao;
-  return new Map(
-    yield* Effect.forEach(references.keys(), (path) =>
-      bao
-        .readKvKeys(path)
-        .pipe(
-          Effect.map(
-            (keys) => [path, Option.getOrElse(keys, (): ReadonlyArray<string> => [])] as const,
-          ),
-        ),
-    ),
-  );
-});
 
 /**
  * The key names stored at each referenced KV path, as the front end reads them with the
@@ -873,35 +719,6 @@ const decodeReferences = (text: string) =>
   );
 
 /**
- * Fail unless the cartridge at `file` is valid, pins its images, and comes from the app's
- * repository (`origin`).
- */
-const checkDeployment = Effect.fn("checkDeployment")(function* (
-  name: string,
-  file: string,
-  origin: string,
-  revision: string,
-) {
-  const sent = yield* sentDeployment(name, file, origin, revision);
-  const deployments = yield* Deployments.Deployments;
-  yield* deployments.checkOrigin(name, sent.origin);
-});
-
-/** Record the cartridge at `file` as deployed. */
-const recordDeployment = Effect.fn("recordDeployment")(function* (
-  name: string,
-  file: string,
-  origin: string,
-  revision: string,
-  signoff: number | null,
-) {
-  const sent = yield* sentDeployment(name, file, origin, revision);
-  const deployments = yield* Deployments.Deployments;
-  const recorded = yield* deployments.record({ name, ...sent, signoff });
-  yield* Console.log(`Recorded deployment ${recorded.id} of ${name} at ${recorded.revision}.`);
-});
-
-/**
  * Write a recorded deployment's cartridge to `file` and return its ORIGIN and REVISION.
  */
 const restoreDeployment = Effect.fn("restoreDeployment")(function* (
@@ -919,74 +736,6 @@ const restoreDeployment = Effect.fn("restoreDeployment")(function* (
   const fs = yield* FileSystem.FileSystem;
   yield* fs.writeFileString(file, found.value.cartridge);
   return { origin: found.value.origin, revision: found.value.revision };
-});
-
-/**
- * The deployment `ops` sent with a release: the cartridge at `file`, the repository root
- * commit in `origin`, and the released commit in `revision`. Every image must be pinned by
- * digest, so a recorded deployment always names exactly what ran.
- */
-const sentDeployment = Effect.fn("sentDeployment")(function* (
-  name: string,
-  file: string,
-  origin: string,
-  revision: string,
-) {
-  const cartridge = yield* appCartridgeAt(file, name);
-  const unpinned = cartridge.services
-    .map((service) => service.image)
-    .filter((image) => !image.includes("@sha256:"));
-  if (unpinned.length > 0) {
-    return yield* new CliError({
-      message: `${name} names images without a digest: ${unpinned.join(", ")}. Release it with a signed-off push to its repository's main.`,
-    });
-  }
-  const fs = yield* FileSystem.FileSystem;
-  return { origin, revision, cartridge: yield* fs.readFileString(file) };
-});
-
-/** An app cartridge file whose `name` matches the stage. */
-const appCartridgeAt = Effect.fn("appCartridgeAt")(function* (file: string, name: string) {
-  const cartridge = yield* Cartridge.decodeFile(file, Cartridge.AppCartridge);
-  if (cartridge.name !== name) {
-    return yield* new CliError({
-      message: `stage '${name}' was given the cartridge of '${cartridge.name}'`,
-    });
-  }
-  return cartridge;
-});
-
-/** Run Alchemy on this terminal with `env` added; on non-zero exit, fail with that code only. */
-const inheritedWithoutPostgresMajor = () =>
-  Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] => entry[0] !== "POSTGRES_MAJOR" && entry[1] !== undefined,
-    ),
-  );
-
-const runAlchemy = Effect.fn("cli.runAlchemy")(function* (
-  args: ReadonlyArray<string>,
-  env: Record<string, string>,
-) {
-  const spawner = yield* ChildProcessSpawner;
-  const code = yield* spawner
-    .exitCode(
-      ChildProcess.make(process.execPath, [Package.alchemyCli, ...args], {
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-        // The child's own environment, but a POSTGRES_MAJOR from the runner's environment never
-        // reaches it: only planOrDeploy's explicit major does (see its comment).
-        env: { ...inheritedWithoutPostgresMajor(), ...env },
-        extendEnv: false,
-      }),
-    )
-    .pipe(
-      Effect.mapError(
-        (error: PlatformError) => new CliError({ message: `alchemy: ${error.message}` }),
-      ),
-    );
-  if (code !== 0) return yield* new AlchemyFailed({ code });
 });
 
 /** The registry's name and CA folder, which the job unit's environment carries (nixos/modules/alchemy-runner.nix). */

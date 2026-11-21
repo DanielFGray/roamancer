@@ -14,6 +14,7 @@ import { PushTimeout } from "./Mirror.ts";
 import { liveRef } from "./Signoff.ts";
 import { Registry } from "./Registry.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
+import { Operations } from "./queue/Operations.ts";
 import { unusedNomad } from "./testing/unused.ts";
 
 const digest = `sha256:${"d".repeat(64)}`;
@@ -198,7 +199,7 @@ const harness = () => {
     Layer.succeed(BuildStore, garage),
     Layer.succeed(Registry, registry),
     storeLayer(join(root, "queue.sqlite")),
-  ).pipe(Layer.provideMerge(runtime));
+  ).pipe(Layer.provideMerge(Operations.layer([])), Layer.provideMerge(runtime));
 
   /** Run effects that share one store; reconcile and the store read the same database. */
   const run = <A, E>(

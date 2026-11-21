@@ -5,15 +5,17 @@
  */
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { Effect, FileSystem, Layer, Option, Redacted, Schedule, Schema as S } from "effect";
-import { RpcSerialization, RpcServer } from "effect/rpc";
+import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
 import { HandOff, HandOffFailed } from "../gate/HandOff.ts";
+import { type Operation, SubmitRefused } from "../Operation.ts";
 import { QueueProtocolError, TokenWriteError } from "./Errors.ts";
+import { Operations } from "./Operations.ts";
 import { spoolFile, type Paths } from "./Paths.ts";
 import { type BuildUpload, decodeRequestLine, Request, Response } from "./Protocol.ts";
 import { readToken } from "./Run.ts";
-import { unitName } from "./Schema.ts";
+import { legacySubmit, unitName } from "./Schema.ts";
 import { KvSecrets } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { Store } from "./Store.ts";
@@ -211,7 +213,13 @@ export const sweepSpool = Effect.fn("queue.sweepSpool")(function* (paths: Paths)
     (job) => store.load(job.id),
   );
   const live = new Set(
-    builds.flatMap(({ submit }) => (submit.command === "build" ? [`${submit.spool}.tar`] : [])),
+    builds.flatMap((job) =>
+      Option.toArray(
+        Option.flatMap(legacySubmit(job), (submit) =>
+          submit.command === "build" ? Option.some(`${submit.spool}.tar`) : Option.none(),
+        ),
+      ),
+    ),
   );
   const names = yield* fs.readDirectory(paths.spool).pipe(Effect.orElseSucceed(() => []));
   yield* Effect.forEach(
@@ -299,39 +307,55 @@ export const layerServer = (paths: Paths) =>
   );
 
 /**
- * What the front end serves on its rpc socket. The operations' group merges in here
- * (`HandOff.merge(operations)`) and its handlers join `rpcHandlers`; the hand-off group stays
- * a separate module because the gate, which a rebuild installs, owns its contract.
+ * The rpc handlers: the gate's token hand-off, and one submit rpc for each operation in the
+ * registry. A submit stores the payload as a row, starts the next job as the line protocol's
+ * `submit` does, and answers with the row's id.
  */
-const rpcGroup = HandOff;
-
-const rpcHandlers = (paths: Paths) =>
-  HandOff.toLayer({
-    token: ({ value }) =>
-      storeToken(paths, Redacted.value(value)).pipe(
-        Effect.mapError((error) => new HandOffFailed({ message: error.message })),
-      ),
-  });
-
-/**
- * The rpc server: ndjson on its own unix socket, one connection per client. A stale socket
- * file is removed first, as for the submit socket. Like that socket, it takes the unit's
- * group and umask.
- */
-export const layerRpcServer = (paths: Paths) =>
-  RpcServer.layer(rpcGroup).pipe(
-    Layer.provide(rpcHandlers(paths)),
-    Layer.provide(RpcServer.layerProtocolSocketServer),
-    Layer.provide(
-      Layer.unwrap(
+const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
+  Layer.mergeAll(
+    HandOff.toLayer({
+      token: ({ value }) =>
+        storeToken(paths, Redacted.value(value)).pipe(
+          Effect.mapError((error) => new HandOffFailed({ message: error.message })),
+        ),
+    }),
+    ...operations.map((operation) =>
+      operation.serve((payload) =>
         Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          yield* fs.remove(paths.rpcSocket, { force: true });
-          return BunSocketServer.layer({ path: paths.rpcSocket });
-        }),
+          const job = yield* (yield* Store).enqueueRegistered(operation.name, payload);
+          yield* tryStart();
+          return job.id;
+        }).pipe(Effect.mapError((error) => new SubmitRefused({ message: error.message }))),
       ),
     ),
-    Layer.provide(RpcSerialization.layerNdjson),
+  );
+
+/**
+ * The rpc server: ndjson on its own unix socket, one connection per client. It serves the
+ * hand-off group (gate/HandOff.ts, which the gate owns) beside each registered operation's
+ * submit rpc. A stale socket file is removed first, as for the submit socket. Like that
+ * socket, it takes the unit's group and umask.
+ */
+export const layerRpcServer = (paths: Paths) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const operations = yield* Operations;
+      const group = HandOff.merge(RpcGroup.make(...operations.map((operation) => operation.rpc)));
+      return RpcServer.layer(group).pipe(
+        Layer.provide(rpcHandlers(paths, operations)),
+        Layer.provide(RpcServer.layerProtocolSocketServer),
+        Layer.provide(
+          Layer.unwrap(
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              yield* fs.remove(paths.rpcSocket, { force: true });
+              return BunSocketServer.layer({ path: paths.rpcSocket });
+            }),
+          ),
+        ),
+        Layer.provide(RpcSerialization.layerNdjson),
+      );
+    }),
   );
 
 const concat = (parts: ReadonlyArray<Uint8Array>) => {
