@@ -51,7 +51,7 @@ An operation has:
 - `reuseActive` (jobs, default false): a submit whose payload text matches a job of the same kind that is queued, starting or running gets that job's id instead of a new row. Reconcile sets it, because the timer fires every minute whatever a release takes; its `retry` key keeps a retry apart from the timer's job.
 - `run`: the handler. A job handler gets the payload and `job = { id, env }`, where `env` is the job's environment. It returns an effect that needs only the common job services (`JobServices` in `src/Operation.ts`: what `jobServices` in `src/JobServices.ts` builds, and the platform), and it provides its own extra layers. A direct or operator handler gets its executor's services.
 
-`Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored; only the rpc refuses it.
+`Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored.
 
 A registered row is stored as its bare payload, and its `command` column is the operation's name. `Store.load` resolves a row to `Registered { operation, payload }` when the registry has the kind, and to `Legacy { submit }` for a kind that still has a hand-written payload; ts-2b4735 deletes `Legacy`. `src/queue/Operations.ts` carries the registry to the store and the rpc server, so neither imports an operation. It has no default, because a runner built without it would read every registered row as unknown. The submit rpc answers with the job id or fails with `SubmitRefused` (the store or the job unit failed); a runner without the rpc answers "Unknown request tag", which `ops` reports as "run ops switch".
 
@@ -77,7 +77,7 @@ The workstation command stays hand-written, because it holds real interface logi
 
 `ops` reaches the host only through `Remote.call`, with one rpc client and two transports:
 
-- **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer` with `RpcSerialization.layerNdjson`, so the front end has no protocol code of its own. `connect` opens the socket before it reads stdin, and retries the open for 30 s while the socket file is missing or refuses, so a call sent while a switch restarts the front end waits and is queued once. On the host, the reconcile timer (`alchemy-runner reconcile enqueue`) submits through `Remote.submitOperation` on the socket itself, with no ssh.
+- **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer`, so the front end has no protocol code of its own. The gate, the front end and `ops` share one serialization, `serialization` in `src/gate/HandOff.ts`: Effect's binary frames (`RpcSerialization.layerSchemaBinary`), so a byte field travels as raw bytes, not as base64 in JSON. `connect` opens the socket before it reads stdin, and retries the open for 30 s while the socket file is missing or refuses, so a call sent while a switch restarts the front end waits and is queued once. On the host, the reconcile timer (`alchemy-runner reconcile enqueue`) submits through `Remote.submitOperation` on the socket itself, with no ssh.
 - **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns.
 
 A job keeps today's flow. `submit` stores the row and answers with its id. Then `wait` streams the job's output lines and ends with its exit. The spike carried typed errors and a streamed output across this hop.
@@ -90,11 +90,11 @@ The client's layer is built into the caller's scope (`Layer.build`, then `provid
 - **Direct operations do not take turns.** Each one must be safe to interrupt, because a dropped connection interrupts it.
 - **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `setSecret` sends its value in the rpc payload over ssh, never on a command line.
 - **Tokens stay on the host.** No payload or answer schema has a token field. The front end reads tokens from its own service, as today.
-- **Exact keys.** Each rpc sets `Rpc.ParseOptions` to `onExcessProperty: "error"`, as `queue/Protocol.ts` does today. Dropping an unknown key would run a request with an older meaning, so the rule stays as the last guard behind the ops check.
+- **Unknown keys.** The ops check is the one guard against a request newer than the runner. The binary serialization gives each struct field an id from its name, and a reader skips an id it does not know, so the runner cannot refuse an unknown key the way the line protocol's `onExcessProperty: "error"` did. Its fingerprint mode refuses any difference in a payload's schema, so an older `ops` would also fail against a newer runner; the rpc does not use it.
 
 ## The build upload
 
-Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The ndjson rpc protocol carries no raw bytes. The build becomes a direct operation whose payload is a stream of byte chunks, encoded with the rpc's binary-safe serialization. If the ndjson stream of base64 chunks is too slow for the tree sizes in use (up to 1.6 GB exported), the build keeps `alchemy-runner build` on stdin as an operator-side step that hands the archive to the front end on the host. ts-b741eb measures this before ts-2b4735 moves the build.
+Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The build becomes a direct operation whose payload is a stream of byte chunks. The rpc's binary serialization carries each chunk as raw bytes, so the upload costs no base64 and no JSON parse of the tar.
 
 ## Stored rows: lazy decode
 
@@ -134,7 +134,6 @@ The registry is the interface that tests use. A test runs an operation through `
 - the payload round-trips through the stored row;
 - `subject` and `recovery` are defined for jobs;
 - no job payload has a secret field;
-- each rpc sets exact keys;
 - the derived union has no duplicate names.
 
 ## Risks
@@ -163,7 +162,7 @@ The registry alone removes the cost that each new operation pays, and it could k
 | New `tools/alchemy` code reaches the host through `ops switch` | AGENTS.md, Platform changes; docs/design/runner-switch.md | Kept, except the one transport cutover, which ships by `ops rebuild`. |
 | An interrupted stage gets one plan (`recoveryStage`) | docs/design/host-owned-staged-runner.md | Kept; it moves into each operation's `recovery`. |
 | Gate code needs a rebuild (rule 5) | docs/design/runner-switch.md | Kept and widened: the token hand-off moves into `src/gate/`. |
-| Requests fail on undeclared keys | `src/queue/Protocol.ts` | Kept, through `Rpc.ParseOptions`, as the last guard behind the ops check. |
+| Requests fail on undeclared keys | `src/queue/Protocol.ts` | The ops check alone: the binary serialization skips a field it does not know. |
 
 ## Order of work
 

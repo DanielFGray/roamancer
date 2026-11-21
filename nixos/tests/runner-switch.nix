@@ -67,19 +67,14 @@ pkgs.testers.runNixOSTest {
             " = \"$(stat -c '%U %G %a' /run/alchemy/submit.sock)\""
         )
 
-        def rpc(tag, payload):
-            request = '{"_tag":"Request","id":"1","tag":"%s","payload":%s,"headers":[]}' % (tag, payload)
-            control.succeed(f"echo '{request}' > /tmp/request.ndjson && chmod 644 /tmp/request.ndjson")
-            # connect ends when its stdin does, so stdin stays open until the answer is back.
-            return control.succeed(
-                as_login("${operator}", "(cat /tmp/request.ndjson; sleep 2) | alchemy-runner connect")
-            )
-
-        stored = rpc("token", '{"value":"vm-token"}')
-        assert '"Success"' in stored, stored
+        # The frames are binary, so a real rpc client sends them (src/testing/connectProbe.ts).
+        answers = control.succeed(as_login(
+            "${operator}",
+            "${pkgs.bun}/bin/bun ${package}/lib/alchemy-runner/src/testing/connectProbe.ts vm-token",
+        ))
+        assert "token: stored" in answers, answers
         control.succeed("test \"$(cat /run/alchemy/openbao.token)\" = vm-token")
-        unknown = rpc("no-such-operation", "{}")
-        assert "Unknown request tag" in unknown, unknown
+        assert "Unknown request tag: no-such-operation" in answers, answers
 
     with subtest("only alchemy-switch moves the profile"):
         control.fail(f"runuser -u alchemy -- nix-env --profile {profile} --set ${other}")

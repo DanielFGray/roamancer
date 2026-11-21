@@ -26,7 +26,8 @@ import {
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { type Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
+import { type Rpc, RpcClient, RpcGroup } from "effect/rpc";
+import { serialization } from "./gate/HandOff.ts";
 import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
@@ -349,7 +350,7 @@ const protocolOver = Effect.fn("Remote.protocolOver")(function* <R>(connection: 
   return yield* Layer.build(
     RpcClient.layerProtocolSocket().pipe(
       Layer.provide(Layer.succeed(Socket.Socket)(socket)),
-      Layer.provide(RpcSerialization.layerNdjson),
+      Layer.provide(serialization),
     ),
   );
 });

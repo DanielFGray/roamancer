@@ -5,7 +5,7 @@ export type Paths = {
   readonly database: string;
   readonly socket: string;
   /**
-   * The front end's rpc socket (ndjson), beside the line protocol's. `alchemy-runner connect`
+   * The front end's rpc socket, beside the line protocol's. `alchemy-runner connect`
    * joins ssh's stdio to it, and the gate sends the runner token on it. The front end binds
    * both sockets, so both get the same group and mode from its unit.
    */

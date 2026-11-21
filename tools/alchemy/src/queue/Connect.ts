@@ -1,7 +1,7 @@
 /**
  * `alchemy-runner connect`: join this process's stdio to the front end's rpc socket, so
  * `ssh <host> alchemy-runner connect` reaches it (Remote.rpcClient is the other end). The
- * bytes pass through unread: the framing is the rpc's ndjson, and the front end decodes it.
+ * bytes pass through unread: the rpc's own frames hold them, and the front end decodes them.
  */
 import { Effect, Stdio, Stream } from "effect";
 import * as Socket from "effect/socket/Socket";

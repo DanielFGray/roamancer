@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { createConnection } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +7,8 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { Effect, type FileSystem, Layer, Option, type Path, Schema as S, type Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
+import { RpcGroup, RpcServer } from "effect/rpc";
+import { serialization } from "./gate/HandOff.ts";
 import * as Operation from "./Operation.ts";
 import { operations } from "./operations.ts";
 import * as Postgres from "./PostgresOperations.ts";
@@ -67,25 +67,6 @@ const withFrontEnd = async <A, E>(
 
 const viaStdio = (paths: Paths) => stdioSocket("bun", [stdioConnect, paths.rpcSocket]);
 
-/**
- * Send one raw ndjson line and read the answer line. It bypasses the client, whose own
- * encoder would refuse an excess key before it reached the server.
- */
-const sendRaw = (socketPath: string, line: object) =>
-  new Promise<string>((resolve, reject) => {
-    const sock = createConnection(socketPath);
-    let raw = "";
-    sock.on("data", (chunk) => {
-      raw += chunk.toString("utf8");
-      if (raw.includes("\n")) {
-        sock.end();
-        resolve(raw.slice(0, raw.indexOf("\n")));
-      }
-    });
-    sock.on("error", reject);
-    sock.write(`${JSON.stringify(line)}\n`);
-  });
-
 describe("postgres-forget through the registry", () => {
   it("submits over the rpc socket, as ssh reaches it, and stores the bare payload", async () => {
     await withFrontEnd(operations, (paths, started) =>
@@ -97,37 +78,6 @@ describe("postgres-forget through the registry", () => {
           [job.command, job.payload, job.subject, job.state, started],
           ["postgres-forget", '{"major":16}', "16", "starting", [id]],
         );
-      }),
-    );
-  });
-
-  it("refuses a request with a key the payload does not declare, and queues nothing", async () => {
-    await withFrontEnd(operations, (paths) =>
-      Effect.gen(function* () {
-        const refused = yield* Effect.promise(() =>
-          sendRaw(paths.rpcSocket, {
-            _tag: "Request",
-            id: "1",
-            tag: "postgres-forget",
-            payload: { major: 16, extra: true },
-            headers: [],
-          }),
-        );
-        assert.equal(JSON.parse(refused).exit._tag, "Failure");
-        assert.deepEqual(yield* (yield* Store).list(), []);
-
-        // The same request without the extra key succeeds: the key was the only fault.
-        const accepted = yield* Effect.promise(() =>
-          sendRaw(paths.rpcSocket, {
-            _tag: "Request",
-            id: "2",
-            tag: "postgres-forget",
-            payload: { major: 16 },
-            headers: [],
-          }),
-        );
-        assert.equal(JSON.parse(accepted).exit._tag, "Success");
-        assert.equal((yield* (yield* Store).list()).length, 1);
       }),
     );
   });
@@ -224,7 +174,7 @@ describe("the runner's operation list and the ops check", () => {
       Layer.provide(group.toLayerHandler(Postgres.Forget.name, () => Effect.succeed(1))),
       Layer.provide(RpcServer.layerProtocolSocketServer),
       Layer.provide(BunSocketServer.layer({ path: paths.rpcSocket })),
-      Layer.provide(RpcSerialization.layerNdjson),
+      Layer.provide(serialization),
     );
     try {
       const error = await Effect.runPromise(

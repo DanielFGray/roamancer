@@ -5,10 +5,10 @@
  */
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { Effect, FileSystem, Layer, Option, Redacted, Schedule, Schema as S } from "effect";
-import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
+import { RpcGroup, RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
-import { HandOff, HandOffFailed } from "../gate/HandOff.ts";
+import { HandOff, HandOffFailed, serialization } from "../gate/HandOff.ts";
 import { Listing, listingLayer, type Operation, SubmitRefused } from "../Operation.ts";
 import { QueueProtocolError, TokenWriteError } from "./Errors.ts";
 import { Operations } from "./Operations.ts";
@@ -326,10 +326,11 @@ const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
   );
 
 /**
- * The rpc server: ndjson on its own unix socket, one connection per client. It serves the
- * hand-off group (gate/HandOff.ts, which the gate owns) beside each registered operation's
- * submit rpc, and the registry's `operations` list. A stale socket file is removed first, as
- * for the submit socket. Like that socket, it takes the unit's group and umask.
+ * The rpc server: binary frames (`serialization`) on its own unix socket, one connection per
+ * client. It serves the hand-off group (gate/HandOff.ts, which the gate owns) beside each
+ * registered operation's submit rpc, and the registry's `operations` list. A stale socket file
+ * is removed first, as for the submit socket. Like that socket, it takes the unit's group and
+ * umask.
  */
 export const layerRpcServer = (paths: Paths) =>
   Layer.unwrap(
@@ -351,7 +352,7 @@ export const layerRpcServer = (paths: Paths) =>
             }),
           ),
         ),
-        Layer.provide(RpcSerialization.layerNdjson),
+        Layer.provide(serialization),
       );
     }),
   );

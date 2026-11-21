@@ -23,14 +23,14 @@ const token = Rpc.make("token", {
   error: HandOffFailed,
 });
 
-/**
- * A request fails on a key its schema does not declare. The gate and the front end run from
- * different commits, so a request can be newer than the front end that reads it; dropping
- * the unknown key would run it with an older meaning.
- */
-export const exactKeys = { onExcessProperty: "error" } as const;
+export const HandOff = RpcGroup.make(token);
 
-export const HandOff = RpcGroup.make(token).annotateRpcs(Rpc.ParseOptions, exactKeys);
+/**
+ * The rpc socket's serialization, which the gate, the front end and `ops` share: binary
+ * frames, so a build's tar travels as raw bytes and not as base64 in JSON. A struct field has
+ * an id from its name, so a reader skips a field it does not know, as JSON does.
+ */
+export const serialization = RpcSerialization.layerSchemaBinary();
 
 /** How long a hand-off waits for the front end to listen: a restart takes a few seconds. */
 const openWait = Duration.seconds(30);
@@ -53,7 +53,7 @@ export const handOffToken = (socketPath: string, value: Redacted.Redacted<string
         retryPolicy: Schedule.spaced("100 millis"),
       }).pipe(
         Layer.provide(BunSocket.layerNet({ path: socketPath })),
-        Layer.provide(RpcSerialization.layerNdjson),
+        Layer.provide(serialization),
       ),
     ),
     Effect.timeout(openWait),

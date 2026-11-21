@@ -99,13 +99,6 @@ export const listingLayer = (operations: ReadonlyArray<Operation>) =>
     operations: () => Effect.succeed(operations.map(({ name, keys }): Entry => ({ name, keys }))),
   });
 
-/**
- * A request fails on a key its schema does not declare. `ops` and the runner run from different
- * commits, so a request can be newer than the runner that reads it; dropping the unknown key
- * would run it with an older meaning.
- */
-const exactKeys = { onExcessProperty: "error" } as const;
-
 /** The runner could not queue the job: its store or the job unit failed. */
 export class SubmitRefused extends S.TaggedError<SubmitRefused>()("SubmitRefused", {
   message: S.String,
@@ -148,7 +141,7 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     payload: spec.payload,
     success: S.Number,
     error: SubmitRefused,
-  }).annotate(Rpc.ParseOptions, exactKeys);
+  });
   const group = RpcGroup.make(rpc);
   // A payload of this operation's own type always encodes.
   const followup = (payload: Payload) =>

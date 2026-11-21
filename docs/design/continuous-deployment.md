@@ -100,7 +100,7 @@ Today the workstation shows each plan and asks before it submits the deploy (`ho
 
 ### Runner and checkout versions
 
-The runner reads what `ops` sends, and the two come from different commits: `ops` from the workstation's checkout, the runner from the last `ops rebuild`. The runner refuses a request with a key its schema does not declare (`queue/Protocol.ts`), and it decodes a sent cartridge the same way, so it never runs a newer request with an older meaning. A platform commit therefore stops no `ops` command and no push. `ops` notes on stderr when runner code in the checkout is not live yet.
+The runner reads what `ops` sends, and the two come from different commits: `ops` from the workstation's checkout, the runner from the last `ops rebuild`. Before it sends a request, `ops` reads the runner's operation list and stops when the runner lacks the operation or a key the request sets (control-plane-operations.md, "The runner's operation list and the ops check"). The runner refuses a sent cartridge with a key its schema does not declare. So the runner never runs a newer request with an older meaning. A platform commit therefore stops no `ops` command and no push. `ops` notes on stderr when runner code in the checkout is not live yet.
 
 ### Watched apps and timer
 
