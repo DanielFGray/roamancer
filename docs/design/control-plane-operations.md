@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` serves `create-repository`, `delete-repository`, `set-mirror-remote`, `version` and `dash` through `alchemy-runner operator` (`src/OperatorServe.ts`). `Operation.direct` and `Operation.operator` share one constructor; they differ in the executor and in the services a handler gets.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` serves `create-repository`, `delete-repository`, `set-mirror-remote`, `version`, `dash` and `logs` (a streamed answer) through `alchemy-runner operator` (`src/OperatorServe.ts`). `Operation.direct` and `Operation.operator` share one constructor; they differ in the executor and in the services a handler gets.
 
 ## Summary
 

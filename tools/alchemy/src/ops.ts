@@ -11,7 +11,7 @@ import { Console, Effect, Layer, Stdio } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Builder } from "./Builder.ts";
 import { commands as devCommands } from "./devdb/Commands.ts";
-import { OpsError, route } from "./Exec.ts";
+import { OpsError } from "./Exec.ts";
 import { HostName, image, install, rebuild } from "./Nixos.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
 import { commands as retireCommands } from "./AppRetirement.ts";
@@ -19,7 +19,7 @@ import { commands as postgresCommands } from "./PostgresCommands.ts";
 import { commands as signoffCommands } from "./Signoff.ts";
 import { commands as promoteCommands } from "./Promote.ts";
 import { commands as stageCommands } from "./stage.ts";
-import { commands as jobCommands, forwarded } from "./Jobs.ts";
+import { commands as jobCommands } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
@@ -98,7 +98,7 @@ const ops = Command.make("ops").pipe(
 
 const main = Effect.gen(function* () {
   const args = yield* (yield* Stdio.Stdio).args;
-  yield* Command.runWith(ops, { version: "1" })(route(forwarded)(args));
+  yield* Command.runWith(ops, { version: "1" })(args);
 }).pipe(
   Effect.tapErrorTag("OpsError", (error: OpsError) => Console.error(error.message)),
   Effect.provide(

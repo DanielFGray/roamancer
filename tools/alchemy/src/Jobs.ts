@@ -340,13 +340,23 @@ const switchRunner = Command.make(
 const logs = Command.make(
   "logs",
   {
-    args: Argument.String("args").pipe(
-      Argument.withDescription("`alchemy-runner logs` arguments: <job> [--tail] [-n lines]"),
-      Argument.variadic(),
+    job: Argument.String("job").pipe(
+      Argument.withDescription(
+        "The Nomad job, which is the resource's name, such as giglist-worker",
+      ),
+    ),
+    tail: Flag.Boolean("tail").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Keep printing new lines"),
+    ),
+    lines: Flag.Int("lines").pipe(
+      Flag.withAlias("n"),
+      Flag.withDefault(100),
+      Flag.withDescription("How many past lines to print"),
     ),
   },
-  Effect.fn(function* ({ args }) {
-    yield* (yield* Remote).direct(["logs", ...args]);
+  Effect.fn(function* (request) {
+    yield* (yield* Remote).logs(request);
   }),
 ).pipe(Command.withDescription("A Nomad job's logs, or why it is not running"));
 
@@ -370,7 +380,7 @@ const wait = Command.make(
   ),
 );
 
-/** The host commands, to register under `ops`. `logs` forwards its argv unread. */
+/** The host commands, to register under `ops`. */
 export const commands = [
   plan,
   deploy,
@@ -392,4 +402,3 @@ export const commands = [
   logs,
   wait,
 ];
-export const forwarded = ["logs"];

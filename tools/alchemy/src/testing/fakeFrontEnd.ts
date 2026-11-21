@@ -24,6 +24,8 @@ const served = [...jobs, Secret.SetSecret, Secret.SecretKeys, Signoff.Signoff, S
 export interface FakeHost {
   /** The runner's revision; none means `version` is refused, as by a dirty build. */
   readonly revision?: string;
+  /** The lines a Nomad job's logs hold. */
+  readonly logs?: ReadonlyArray<string>;
   /** The apps that have a bare repository. */
   readonly repositories?: ReadonlyArray<string>;
   /** The key names at each KV path. */
@@ -79,6 +81,7 @@ const operatorServed = [
   Repository.SetMirrorRemote,
   Host.Version,
   Host.Dash,
+  Host.Logs,
 ];
 
 /**
@@ -109,6 +112,9 @@ export const fakeOperator = Effect.fnUntraced(function* (
         : Effect.succeed(host.revision),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
+    RpcGroup.make(Host.Logs.rpc).toLayerHandler("logs", (payload) =>
+      Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
+    ),
   );
   return yield* stdioServer(servedBy(operatorServed, handlers));
 });

@@ -5,7 +5,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, FileSystem, Layer, Option, Redacted, Schema as S, Sink, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import { loadNomadEnvironment, parseEnvFile } from "./cli.ts";
+import { loadNomadEnvironment, parseEnvFile } from "./NomadEnv.ts";
 import { AlchemyFailed, planOrDeploy, stageArgv } from "./Deploy.ts";
 import { mapQueuedFailure } from "./queue/Run.ts";
 import * as Deployments from "./Deployments.ts";

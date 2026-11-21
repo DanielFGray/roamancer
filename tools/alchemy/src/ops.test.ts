@@ -17,10 +17,10 @@ import { TestConsole } from "effect/testing";
 import { ChildProcess } from "effect/process";
 import { Command, Prompt } from "effect/cli";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import { OpsError, route } from "./Exec.ts";
+import { OpsError } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
-import { deployStage, forwarded } from "./Jobs.ts";
+import { deployStage } from "./Jobs.ts";
 import { retireApp } from "./AppRetirement.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
@@ -32,21 +32,6 @@ import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
-const hostRoute = route(forwarded);
-
-describe("route", () => {
-  it("puts -- after a forwarding command so its flags reach the host", () => {
-    assert.deepEqual(hostRoute(["logs", "--tail", "x"]), ["logs", "--", "--tail", "x"]);
-    assert.deepEqual(hostRoute(["logs", "--", "x"]), ["logs", "--", "x"]);
-  });
-
-  it("leaves every other command alone", () => {
-    assert.deepEqual(hostRoute(["deploy", "--stage", "giglist"]), ["deploy", "--stage", "giglist"]);
-    assert.deepEqual(hostRoute(["--help"]), ["--help"]);
-    assert.deepEqual(hostRoute([]), []);
-  });
-});
-
 describe("flakeHosts", () => {
   it("lists the nixosConfigurations in file order", () => {
     const flake = `outputs = {\n  nixosConfigurations.cynic = host ./cynic;\n  nixosConfigurations.atheist = host ./a;\n  # nixosConfigurations.skipped is a comment\n};`;
@@ -171,12 +156,26 @@ describe("Remote", () => {
     assert.match(String(error), /run ops switch/);
   });
 
+  it("prints a job's logs as the host streams them", async () => {
+    const { inputs, printed, error } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.logs({ job: "giglist", tail: false, lines: 5 })),
+      { host: { logs: ["one", "two"] } },
+    );
+    assert.equal(error, undefined);
+    assert.deepEqual(printed, ["one", "two"]);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [{ operation: "logs", payload: { job: "giglist", tail: false, lines: 5 } }],
+    );
+  });
+
   it("uses OPS_HOST in place of the site's server", async () => {
-    const { log } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.direct(["logs", "it's"])),
+    const { log, printed } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.dash()),
       { env: { OPS_HOST: "other" } },
     );
-    assert.deepEqual(log, ["ssh other 'alchemy-runner' 'logs' 'it'\\''s'"]);
+    assert.deepEqual(log, ["ssh other alchemy-runner operator"]);
+    assert.deepEqual(printed, []);
   });
 });
 

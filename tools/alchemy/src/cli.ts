@@ -8,21 +8,14 @@
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
+import { Config, Console, Effect, Layer, Stdio } from "effect";
+import { Argument, Command } from "effect/cli";
 import {
-  Array as Arr,
-  Config,
-  ConfigProvider,
-  Console,
-  Effect,
-  FileSystem,
-  Layer,
-  Option,
-  Stdio,
-  Stream,
-} from "effect";
-import { Argument, Command, Flag } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
-import * as path from "node:path";
+  controllerEnvPath,
+  fleetEnvPath,
+  loadNomadEnvironment,
+  readOnlyNomad,
+} from "./NomadEnv.ts";
 import * as OperatorServe from "./OperatorServe.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Reconcile from "./Reconcile.ts";
@@ -34,11 +27,7 @@ import { AlchemyFailed } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
 import { operations } from "./operations.ts";
 import * as FleetServer from "./fleet/Server.ts";
-import * as NomadLive from "./Nomad.ts";
-import { Nomad } from "./Nomad.ts";
-import { loopbackAddr } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
-import * as TaskLog from "./TaskLog.ts";
 import * as QueueConnect from "./queue/Connect.ts";
 import * as QueueFinished from "./queue/Finished.ts";
 import * as QueuePaths from "./queue/Paths.ts";
@@ -55,69 +44,13 @@ import * as QueueUnits from "./queue/Units.ts";
  * Nomad tokens `nomad-acl-issue-<name>` writes: read-write for jobs, read-only for the
  * operator and for the fleet service.
  */
-const controllerEnvPath = "/var/lib/nomad-acl/controller.env";
-const operatorEnvPath = "/var/lib/nomad-acl/operator.env";
-const fleetEnvPath = "/var/lib/nomad-acl/fleet.env";
-
-/**
- * KEY=VALUE lines, as the `nomad-acl-issue-*` scripts write them.
- */
-export const parseEnvFile = (text: string): Record<string, string> => {
-  const values: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) continue;
-    const separator = trimmed.indexOf("=");
-    if (separator <= 0) continue;
-    values[trimmed.slice(0, separator)] = trimmed.slice(separator + 1);
-  }
-  return values;
-};
-
-/**
- * Read a Nomad env file (KEY=VALUE) and default NOMAD_ADDR / OPENBAO_ADDR to the loopback
- * listeners. Fails, naming the script that writes it, when the file is unreadable.
- */
-export const loadNomadEnvironment = Effect.fn("loadNomadEnvironment")(function* (file: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const readable = yield* fs.access(file, { readable: true }).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!readable) {
-    return yield* new CliError({
-      message: `cannot read ${file}. Run 'sudo nomad-acl-issue-${path.basename(file, ".env")}' once after the rebuild.`,
-    });
-  }
-  return {
-    ...parseEnvFile(yield* fs.readFileString(file)),
-    NOMAD_ADDR: "http://127.0.0.1:4646",
-    OPENBAO_ADDR: loopbackAddr,
-  } as Record<string, string>;
-});
-
-/** Nomad with the read-only token an env file holds: the operator's, or the fleet service's. */
-const readOnlyNomad = (file: string) =>
-  Layer.unwrap(
-    Effect.map(loadNomadEnvironment(file), (env) =>
-      NomadLive.layer().pipe(
-        Layer.provideMerge(FetchHttpClient.layer),
-        Layer.provideMerge(
-          ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord(env), {
-            asPrimary: true,
-          }),
-        ),
-      ),
-    ),
-  );
-
 /** Command tree for this host process. Host files load only inside each command handler. */
 const makeCli = () =>
   Command.make("alchemy-runner").pipe(
     Command.withDescription(
       "The control host's side of ops: its rpc front end, job units, and the fleet's Nomad health and logs",
     ),
-    Command.withSubcommands([wait, connect, operator, logs, fleet, queue, job, reconcile]),
+    Command.withSubcommands([wait, connect, operator, fleet, queue, job, reconcile]),
   );
 
 const connect = Command.make(
@@ -163,61 +96,6 @@ const wait = Command.make(
     "Stream a job's output until it ends and exit with its code; interrupt cancels a queued job",
   ),
 );
-
-const logs = Command.make(
-  "logs",
-  {
-    job: Argument.String("job").pipe(
-      Argument.withDescription(
-        "The Nomad job, which is the resource's name, such as giglist-worker",
-      ),
-    ),
-    tail: Flag.Boolean("tail").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription("Keep printing new lines"),
-    ),
-    lines: Flag.Int("lines").pipe(
-      Flag.withAlias("n"),
-      Flag.withDefault(100),
-      Flag.withDescription("How many past lines to print"),
-    ),
-  },
-  Effect.fn(
-    function* ({ job, tail, lines }) {
-      const nomad = yield* Nomad;
-      const newest = Arr.head(Arr.sort(yield* nomad.allocations(job), TaskLog.newestFirst));
-      if (Option.isNone(newest)) {
-        return yield* new CliError({
-          message: `Nomad has no allocations for job '${job}'.`,
-        });
-      }
-      const allocation = newest.value;
-      // A job that is not running has task events, which say why a task never started,
-      // such as a template blocked on a missing secret or a failed image pull, and the
-      // output of the tasks that did start, which says why one failed.
-      if (allocation.ClientStatus !== "running") {
-        const output = yield* TaskLog.ofAllocation(nomad, allocation, lines);
-        return yield* Console.log(
-          [
-            `${job}: newest allocation ${allocation.ID.slice(0, 8)} is ${allocation.ClientStatus}`,
-            ...Object.entries(allocation.TaskStates ?? {}).flatMap(([task, state]) =>
-              (state.Events ?? []).map(
-                (event) =>
-                  `${new Date(event.Time / 1e6).toISOString()} ${task} ${event.Type}: ${event.DisplayMessage}`,
-              ),
-            ),
-            ...output.map((line) => `${line.timestamp.toISOString()} ${line.message}`),
-          ].join("\n"),
-        );
-      }
-      const show = (line: { readonly timestamp: Date; readonly message: string }) =>
-        Console.log(`${line.timestamp.toISOString()} ${line.message}`);
-      yield* Effect.forEach(yield* TaskLog.recent(nomad, job, { limit: lines }), show);
-      if (tail) yield* Stream.runForEach(TaskLog.follow(nomad, job), show);
-    },
-    Effect.provide(readOnlyNomad(operatorEnvPath)),
-  ),
-).pipe(Command.withDescription("Print a Nomad job's recent output, or why it is not running"));
 
 const fleetServe = Command.make(
   "serve",

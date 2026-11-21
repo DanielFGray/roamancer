@@ -155,6 +155,27 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       fromRunner(Repository.SetMirrorRemote.name),
     );
 
+    /**
+     * Print a Nomad job's recent output as the host's operator reads it, then with `tail` each
+     * new line until interrupted. Interrupting drops the connection, which ends the host's read.
+     */
+    const logs = Effect.fn("Remote.logs")(
+      function* (request: {
+        readonly job: string;
+        readonly tail: boolean;
+        readonly lines: number;
+      }) {
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Host.Logs.rpc),
+          operatorSocket(yield* site.host),
+        );
+        yield* check(Host.Logs.name, Host.Logs.keys);
+        yield* Stream.runForEach(client("logs", request), (line) => Console.log(line));
+      },
+      Effect.scoped,
+      fromRunner(Host.Logs.name),
+    );
+
     /** The fleet service's snapshot on the host, as text. */
     const dash = Effect.fn("Remote.dash")(
       function* () {
@@ -280,6 +301,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       deleteRepository,
       setMirrorRemote,
       dash,
+      logs,
       setSecret,
       secretKeys,
       call,

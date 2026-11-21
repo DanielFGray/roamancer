@@ -1,14 +1,17 @@
 /**
  * Reads of the control host that `alchemy-runner operator` answers as the operator: the runner's
- * revision and the fleet snapshot.
+ * revision, the fleet snapshot and a Nomad job's logs.
  */
-import { Config, Effect, Option, Schema as S } from "effect";
+import { Array as Arr, Config, Effect, Option, Schema as S, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { Rpc } from "effect/rpc";
 import * as FleetApi from "./fleet/Api.ts";
 import * as FleetStatus from "./FleetStatus.ts";
+import { Nomad } from "./Nomad.ts";
+import { operatorEnvPath, readOnlyNomad } from "./NomadEnv.ts";
 import * as Operation from "./Operation.ts";
+import * as TaskLog from "./TaskLog.ts";
 
 /** The roamancer commit this runner was built from, which its wrapper sets. */
 export const Version = Operation.operator(
@@ -62,3 +65,57 @@ export const Dash = Operation.operator(
       ),
   },
 );
+
+/**
+ * A Nomad job's recent output, `lines` lines from its newest running allocation, then with
+ * `tail` each new line until the client drops the connection. When no allocation runs, the
+ * newest one's task events and output, which say why it never started or why it failed.
+ */
+export const Logs = Operation.operator(
+  Rpc.make("logs", {
+    payload: { job: S.NonEmptyString, tail: S.Boolean, lines: S.Int },
+    success: S.String,
+    error: Operation.Refused,
+    stream: true,
+  }),
+  {
+    summary: "Stream a Nomad job's recent output, or why it is not running",
+    serve: (group) =>
+      group.toLayerHandler("logs", ({ job, tail, lines }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const nomad = yield* Nomad;
+            const newest = Arr.head(Arr.sort(yield* nomad.allocations(job), TaskLog.newestFirst));
+            if (Option.isNone(newest)) {
+              return yield* new Operation.Refused({
+                message: `Nomad has no allocations for job '${job}'.`,
+              });
+            }
+            const allocation = newest.value;
+            if (allocation.ClientStatus !== "running") {
+              const output = yield* TaskLog.ofAllocation(nomad, allocation, lines);
+              return Stream.fromIterable([
+                `${job}: newest allocation ${allocation.ID.slice(0, 8)} is ${allocation.ClientStatus}`,
+                ...Object.entries(allocation.TaskStates ?? {}).flatMap(([task, state]) =>
+                  (state.Events ?? []).map(
+                    (event) =>
+                      `${new Date(event.Time / 1e6).toISOString()} ${task} ${event.Type}: ${event.DisplayMessage}`,
+                  ),
+                ),
+                ...output.map(logLine),
+              ]);
+            }
+            const recent = Stream.fromIterable(
+              (yield* TaskLog.recent(nomad, job, { limit: lines })).map(logLine),
+            );
+            return tail
+              ? Stream.concat(recent, Stream.map(TaskLog.follow(nomad, job), logLine))
+              : recent;
+          }),
+        ).pipe(Stream.provide(readOnlyNomad(operatorEnvPath)), Stream.mapError(Operation.refuse)),
+      ),
+  },
+);
+
+const logLine = (line: { readonly timestamp: Date; readonly message: string }) =>
+  `${line.timestamp.toISOString()} ${line.message}`;

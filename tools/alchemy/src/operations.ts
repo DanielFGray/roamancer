@@ -52,4 +52,5 @@ export const operations: ReadonlyArray<Registered> = [
   Repository.SetMirrorRemote,
   Host.Version,
   Host.Dash,
+  Host.Logs,
 ];
