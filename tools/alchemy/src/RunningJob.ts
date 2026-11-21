@@ -83,14 +83,8 @@ export const verify = Effect.fn("RunningJob.verify")(function* (
         running: runningImage,
       });
     }
-    const expectedMemory = Option.getOrElse(
-      Option.fromNullishOr(task.Resources.MemoryMB),
-      () => "missing",
-    );
-    const runningMemory = Option.getOrElse(
-      Option.fromNullishOr(found.value.task.Resources?.MemoryMB),
-      () => "missing",
-    );
+    const expectedMemory = memoryOf(task.Resources);
+    const runningMemory = memoryOf(found.value.task.Resources);
     if (expectedMemory !== runningMemory) {
       return yield* new RunningJobMismatch({
         job: planned.name,
@@ -102,3 +96,13 @@ export const verify = Effect.fn("RunningJob.verify")(function* (
   }
   return running;
 });
+
+/**
+ * A task's reservation and ceiling as one comparable string. Nomad reports an unset
+ * `MemoryMaxMB` as 0, so an absent ceiling reads as 0 on both sides.
+ */
+const memoryOf = (resources: { MemoryMB?: number; MemoryMaxMB?: number } | undefined) =>
+  Option.match(Option.fromNullishOr(resources?.MemoryMB), {
+    onNone: () => "missing",
+    onSome: (reserved) => `${reserved} MB, max ${resources?.MemoryMaxMB ?? 0} MB`,
+  });

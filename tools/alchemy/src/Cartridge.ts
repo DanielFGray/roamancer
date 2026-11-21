@@ -496,7 +496,7 @@ const toRenderedJob = (
     healthCheck: job.healthCheck,
     cpu: job.cpu,
     memoryMB: job.memoryMB,
-    memoryMaxMB: job.memoryMaxMB,
+    reservedMemoryMB: job.reservedMemoryMB,
     networkMode: job.networkMode,
     identity: job.identity,
     storage: job.storage,

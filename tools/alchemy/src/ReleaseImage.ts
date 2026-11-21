@@ -23,17 +23,3 @@ export const repositoriesOf = (cartridge: {
     serviceImages(cartridge).map((image) => image.replace(/@.*$/, "").replace(/:[^/:]+$/, "")),
   ),
 ];
-
-/**
- * The cartridge file's text with every service image replaced by `pinned`. The app's own
- * repository keeps naming its image without a digest; the host records the pinned copy.
- */
-export const pinCartridgeText = (
-  text: string,
-  cartridge: { readonly services: ReadonlyArray<{ readonly image: string }> },
-  pinned: string,
-) =>
-  serviceImages(cartridge).reduce(
-    (contents, reference) => contents.replaceAll(`"${reference}"`, `"${pinned}"`),
-    text,
-  );

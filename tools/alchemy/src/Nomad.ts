@@ -45,7 +45,9 @@ const JobSnapshot = S.Struct({
         S.Struct({
           Name: S.String,
           Config: S.Struct({ image: S.optionalKey(S.String) }),
-          Resources: S.optionalKey(S.Struct({ MemoryMB: S.optionalKey(S.Number) })),
+          Resources: S.optionalKey(
+            S.Struct({ MemoryMB: S.optionalKey(S.Number), MemoryMaxMB: S.optionalKey(S.Number) }),
+          ),
         }),
       ),
     }),

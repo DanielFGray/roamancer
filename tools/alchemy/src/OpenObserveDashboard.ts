@@ -1,16 +1,13 @@
 import * as Alchemy from "alchemy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
-import { Effect, Option, Redacted, Schema as S } from "effect";
+import { Effect, Option, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { KvKey, ResourceName } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
-import {
-  dependencyRegistrationRetry,
-  firstServiceLocation,
-  type RegistrationRetry,
-} from "./ServiceRegistration.ts";
+import { locate, OpenObserveError, type OpenObserveServer, signedIn } from "./OpenObserve.ts";
+import type { RegistrationRetry } from "./ServiceRegistration.ts";
 
 /**
  * One OpenObserve dashboard in the export format of OpenObserve's dashboard page (version 8).
@@ -47,15 +44,6 @@ export interface OpenObserveDashboard extends Alchemy.Resource<
 > {}
 export const OpenObserveDashboard = Alchemy.Resource<OpenObserveDashboard>("OpenObserve.Dashboard");
 
-export class OpenObserveError extends S.TaggedError<OpenObserveError>()("OpenObserveError", {
-  operation: S.String,
-  target: S.String,
-}) {
-  override get message() {
-    return `OpenObserve ${this.operation} failed for ${this.target}`;
-  }
-}
-
 /**
  * OpenObserve assigns each dashboard its ID and changes its hash on every save, in the UI as
  * well as through the API. So a plan compares the live hash with the stored one: a dashboard
@@ -70,26 +58,12 @@ export const OpenObserveDashboardProvider = () =>
       const openBao = yield* OpenBao;
       const http = yield* HttpClient.HttpClient;
 
-      const connect = Effect.fn("OpenObserveDashboard.connect")(function* (
-        props: OpenObserveDashboardProps,
-        retry: RegistrationRetry = dependencyRegistrationRetry,
-      ) {
-        const location = yield* firstServiceLocation(
-          props.server,
-          nomad.service(props.server),
-          retry,
-        ).pipe(
-          Effect.mapError(
-            () => new OpenObserveError({ operation: "find service", target: props.server }),
-          ),
+      const connect = (props: OpenObserveDashboardProps, retry?: RegistrationRetry) =>
+        locate(props, retry).pipe(
+          Effect.provideService(Nomad, nomad),
+          Effect.provideService(OpenBao, openBao),
+          Effect.map((server) => dashboardClient(http, server)),
         );
-        const token = yield* openBao.readKv(props.token.path, props.token.key);
-        return dashboardClient(http, {
-          baseUrl: `http://${location.Address}:${location.Port}`,
-          username: props.username,
-          token,
-        });
-      });
 
       return OpenObserveDashboard.Provider.of({
         list: () => Effect.succeed([]),
@@ -171,18 +145,8 @@ export const viewUrl = (baseUrl: string, dashboardId: string): string => {
 const Saved = S.Struct({ hash: S.String, v8: S.Struct({ dashboardId: S.String }) });
 
 /** The dashboard API of one OpenObserve server, as one service account. */
-export const dashboardClient = (
-  http: HttpClient.HttpClient,
-  server: {
-    readonly baseUrl: string;
-    readonly username: string;
-    readonly token: Redacted.Redacted<string>;
-  },
-) => {
-  const client = http.pipe(
-    HttpClient.mapRequest(HttpClientRequest.prependUrl(server.baseUrl)),
-    HttpClient.mapRequest(HttpClientRequest.basicAuth(server.username, server.token)),
-  );
+export const dashboardClient = (http: HttpClient.HttpClient, server: OpenObserveServer) => {
+  const client = signedIn(http, server);
   const failure = (operation: string, target: string) => () =>
     new OpenObserveError({ operation, target });
   const saved =

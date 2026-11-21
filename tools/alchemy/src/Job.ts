@@ -241,10 +241,13 @@ const JobBaseFields = {
   ports: S.optionalKey(S.Array(NamedPort)),
   healthCheck: S.optionalKey(HealthCheck),
   cpu: S.Number.check(S.isInt(), S.isGreaterThan(0)),
+  // The most memory the task may use.
   memoryMB: S.Number.check(S.isInt(), S.isGreaterThan(0)),
-  // The burst cap. Nomad reserves `memoryMB` and lets the task grow to this (memory
-  // oversubscription, nixos/cynic/nomad-acl.nix). Absent: the task cannot burst.
-  memoryMaxMB: S.optionalKey(S.Number.check(S.isInt(), S.isGreaterThan(0))),
+  // What Nomad sets aside for the task. A release pins it from measured use
+  // (docs/design/memory-reservations.md); the task may grow past it up to `memoryMB` while the
+  // node has free memory (memory oversubscription, nixos/cynic/nomad-acl.nix). Absent: Nomad
+  // sets aside all of `memoryMB`.
+  reservedMemoryMB: S.optionalKey(S.Number.check(S.isInt(), S.isGreaterThan(0))),
   networkMode: S.Literals(["bridge", "pasta", "host"]),
   identity: S.optionalKey(S.Struct({ env: S.Boolean })),
   storage: S.optionalKey(Storage),
@@ -313,10 +316,10 @@ const atMostOneTailnetRoute = S.makeFilter((job: { routes?: ReadonlyArray<Route>
     : undefined,
 );
 
-const memoryMaxAtLeastMemory = S.makeFilter(
-  (job: { name: string; memoryMB: number; memoryMaxMB?: number }) =>
-    job.memoryMaxMB !== undefined && job.memoryMaxMB < job.memoryMB
-      ? `job '${job.name}' has memoryMaxMB ${job.memoryMaxMB} below memoryMB ${job.memoryMB}`
+const reservationWithinMemory = S.makeFilter(
+  (job: { name: string; memoryMB: number; reservedMemoryMB?: number }) =>
+    job.reservedMemoryMB !== undefined && job.reservedMemoryMB > job.memoryMB
+      ? `job '${job.name}' reserves ${job.reservedMemoryMB} MB, above its memoryMB ${job.memoryMB}`
       : undefined,
 );
 
@@ -342,7 +345,7 @@ export const ExpandedJob = S.Struct({
   environment: S.Array(EnvironmentValue),
   secrets: S.optionalKey(S.Array(ExpandedSecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(ExpandedSecretReference)))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
 export type ExpandedJob = typeof ExpandedJob.Type;
 
 export const Job = S.Struct({
@@ -351,7 +354,7 @@ export const Job = S.Struct({
   environment: S.Array(S.Struct({ name: EnvironmentVariable, value: S.String })),
   secrets: S.optionalKey(S.Array(SecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(SecretReference)))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
 export type Job = typeof Job.Type;
 
 /**
@@ -365,7 +368,7 @@ export const CartridgeJob = S.Struct({
   routes: cartridgeArray(Route),
   secrets: cartridgeArray(CartridgeSecretReference),
   migrate: S.optionalKey(migrateStep(cartridgeArray(CartridgeSecretReference))),
-}).check(hostNetworkPorts, atMostOneTailnetRoute, memoryMaxAtLeastMemory);
+}).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
 export type CartridgeJob = typeof CartridgeJob.Type;
 
 // Ends each environment line in a rendered template. A trim marker (`{{-`) strips the template
@@ -703,7 +706,7 @@ const toTask = (
     Destination: mount.mountPath,
     ReadOnly: mount.readOnly,
   })),
-  Resources: { CPU: job.cpu, MemoryMB: job.memoryMB, MemoryMaxMB: job.memoryMaxMB },
+  Resources: taskResources(job),
   Vault:
     task.secrets.length === 0
       ? undefined
@@ -712,6 +715,16 @@ const toTask = (
     task.secrets.length === 0 ? [] : [toSecretTemplate(task.secrets)],
   ),
 });
+
+/**
+ * Nomad reserves `MemoryMB` when it places the task and lets it grow to `MemoryMaxMB`. A job
+ * without a reservation renders as before reservations existed, with no `MemoryMaxMB`, so its
+ * registered Nomad job stays unchanged and a runner switch restarts nothing.
+ */
+const taskResources = (job: Job) =>
+  job.reservedMemoryMB === undefined
+    ? { CPU: job.cpu, MemoryMB: job.memoryMB }
+    : { CPU: job.cpu, MemoryMB: job.reservedMemoryMB, MemoryMaxMB: job.memoryMB };
 
 /**
  * The Traefik entrypoint that serves tailnet routes: plain HTTP on the ingress node, which only

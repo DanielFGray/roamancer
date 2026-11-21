@@ -8,6 +8,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, type FileSystem, Layer, Option, Redacted } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
+import * as Cartridge from "./Cartridge.ts";
 import { Nomad, type AllocationSummary } from "./Nomad.ts";
 import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } from "./Reconcile.ts";
 import { PushTimeout } from "./Mirror.ts";
@@ -132,12 +133,15 @@ const harness = () => {
     planned: [] as Array<string>,
     deployed: [] as Array<{ stage: string; env: Record<string, string>; cartridge: string }>,
     registered: 0,
+    historyAsked: [] as Array<string>,
   };
   const knobs = {
     token: true,
     deployFails: false,
     registryDigest: Option.some(digest),
     mirrorKeyMissing: false,
+    // What OpenObserve holds for every job: two days of samples, an hour of them, or no answer.
+    history: "measured" as "measured" | "young" | "unavailable",
   };
   const allocation: AllocationSummary = {
     ID: "alloc-1",
@@ -177,6 +181,19 @@ const harness = () => {
       knobs.mirrorKeyMissing
         ? Effect.fail({ _tag: "OpenBaoError", message: "no key at platform/data/mirror/shop" })
         : Effect.succeed(Redacted.make("unused key")),
+    memoryHistory: (job) =>
+      Effect.sync(() => void calls.historyAsked.push(job)).pipe(
+        Effect.andThen(
+          knobs.history === "unavailable"
+            ? Effect.fail({ message: `OpenObserve memory query failed for ${job}` })
+            : Effect.succeed(
+                Option.some({
+                  peakBytes: 50 * 1024 * 1024,
+                  hours: knobs.history === "measured" ? 48 : 1,
+                }),
+              ),
+        ),
+      ),
     stage: (command, stage, env) =>
       command === "plan"
         ? Effect.sync(() => void calls.planned.push(stage))
@@ -421,6 +438,40 @@ describe("reconcileStage", () => {
         h.calls.deployed.slice(3).map((call) => call.stage),
         ["shop", "shop-staged"],
       );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("pins each service's reservation from its own history, and its whole memoryMB without one", async () => {
+    const h = harness();
+    try {
+      const one = h.repo.push("one", { "cartridge.json": cartridge("registry.cluster:5000/shop") });
+      await h.signOff(one.tree, one.commit);
+      await h.reconcile();
+      // The plan and the deploy read the pinned copy with the strict decoder, and the host
+      // records it, so it must decode as an app cartridge. A 50 MB peak plus a quarter, rounded
+      // up to 32 MB steps.
+      const released = await Effect.runPromise(
+        Cartridge.decodeText(h.calls.deployed[0].cartridge, Cartridge.AppCartridge),
+      );
+      assert.equal(released.services[0].image, `registry.cluster:5000/shop@${digest}`);
+      assert.equal(released.services[0].reservedMemoryMB, 64);
+
+      const two = h.repo.push("two", { "a.txt": "x" }, "develop");
+      await h.signOff(two.tree, two.commit);
+      h.knobs.history = "young";
+      await h.reconcile({}, "shop-staged");
+      assert.deepEqual(
+        h.calls.historyAsked,
+        ["shop", "shop-staged"],
+        "the staged copy is its own job",
+      );
+      assert.equal(JSON.parse(h.calls.deployed[1].cartridge).services[0].reservedMemoryMB, 128);
+
+      h.knobs.history = "unavailable";
+      await h.reconcile({ retry: true });
+      assert.equal(JSON.parse(h.calls.deployed[2].cartridge).services[0].reservedMemoryMB, 128);
     } finally {
       h.cleanup();
     }

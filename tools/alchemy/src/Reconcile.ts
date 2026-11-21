@@ -18,7 +18,8 @@ import * as Repositories from "./Repositories.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import type { Reconcile as ReconcileState } from "./queue/Store.ts";
 import { Store as StoreService } from "./queue/Store.ts";
-import { pinCartridgeText, repositoriesOf } from "./ReleaseImage.ts";
+import * as MemoryReservation from "./MemoryReservation.ts";
+import { repositoriesOf } from "./ReleaseImage.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
 
 /** A branch reconcile watches, and the stage its head deploys to. */
@@ -112,6 +113,10 @@ export interface ReconcileDeps {
     stage: string,
     env: Record<string, string>,
   ) => Effect.Effect<void, DeployFailed>;
+  /** The memory history of a Nomad job (MemoryReservation.ts `history`). */
+  readonly memoryHistory: (
+    job: string,
+  ) => Effect.Effect<Option.Option<MemoryReservation.MemoryHistory>, { readonly message: string }>;
   /** The private half of `app`'s GitHub deploy key (Mirror.ts `keyPath`). */
   readonly mirrorKey: (
     app: string,
@@ -390,10 +395,30 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   }
   const pinned = `${repository}@${digest.value}`;
 
+  const reserved = yield* Effect.forEach(cartridge.services, (service) => {
+    const job = target.live ? service.name : `${service.name}${Cartridge.stagedSuffix}`;
+    return deps.memoryHistory(job).pipe(
+      Effect.map((history) => MemoryReservation.reservationFor(service.memoryMB, history)),
+      // A history that cannot be read costs only memory: the service reserves all of its
+      // memoryMB, as every service did before reservations were measured.
+      Effect.catch((error) =>
+        Effect.succeed(MemoryReservation.Reservation.cases.Ceiling.make({ reason: error.message })),
+      ),
+      Effect.tap((reservation) =>
+        Console.log(MemoryReservation.describe(job, service.memoryMB, reservation)),
+      ),
+      Effect.map((reservation) => [service.name, reservation] as const),
+    );
+  });
   const pinnedFile = `${work}/cartridge.pinned.json`;
   yield* fs.writeFileString(
     pinnedFile,
-    pinCartridgeText(yield* fs.readFileString(cartridgeFile), cartridge, pinned),
+    yield* pinCartridge(cartridge, pinned, new Map(reserved)).pipe(
+      Effect.mapError(
+        (cause) =>
+          new JobCommandError({ message: `could not pin the cartridge: ${cause.message}` }),
+      ),
+    ),
   );
   const env: Record<string, string> = target.live
     ? {
@@ -409,6 +434,31 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   yield* deps.stage("deploy", target.stage, env);
   return pinned;
 });
+
+/**
+ * The host's copy of a release's cartridge, as JSON: every service runs `pinned` and reserves
+ * what `reserved` gives for it. The app's repository names its image without a digest and sets
+ * no reservation; the plan and the deploy both read this copy, and the live stage records it.
+ */
+const pinCartridge = (
+  cartridge: Cartridge.Cartridge,
+  pinned: string,
+  reserved: ReadonlyMap<string, MemoryReservation.Reservation>,
+) =>
+  S.encodeEffect(S.fromJsonString(Cartridge.AppCartridge))({
+    ...cartridge,
+    services: cartridge.services.map((service) => ({
+      ...service,
+      image: pinned,
+      reservedMemoryMB: Option.match(Option.fromNullishOr(reserved.get(service.name)), {
+        onNone: () => service.memoryMB,
+        onSome: MemoryReservation.Reservation.match({
+          Measured: ({ reservedMB }) => reservedMB,
+          Ceiling: () => service.memoryMB,
+        }),
+      }),
+    })),
+  });
 
 /** The repository's root commit, which names it whatever its remotes are called. */
 const rootCommit = (repository: string, commit: string) =>

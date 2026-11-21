@@ -40,8 +40,19 @@ const snapshot = (overrides: Partial<JobSnapshot> = {}): JobSnapshot => ({
   ...overrides,
 });
 
-const verifyAgainst = (running: Option.Option<JobSnapshot>) =>
-  Effect.runPromise(verify({ job: () => Effect.succeed(running) }, planned, snapshot()));
+const verifyAgainst = (running: Option.Option<JobSnapshot>, plan: Job = planned) =>
+  Effect.runPromise(verify({ job: () => Effect.succeed(running) }, plan, snapshot()));
+
+/** The service task as Nomad reports it, with `resources` as its memory. */
+const runningWith = (resources: { MemoryMB: number; MemoryMaxMB: number }) =>
+  snapshot({
+    TaskGroups: [
+      {
+        Name: "service",
+        Tasks: [{ Name: "server", Config: { image: planned.image }, Resources: resources }],
+      },
+    ],
+  });
 
 describe("running job verification", () => {
   it("returns the running job when its version, image, and memory match the plan", async () => {
@@ -81,6 +92,21 @@ describe("running job verification", () => {
     await assert.rejects(verifyAgainst(Option.some(running)), {
       message: /image \(service\/server\).*93e68fec.*f5f262b1/,
     });
+  });
+
+  it("passes a job with no reservation, whose ceiling Nomad reports as 0", async () => {
+    const running = runningWith({ MemoryMB: 1536, MemoryMaxMB: 0 });
+    assert.equal((await verifyAgainst(Option.some(running))).Version, 2);
+  });
+
+  it("fails a reserved job whose ceiling did not reach Nomad", async () => {
+    const reserved = S.decodeUnknownSync(Job)({ ...planned, memoryMB: 128, reservedMemoryMB: 64 });
+    await assert.rejects(
+      verifyAgainst(Option.some(runningWith({ MemoryMB: 64, MemoryMaxMB: 0 })), reserved),
+      { message: /memory \(service\/server\).*64 MB, max 128 MB.*64 MB, max 0 MB/ },
+    );
+    const running = runningWith({ MemoryMB: 64, MemoryMaxMB: 128 });
+    assert.equal((await verifyAgainst(Option.some(running), reserved)).Version, 2);
   });
 
   it("replays the 2026-11-11 memory plan against the 512 MB Nomad reservation", async () => {

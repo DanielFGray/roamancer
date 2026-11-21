@@ -32,7 +32,7 @@ describe("Nomad workload rendering", () => {
       "None",
     );
   });
-  describe("memoryMaxMB", () => {
+  describe("reservedMemoryMB", () => {
     const fields = {
       workload,
       name: "bursty",
@@ -49,18 +49,22 @@ describe("Nomad workload rendering", () => {
       toJobSpec(S.decodeUnknownSync(Job)({ ...fields, ...extra }), "o").TaskGroups[0].Tasks[0]
         .Resources;
 
-    it("is refused below memoryMB, naming the job and both numbers", () => {
-      assert.throws(() => S.decodeUnknownSync(Job)({ ...fields, memoryMaxMB: 128 }), {
-        message: /job 'bursty' has memoryMaxMB 128 below memoryMB 256/,
+    it("is refused above memoryMB, naming the job and both numbers", () => {
+      assert.throws(() => S.decodeUnknownSync(Job)({ ...fields, reservedMemoryMB: 512 }), {
+        message: /job .bursty. reserves 512 MB, above its memoryMB 256/,
       });
     });
 
-    it("reaches Nomad as Resources.MemoryMaxMB", () => {
-      assert.equal(resources({ memoryMaxMB: 512 }).MemoryMaxMB, 512);
+    it("reaches Nomad as the reservation, with memoryMB as the ceiling", () => {
+      assert.deepEqual(resources({ reservedMemoryMB: 96 }), {
+        CPU: 100,
+        MemoryMB: 96,
+        MemoryMaxMB: 256,
+      });
     });
 
-    it("sends no MemoryMaxMB when absent", () => {
-      assert.equal(resources({}).MemoryMaxMB, undefined);
+    it("reserves all of memoryMB when absent, with no ceiling, as jobs rendered before", () => {
+      assert.deepEqual(resources({}), { CPU: 100, MemoryMB: 256 });
     });
   });
 

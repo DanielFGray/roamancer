@@ -7,6 +7,7 @@
 import { Effect, Schema as S } from "effect";
 import { siteFromEnv } from "./BuildJob.ts";
 import { planOrDeploy } from "./Deploy.ts";
+import * as MemoryReservation from "./MemoryReservation.ts";
 import * as Mirror from "./Mirror.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Operation from "./Operation.ts";
@@ -53,6 +54,7 @@ export const ReconcileStage = Operation.job("reconcile", {
           Effect.map((exit) => exit._tag === "Success"),
         ),
         mirrorKey: (app) => bao.readKv(Mirror.keyPath(app), Mirror.keyName),
+        memoryHistory: (name) => MemoryReservation.history(name).pipe(Effect.provide(services)),
         stage: (command, stage, extra) =>
           planOrDeploy(command, stage, { ...job.env, ...extra }).pipe(
             Effect.provide(services),
