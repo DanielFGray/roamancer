@@ -34,14 +34,7 @@ import * as Reconcile from "./Reconcile.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
-import {
-  AlchemyFailed,
-  alchemyArgv,
-  planOrDeploy,
-  postgresHostLayer,
-  requireSecrets,
-  runAlchemy,
-} from "./Deploy.ts";
+import { AlchemyFailed, alchemyArgv, planOrDeploy, requireSecrets, runAlchemy } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
 import type { Operation } from "./Operation.ts";
 import { operations } from "./operations.ts";
@@ -49,10 +42,6 @@ import * as FleetApi from "./fleet/Api.ts";
 import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
-import * as Package from "./Package.ts";
-import * as PostgresUpgrade from "./PostgresUpgrade.ts";
-import * as Retire from "./Retire.ts";
-import * as StagedExec from "./StagedExec.ts";
 import { Nomad } from "./Nomad.ts";
 import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
@@ -75,8 +64,6 @@ import type {
 } from "./queue/Schema.ts";
 import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
-import * as StagelessJobs from "./queue/StagelessJobs.ts";
-import * as DbQuery from "./DbQuery.ts";
 import { Operations } from "./queue/Operations.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
 import * as QueueSubmit from "./queue/Submit.ts";
@@ -647,35 +634,8 @@ const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, stri
       case "drift":
       case "rollback":
         return yield* runStageJob(submit, jobEnv);
-      case "state":
-        return yield* runAlchemy(
-          [
-            "state",
-            submit.verb,
-            ...(submit.path === null ? [] : [submit.path]),
-            "-c",
-            Package.stateEntry,
-          ],
-          jobEnv,
-        );
-      case "deployment":
-        return yield* StagelessJobs.listDeployments(submit.name);
-      case "status":
-        return yield* StagelessJobs.status(submit.name);
-      case "stage-image":
-        return yield* StagelessJobs.stageImage(submit.name, submit.stable);
-      case "place-queued":
-        return yield* StagelessJobs.placeQueued();
-      case "exec":
-        return yield* StagedExec.exec(submit, jobId);
-      case "retire":
-        return yield* Retire.retire(submit.app, jobId);
-      case "postgres-upgrade":
-        return yield* postgresUpgradeJob(jobId, jobEnv);
       case "build":
         return yield* buildJob(submit, jobId);
-      case "db-query":
-        return yield* DbQuery.dbQueryJob(submit);
       default:
         return submit satisfies never;
     }
@@ -710,11 +670,6 @@ const runStageJob = Effect.fn("runStageJob")(function* (
     }
   }
 });
-
-const postgresUpgradeJob = (jobId: number, env: Record<string, string>) =>
-  PostgresUpgrade.upgrade({ jobId, directory: QueuePaths.production.postgresUpgrades }).pipe(
-    Effect.provide(postgresHostLayer(env)),
-  );
 
 /**
  * The key names stored at each referenced KV path, as the front end reads them with the

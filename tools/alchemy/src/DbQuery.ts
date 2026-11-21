@@ -23,18 +23,40 @@ import * as DeployedStages from "./DeployedStages.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { loginCredentialPath, serverLocation } from "./PostgresDatabase.ts";
-import type { DbQuerySubmit } from "./queue/Schema.ts";
+import * as Operation from "./Operation.ts";
 
 /** A statement or a lock wait longer than these is cancelled; the job runs against live data. */
 const statementTimeout = "1min";
 const lockTimeout = "5s";
+
+/** The most bytes of SQL one db-query job carries; the job row stores it. */
+export const maxQueryBytes = 64 * 1024;
+
+/**
+ * One SQL statement against a database of a deployed stage. `database` is null when the stage
+ * declares exactly one.
+ */
+const Query = S.Struct({
+  stage: S.NonEmptyString,
+  database: S.NullOr(S.NonEmptyString),
+  sql: S.NonEmptyString.check(S.isMaxLength(maxQueryBytes)),
+});
+type Query = typeof Query.Type;
+
+export const DbQuery = Operation.job("db-query", {
+  summary: "Run one SQL statement read-only against a deployed stage's database",
+  payload: Query,
+  subject: ({ stage }) => stage,
+  recovery: Operation.Recovery.none,
+  run: (query) => dbQueryJob(query),
+});
 
 export class DbQueryError extends S.TaggedError<DbQueryError>()("DbQueryError", {
   message: S.String,
 }) {}
 
 /** The job body: print each result row as one JSON object per line. */
-export const dbQueryJob = Effect.fn("DbQuery.job")(function* (submit: DbQuerySubmit) {
+export const dbQueryJob = Effect.fn("DbQuery.job")(function* (submit: Query) {
   const entries = yield* DeployedStages.databases(
     yield* DeployedStages.readStageHere(submit.stage),
   );

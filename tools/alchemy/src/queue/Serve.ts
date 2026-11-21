@@ -308,8 +308,8 @@ export const layerServer = (paths: Paths) =>
 
 /**
  * The rpc handlers: the gate's token hand-off, the registry's `operations` list, and one submit
- * rpc for each operation in the registry. A submit stores the payload as a row, starts the next job as the line protocol's
- * `submit` does, and answers with the row's id.
+ * rpc for each operation in the registry. A submit stores the payload as a row, starts the next
+ * job as the line protocol's `submit` does, and answers with the row's id.
  */
 const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
   Layer.mergeAll(

@@ -12,8 +12,29 @@ import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
 import * as Cartridge from "./Cartridge.ts";
 import { Deployments } from "./Deployments.ts";
 import { Nomad } from "./Nomad.ts";
+import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import { runWipe, type Wipe } from "./VolumeWipe.ts";
+import { isPlatformStage } from "./Workload.ts";
+
+/**
+ * The request names the app only; the runner takes the volumes from the app's recorded
+ * cartridge. The pattern is an app name's, which no platform stage has.
+ */
+export const RetireRequest = S.Struct({
+  app: S.String.check(
+    S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
+    S.makeFilter((app) => (isPlatformStage(app) ? "names a platform stage" : undefined)),
+  ),
+});
+
+export const Retire = Operation.job("retire", {
+  summary: "Empty the host volumes of a destroyed app, then forget its deployment records",
+  payload: RetireRequest,
+  subject: ({ app }) => app,
+  recovery: Operation.Recovery.none,
+  run: ({ app }, job) => retire(app, job.id),
+});
 
 /**
  * The part of a recorded cartridge that a retirement reads: each service's image and, when it

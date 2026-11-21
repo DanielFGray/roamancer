@@ -13,7 +13,44 @@ import { Console, Effect, Option, Schema as S } from "effect";
 import { untilEnded } from "./BatchRun.ts";
 import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
-import type { ExecSubmit } from "./queue/Schema.ts";
+import * as Operation from "./Operation.ts";
+import { isPlatformStage } from "./Workload.ts";
+
+/** The most argv words, and characters in all, one exec job carries; the job row stores them. */
+export const maxExecWords = 64;
+export const maxExecChars = 16 * 1024;
+
+/**
+ * `stage` is `<app>-staged`: a live stage or a platform stage cannot be named. `job` is that
+ * stage's Nomad job, such as `rfchat-staged`. `argv` is never run through a shell.
+ */
+export const ExecRequest = S.Struct({
+  stage: S.String.check(
+    S.isPattern(/^[a-z][a-z0-9-]{0,62}$/),
+    S.makeFilter((stage) =>
+      !stage.endsWith("-staged") || isPlatformStage(stage)
+        ? "is not an app's -staged stage"
+        : undefined,
+    ),
+  ),
+  job: S.NonEmptyString,
+  /** Which task of the job to clone; null means `server`. */
+  task: S.NullOr(S.NonEmptyString),
+  argv: S.Array(S.NonEmptyString).check(
+    S.isMinLength(1),
+    S.isMaxLength(maxExecWords),
+    S.makeFilter((argv) => (argv.join("").length > maxExecChars ? "is too long" : undefined)),
+  ),
+});
+export type ExecRequest = typeof ExecRequest.Type;
+
+export const Exec = Operation.job("exec", {
+  summary: "Run one command once in the task image of a staged stage's Nomad job",
+  payload: ExecRequest,
+  subject: ({ stage }) => stage,
+  recovery: Operation.Recovery.none,
+  run: (request, job) => exec(request, job.id),
+});
 
 /** The task the command clones when the request names none. */
 export const defaultExecTask = "server";
@@ -134,7 +171,7 @@ export const execJobSpec = (
  * Run the command and print its output. The job's exit code is the command's: a non-zero
  * code ends the job with that code.
  */
-export const exec = Effect.fn("StagedExec.exec")(function* (submit: ExecSubmit, jobId: number) {
+export const exec = Effect.fn("StagedExec.exec")(function* (submit: ExecRequest, jobId: number) {
   const nomad = yield* Nomad;
   const nomadJob = `exec-${jobId}`;
   const source = yield* nomad.jobSpec(submit.job);

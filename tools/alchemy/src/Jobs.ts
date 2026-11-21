@@ -5,7 +5,11 @@
  */
 import { Config, Effect, FileSystem, Option, Stdio } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
+import { DbQuery } from "./DbQuery.ts";
+import { State } from "./Deploy.ts";
 import { OpsError } from "./Exec.ts";
+import * as StagelessJobs from "./queue/StagelessJobs.ts";
+import { Exec } from "./StagedExec.ts";
 import type { StageSubmit } from "./queue/Schema.ts";
 import * as Git from "./Git.ts";
 import { Remote } from "./Remote.ts";
@@ -107,18 +111,14 @@ const state = Command.make("state").pipe(
       "list",
       { path: statePath.pipe(Argument.optional) },
       Effect.fn(function* ({ path }) {
-        yield* (yield* Remote).run({
-          command: "state",
-          verb: "list",
-          path: Option.getOrNull(path),
-        });
+        yield* (yield* Remote).call(State, { verb: "list", path: Option.getOrNull(path) });
       }),
     ).pipe(Command.withDescription("List state paths, under `path` when given")),
     Command.make(
       "read",
       { path: statePath },
       Effect.fn(function* ({ path }) {
-        yield* (yield* Remote).run({ command: "state", verb: "read", path });
+        yield* (yield* Remote).call(State, { verb: "read", path });
       }),
     ).pipe(Command.withDescription("Print the value at a state path")),
   ]),
@@ -144,7 +144,7 @@ const deployment = Command.make("deployment").pipe(
       "list",
       { name },
       Effect.fn(function* ({ name }) {
-        yield* (yield* Remote).run({ command: "deployment", name });
+        yield* (yield* Remote).call(StagelessJobs.Deployment, { name });
       }),
     ).pipe(Command.withDescription("An app's recorded deployments, newest first")),
   ]),
@@ -154,7 +154,7 @@ const status = Command.make(
   "status",
   { name },
   Effect.fn(function* ({ name }) {
-    yield* (yield* Remote).run({ command: "status", name });
+    yield* (yield* Remote).call(StagelessJobs.Status, { name });
   }),
 ).pipe(Command.withDescription("A cartridge's Nomad allocation status"));
 
@@ -168,7 +168,7 @@ const stageImage = Command.make(
     ),
   },
   Effect.fn(function* ({ name, stable }) {
-    yield* (yield* Remote).run({ command: "stage-image", name, stable });
+    yield* (yield* Remote).call(StagelessJobs.StageImage, { name, stable });
   }),
 ).pipe(Command.withDescription("The image a staged deploy runs"));
 
@@ -190,8 +190,7 @@ const db = Command.make("db").pipe(
         ),
       },
       Effect.fn(function* ({ stage, file, database }) {
-        yield* (yield* Remote).run({
-          command: "db-query",
+        yield* (yield* Remote).call(DbQuery, {
           stage,
           database: Option.getOrNull(database),
           sql: file,
@@ -226,8 +225,7 @@ const execCommand = Command.make(
     ),
   },
   Effect.fn(function* ({ stage, job, task, argv }) {
-    yield* (yield* Remote).run({
-      command: "exec",
+    yield* (yield* Remote).call(Exec, {
       stage,
       job,
       task: Option.getOrNull(task),
@@ -256,7 +254,7 @@ const placeQueued = Command.make(
   "place-queued",
   {},
   Effect.fn(function* () {
-    yield* (yield* Remote).run({ command: "place-queued" });
+    yield* (yield* Remote).call(StagelessJobs.PlaceQueued, {});
   }),
 ).pipe(Command.withDescription("Ask Nomad to place queued jobs again"));
 

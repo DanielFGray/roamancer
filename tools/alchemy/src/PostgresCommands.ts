@@ -7,7 +7,7 @@
 import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { confirm } from "./Jobs.ts";
-import { PostgresForget } from "./PostgresForget.ts";
+import * as Postgres from "./PostgresOperations.ts";
 import { minMajor } from "./PostgresMajor.ts";
 import { Remote } from "./Remote.ts";
 
@@ -24,7 +24,7 @@ const upgrade = Command.make(
       "Upgrade Postgres? Every app stops while the databases are dumped and restored into the new major, then starts again. The old major's data folder stays.",
       yes,
     );
-    yield* (yield* Remote).run({ command: "postgres-upgrade" });
+    yield* (yield* Remote).call(Postgres.Upgrade, {});
   }),
 ).pipe(
   Command.withDescription(
@@ -52,7 +52,7 @@ const forget = Command.make(
       `Forget Postgres ${major}? This EMPTIES its data folder. The running major and the restic snapshots hold the data afterwards.`,
       yes,
     );
-    yield* (yield* Remote).call(PostgresForget, { major });
+    yield* (yield* Remote).call(Postgres.Forget, { major });
   }),
 ).pipe(Command.withDescription("Empty the data folder of an old Postgres major for good"));
 

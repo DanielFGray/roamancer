@@ -3,17 +3,20 @@ import * as assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import {
+  type Cause,
   ConfigProvider,
   Effect,
   FileSystem,
   Layer,
   Option,
+  Queue,
   Schema as S,
   Sink,
   Stdio,
   Stream,
 } from "effect";
 import { TestConsole } from "effect/testing";
+import { RpcSerialization } from "effect/rpc";
 import { ChildProcess } from "effect/process";
 import { Command, Prompt } from "effect/cli";
 import * as Spawner from "effect/process/ChildProcessSpawner";
@@ -23,6 +26,9 @@ import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
 import { deployStage, forwarded } from "./Jobs.ts";
 import { retireApp } from "./AppRetirement.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
+import { operations } from "./operations.ts";
+import * as StagelessJobs from "./queue/StagelessJobs.ts";
+import { Exec } from "./StagedExec.ts";
 import { Remote } from "./Remote.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
@@ -67,12 +73,12 @@ const host = (line: string) =>
       : "";
 
 describe("Remote", () => {
-  it("checks the runner revision once, submits JSON on stdin, then waits", async () => {
+  it("checks the runner revision once, submits over the rpc connection, then waits", async () => {
     const { log, inputs } = await execute(
       Effect.flatMap(Remote, (remote) =>
         Effect.andThen(
-          remote.run({ command: "status", name: "giglist" }),
-          remote.run({ command: "place-queued" }),
+          remote.call(StagelessJobs.Status, { name: "giglist" }),
+          remote.call(StagelessJobs.PlaceQueued, {}),
         ),
       ),
       { output: host },
@@ -81,33 +87,33 @@ describe("Remote", () => {
       "ssh ctl alchemy-runner version",
       `git -C ${Git.repository} cat-file -e abc123^{commit}`,
       `git -C ${Git.repository} diff --quiet abc123 -- tools/alchemy :!*.test.ts :!*.md`,
-      "ssh ctl alchemy-runner submit",
+      "ssh ctl alchemy-runner connect",
       "ssh ctl 'alchemy-runner' 'wait' '7'",
-      "ssh ctl alchemy-runner submit",
+      "ssh ctl alchemy-runner connect",
       "ssh ctl 'alchemy-runner' 'wait' '7'",
     ]);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
-        { _tag: "submit", command: "status", name: "giglist" },
-        { _tag: "submit", command: "place-queued" },
+        { operation: "status", payload: { name: "giglist" } },
+        { operation: "place-queued", payload: {} },
       ],
     );
   });
 
   it("notes runner code here that is not live, and still submits the job", async () => {
     const { log, error, messages } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       { output: host, reply: (line) => (line.includes(" diff --quiet ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /ctl runs roamancer abc123, .* `ops switch <commit>`/);
-    assert.ok(log.includes("ssh ctl alchemy-runner submit"));
+    assert.ok(log.includes("ssh ctl alchemy-runner connect"));
   });
 
   it("names `ops rebuild` when host or gate files differ from the runner's commit", async () => {
     const { messages } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       {
         output: (line) =>
           line.includes(" diff --no-renames --name-only abc123")
@@ -124,17 +130,17 @@ describe("Remote", () => {
 
   it("still submits the job when the runner prints no revision", async () => {
     const { log, error, messages } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       { output: host, reply: (line) => (line.endsWith("alchemy-runner version") ? 1 : 0) },
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /could not read the runner's revision on ctl/);
-    assert.ok(log.includes("ssh ctl alchemy-runner submit"));
+    assert.ok(log.includes("ssh ctl alchemy-runner connect"));
   });
 
   it("names a runner revision this checkout lacks, rather than calling it a difference", async () => {
     const { error, messages } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.run({ command: "place-queued" })),
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       { output: host, reply: (line) => (line.includes(" cat-file ") ? 1 : 0) },
     );
     assert.equal(error, undefined);
@@ -199,7 +205,7 @@ describe("retireApp", () => {
           revision: "",
           stagedImage: null,
         },
-        { _tag: "submit", command: "retire", app: "shop" },
+        { operation: "retire", payload: { app: "shop" } },
       ],
     );
     assert.ok(
@@ -528,6 +534,7 @@ const recordingSpawner = (
         }
         const line = [command.command, ...command.args].join(" ");
         log.push(line);
+        if (line.endsWith("alchemy-runner connect")) return yield* frontEnd(inputs);
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
         return handle(options.reply?.(line) ?? 0, options.output?.(line) ?? "");
@@ -535,12 +542,61 @@ const recordingSpawner = (
     ),
   );
 
+/** An rpc request as the client writes it; `operations` sends no payload. */
+const WireRequest = S.Struct({
+  _tag: S.tag("Request"),
+  id: S.Union([S.String, S.Number]),
+  tag: S.String,
+  payload: S.optional(S.Json),
+});
+
+/**
+ * The front end as `ssh ctl alchemy-runner connect` reaches it: it lists the registry for the
+ * ops check, records each submit in `inputs` as `{ operation, payload }`, and answers job 7.
+ */
+const frontEnd = Effect.fnUntraced(function* (inputs: Array<string>) {
+  const written = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const wire = RpcSerialization.ndjson.makeUnsafe();
+  const answer = (request: typeof WireRequest.Type) => {
+    if (request.tag !== "operations") {
+      inputs.push(JSON.stringify({ operation: request.tag, payload: request.payload }));
+    }
+    const value =
+      request.tag === "operations" ? operations.map(({ name, keys }) => ({ name, keys })) : 7;
+    const encoded = wire.encode({
+      _tag: "Exit",
+      requestId: request.id,
+      exit: { _tag: "Success", value },
+    });
+    return typeof encoded === "string" ? new TextEncoder().encode(encoded) : encoded;
+  };
+  return Spawner.makeHandle({
+    pid: Spawner.ProcessId(1),
+    exitCode: Effect.succeed(Spawner.ExitCode(0)),
+    isRunning: Effect.succeed(true),
+    kill: () => Effect.void,
+    stdin: Sink.forEach((chunk: Uint8Array) => Queue.offer(written, chunk)).pipe(
+      Sink.ensuring(Queue.end(written)),
+    ),
+    stdout: Stream.fromQueue(written).pipe(
+      Stream.flatMap((chunk) => Stream.fromIterable(wire.decode(chunk))),
+      Stream.filterMap(S.decodeUnknownResult(WireRequest)),
+      Stream.map(answer),
+      Stream.filter((bytes) => bytes !== undefined),
+    ),
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  });
+});
+
 describe("exec job request", () => {
-  it("submits the stage, the Nomad job and the argv as one JSON request, then waits", async () => {
+  it("submits the stage, the Nomad job and the argv as one request, then waits", async () => {
     const { log, inputs, error } = await execute(
       Effect.flatMap(Remote, (remote) =>
-        remote.run({
-          command: "exec",
+        remote.call(Exec, {
           stage: "rfchat-staged",
           job: "rfchat-staged",
           task: "migrate",
@@ -554,12 +610,13 @@ describe("exec job request", () => {
       inputs.map((input) => JSON.parse(input)),
       [
         {
-          _tag: "submit",
-          command: "exec",
-          stage: "rfchat-staged",
-          job: "rfchat-staged",
-          task: "migrate",
-          argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+          operation: "exec",
+          payload: {
+            stage: "rfchat-staged",
+            job: "rfchat-staged",
+            task: "migrate",
+            argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+          },
         },
       ],
     );

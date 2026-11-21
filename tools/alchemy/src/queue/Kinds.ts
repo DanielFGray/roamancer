@@ -10,17 +10,8 @@ export const JobCommand = S.Literals([
   "destroy",
   "rollback",
   "drift",
-  "state",
-  "deployment",
-  "status",
-  "stage-image",
-  "place-queued",
-  "db-query",
   "build",
   "reconcile",
-  "retire",
-  "postgres-upgrade",
-  "exec",
 ]);
 export type JobCommand = typeof JobCommand.Type;
 

@@ -1,8 +1,10 @@
 /**
- * Bodies of the stageless jobs (Schema.ts says why they are jobs). Each prints into the
- * unit journal, which `alchemy-runner wait` streams to the operator.
+ * The stageless jobs: host commands that run as jobs because only the runner user can read
+ * Alchemy state, the deployment record and the controller Nomad token. Taking turns with
+ * deploys means a read never sees a deploy half done. None of them changes a stage. Each prints
+ * into the unit journal, which `alchemy-runner wait` streams to the operator.
  */
-import { Array as Arr, Console, Effect, Option } from "effect";
+import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
 import * as Cartridge from "../Cartridge.ts";
 import * as DeployedStages from "../DeployedStages.ts";
 import * as Deployments from "../Deployments.ts";
@@ -10,7 +12,43 @@ import * as FleetStatus from "../FleetStatus.ts";
 import { Nomad } from "../Nomad.ts";
 import * as Package from "../Package.ts";
 import * as TaskLog from "../TaskLog.ts";
+import * as Operation from "../Operation.ts";
 import { JobCommandError } from "./Run.ts";
+
+const AppName = S.Struct({ name: S.NonEmptyString });
+
+export const Deployment = Operation.job("deployment", {
+  summary: "An app's recorded deployments, newest first",
+  payload: AppName,
+  subject: ({ name }) => name,
+  recovery: Operation.Recovery.none,
+  run: ({ name }) => listDeployments(name),
+});
+
+export const Status = Operation.job("status", {
+  summary: "Each service's newest Nomad allocations",
+  payload: AppName,
+  subject: ({ name }) => name,
+  recovery: Operation.Recovery.none,
+  run: ({ name }) => status(name),
+});
+
+/** `stable` fails unless every staged job is deployed. */
+export const StageImage = Operation.job("stage-image", {
+  summary: "The image a staged instance runs",
+  payload: S.Struct({ name: S.NonEmptyString, stable: S.Boolean }),
+  subject: ({ name }) => name,
+  recovery: Operation.Recovery.none,
+  run: ({ name, stable }) => stageImage(name, stable),
+});
+
+export const PlaceQueued = Operation.job("place-queued", {
+  summary: "Ask Nomad to place every job with queued allocations again",
+  payload: S.Struct({}),
+  subject: () => "nomad",
+  recovery: Operation.Recovery.none,
+  run: () => placeQueued(),
+});
 
 /** Recorded deployments of one app, newest first. */
 export const listDeployments = Effect.fn("queue.listDeployments")(function* (name: string) {

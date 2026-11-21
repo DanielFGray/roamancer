@@ -8,9 +8,7 @@ import { Effect, Layer, Option, Schema as S } from "effect";
 import * as Deployments from "./Deployments.ts";
 import type { AllocationSummary, JobSnapshot } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
-import { decodeRequest } from "./queue/Protocol.ts";
-import { RetireSubmit } from "./queue/Schema.ts";
-import { retire, wipesOf } from "./Retire.ts";
+import { retire, RetireRequest, wipesOf } from "./Retire.ts";
 import { wipeScript } from "./VolumeWipe.ts";
 import { unusedNomad } from "./testing/unused.ts";
 
@@ -69,9 +67,8 @@ describe("the wipe script", () => {
   });
 });
 
-describe("RetireSubmit", () => {
-  const decode = (app: string) =>
-    S.decodeUnknownOption(RetireSubmit)({ command: "retire", app }).pipe(Option.isSome);
+describe("RetireRequest", () => {
+  const decode = (app: string) => S.decodeUnknownOption(RetireRequest)({ app }).pipe(Option.isSome);
 
   it("accepts an app name and refuses a platform stage, a path and an empty name", () => {
     assert.equal(decode("sample-app"), true);
@@ -188,15 +185,5 @@ describe("retire, when the app has no job left", () => {
     assert.equal(Option.isSome(failed), true);
     assert.equal(records.length, 1);
     assert.deepEqual(calls, []);
-  });
-});
-
-describe("the front end's request decoder", () => {
-  it("takes a retire submit, and refuses a platform stage and undeclared keys", () => {
-    assert.doesNotThrow(() => decodeRequest({ _tag: "submit", command: "retire", app: "shop" }));
-    assert.throws(() => decodeRequest({ _tag: "submit", command: "retire", app: "platform-data" }));
-    assert.throws(() =>
-      decodeRequest({ _tag: "submit", command: "retire", app: "shop", volume: "postgres-data" }),
-    );
   });
 });

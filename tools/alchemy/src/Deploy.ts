@@ -14,6 +14,7 @@ import type { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Package from "./Package.ts";
 import * as PostgresUpgrade from "./PostgresUpgrade.ts";
+import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import type { DeploySubmit, RollbackSubmit, StageSubmit } from "./queue/Schema.ts";
 
@@ -246,4 +247,24 @@ export const runAlchemy = Effect.fn("cli.runAlchemy")(function* (
       ),
     );
   if (code !== 0) return yield* new AlchemyFailed({ code });
+});
+
+/** `ops state list [path]` and `ops state read <path>`: Alchemy's state store. */
+export const State = Operation.job("state", {
+  summary: "List or read Alchemy's state store",
+  payload: S.Struct({
+    verb: S.Literals(["list", "read"]),
+    path: S.NullOr(S.NonEmptyString),
+  }).check(
+    S.makeFilter(({ verb, path }) =>
+      verb === "read" && path === null ? "read names a path" : undefined,
+    ),
+  ),
+  subject: ({ path }) => path ?? "state",
+  recovery: Operation.Recovery.none,
+  run: ({ verb, path }, job) =>
+    runAlchemy(
+      ["state", verb, ...(path === null ? [] : [path]), "-c", Package.stateEntry],
+      job.env,
+    ),
 });

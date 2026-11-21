@@ -14,6 +14,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { check, leftovers, trackedFiles } from "./Leftovers.ts";
 import { confirm, destroyStage } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
+import { Retire } from "./Retire.ts";
 import * as Cartridge from "./Cartridge.ts";
 
 /**
@@ -34,7 +35,7 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   );
   yield* destroyStage(app, true);
   yield* destroyStage(`${app}${Cartridge.stagedSuffix}`, true);
-  yield* remote.run({ command: "retire", app });
+  yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(
     found.length === 0

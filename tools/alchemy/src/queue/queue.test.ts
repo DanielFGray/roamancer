@@ -44,6 +44,7 @@ import { layerRpcServer, layerServer, recover, serve, sweepSpool } from "./Serve
 import { KvSecrets, pipedValue } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
+import { operations } from "../operations.ts";
 import { Operations } from "./Operations.ts";
 import { recordSignoff } from "./Signoff.ts";
 import { submitJob, waitJob } from "./Submit.ts";
@@ -112,7 +113,7 @@ const fakeUnits = (options?: {
 
 const storeUnits = (paths: Paths, units: Layer.Layer<Units>) =>
   Layer.mergeAll(storeLayer(paths.database), units).pipe(
-    Layer.provideMerge(Operations.layer([])),
+    Layer.provideMerge(Operations.layer(operations)),
     Layer.provideMerge(BunServices.layer),
   );
 
@@ -951,7 +952,7 @@ describe("queue crash recovery of stageless jobs", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({ command: "deployment", name: "shop" });
+          const job = yield* store.enqueueRegistered("deployment", '{"name":"shop"}');
           yield* store.reserveNext();
           yield* store.claim(job.id, null);
           assert.deepEqual(yield* store.recoverInterrupted(), []);
@@ -1090,15 +1091,18 @@ describe("queue migration", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const listed = yield* Effect.forEach(yield* store.list(), (job) => store.load(job.id));
-          assert.deepEqual(listed.map(legacySubmit), [
-            Option.some({
-              command: "exec",
-              stage: "shop-staged",
-              job: "shop-staged",
-              task: null,
-              argv: ["true"],
-            }),
-          ]);
+          assert.deepEqual(
+            listed.map((job) => (job._tag === "Registered" ? JSON.parse(job.payload) : job._tag)),
+            [
+              {
+                command: "exec",
+                stage: "shop-staged",
+                job: "shop-staged",
+                task: null,
+                argv: ["true"],
+              },
+            ],
+          );
           yield* store.recoverInterrupted();
         }),
       );
@@ -1460,18 +1464,18 @@ describe("queue plan gate", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const id = yield* succeedPlan("rev", "{}");
-          for (const submit of [
-            { command: "status" as const, name: "shop" },
-            { command: "stage-image" as const, name: "shop", stable: true },
-            {
-              command: "drift" as const,
+          for (const enqueue of [
+            store.enqueueRegistered("status", '{"name":"shop"}'),
+            store.enqueueRegistered("stage-image", '{"name":"shop","stable":true}'),
+            store.enqueue({
+              command: "drift",
               stage: "shop",
               cartridge: null,
               revision: "",
               stagedImage: null,
-            },
+            }),
           ]) {
-            const later = yield* store.enqueue(submit);
+            const later = yield* enqueue;
             yield* store.reserveNext();
             yield* store.claim(later.id, "rev");
             yield* store.finish(later.id, 0);

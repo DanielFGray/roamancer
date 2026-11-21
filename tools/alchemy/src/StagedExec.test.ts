@@ -3,9 +3,7 @@ import * as assert from "node:assert/strict";
 import { Effect, Layer, Option, Schema as S } from "effect";
 import type { AllocationSummary } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
-import { decodeRequest } from "./queue/Protocol.ts";
-import { ExecSubmit } from "./queue/Schema.ts";
-import { exec, execJobSpec, exitCodeOf } from "./StagedExec.ts";
+import { exec, ExecRequest, execJobSpec, exitCodeOf } from "./StagedExec.ts";
 import { unusedNomad } from "./testing/unused.ts";
 
 /** The spec Nomad stores for a staged service job, as `toJobSpec` builds it. */
@@ -136,10 +134,9 @@ describe("exitCodeOf", () => {
   });
 });
 
-describe("ExecSubmit", () => {
+describe("ExecRequest", () => {
   const decode = (fields: Record<string, unknown>) =>
-    S.decodeUnknownOption(ExecSubmit)({
-      command: "exec",
+    S.decodeUnknownOption(ExecRequest)({
       stage: "rfchat-staged",
       job: "rfchat-staged",
       task: null,
@@ -155,20 +152,6 @@ describe("ExecSubmit", () => {
     assert.equal(decode({ argv: [""] }), false);
     assert.equal(decode({ task: "migrate" }), true);
     assert.equal(decode({ task: "" }), false);
-  });
-
-  it("passes the front end's decoder, which refuses undeclared keys", () => {
-    const submit = {
-      _tag: "submit",
-      command: "exec",
-      stage: "rfchat-staged",
-      job: "rfchat-staged",
-      task: null,
-      argv: ["bin/rfchat", "rpc"],
-    };
-    assert.doesNotThrow(() => decodeRequest(submit));
-    assert.throws(() => decodeRequest({ ...submit, stage: "rfchat" }));
-    assert.throws(() => decodeRequest({ ...submit, env: { A: "b" } }));
   });
 });
 
@@ -207,7 +190,6 @@ describe("exec", () => {
       }),
     );
     const submit = {
-      command: "exec" as const,
       stage: "rfchat-staged",
       job: "rfchat-staged",
       task: null,

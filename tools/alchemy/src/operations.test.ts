@@ -11,7 +11,7 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as Operation from "./Operation.ts";
 import { operations } from "./operations.ts";
-import { PostgresForget } from "./PostgresForget.ts";
+import * as Postgres from "./PostgresOperations.ts";
 import { Operations } from "./queue/Operations.ts";
 import { under, type Paths } from "./queue/Paths.ts";
 import { JobCommandError, runJob } from "./queue/Run.ts";
@@ -91,7 +91,7 @@ describe("postgres-forget through the registry", () => {
     await withFrontEnd(operations, (paths, started) =>
       Effect.gen(function* () {
         const [command, args] = viaStdio(paths);
-        const id = yield* submitOperation(PostgresForget, { major: 16 }, command, args);
+        const id = yield* submitOperation(Postgres.Forget, { major: 16 }, command, args);
         const job = yield* (yield* Store).load(id);
         assert.ok(job._tag === "Registered");
         assert.deepEqual(
@@ -138,7 +138,7 @@ describe("postgres-forget through the registry", () => {
       Effect.gen(function* () {
         const [command, args] = viaStdio(paths);
         const error = yield* Effect.flip(
-          submitOperation(PostgresForget, { major: 16 }, command, args),
+          submitOperation(Postgres.Forget, { major: 16 }, command, args),
         );
         assert.equal(error._tag, "OpsError");
         assert.match(error.message, /older than ops.*ops switch <commit>/);
@@ -183,7 +183,7 @@ describe("the runner's operation list and the ops check", () => {
   });
 
   it("answers each registered operation's name and payload keys", async () => {
-    await withFrontEnd([PostgresForget, Older], (paths) =>
+    await withFrontEnd([Postgres.Forget, Older], (paths) =>
       Effect.gen(function* () {
         const client = yield* rpcClient(Operation.Listing, ...viaStdio(paths));
         assert.deepEqual(yield* client.operations(), [
@@ -223,9 +223,9 @@ describe("the runner's operation list and the ops check", () => {
     // so the list call reaches a tag it has no handler for.
     const root = mkdtempSync(join(tmpdir(), "alchemy-operations-"));
     const paths = under(root);
-    const group = RpcGroup.make(PostgresForget.rpc);
+    const group = RpcGroup.make(Postgres.Forget.rpc);
     const server = RpcServer.layer(group).pipe(
-      Layer.provide(group.toLayerHandler(PostgresForget.name, () => Effect.succeed(1))),
+      Layer.provide(group.toLayerHandler(Postgres.Forget.name, () => Effect.succeed(1))),
       Layer.provide(RpcServer.layerProtocolSocketServer),
       Layer.provide(BunSocketServer.layer({ path: paths.rpcSocket })),
       Layer.provide(RpcSerialization.layerNdjson),
@@ -235,7 +235,7 @@ describe("the runner's operation list and the ops check", () => {
         Effect.gen(function* () {
           yield* Layer.build(server);
           return yield* Effect.flip(
-            submitOperation(PostgresForget, { major: 16 }, ...viaStdio(paths)),
+            submitOperation(Postgres.Forget, { major: 16 }, ...viaStdio(paths)),
           );
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       );

@@ -5,7 +5,6 @@
 import { Effect, Match, Option, Schema as S } from "effect";
 import { BuildMemoryMB } from "../BuildLimits.ts";
 import type { Operation } from "../Operation.ts";
-import { isPlatformStage } from "../Workload.ts";
 import { JobState } from "./Kinds.ts";
 
 /**
@@ -37,66 +36,6 @@ export const RollbackSubmit = S.Struct({
   deploymentId: S.Number.check(S.isInt(), S.isGreaterThan(0)),
 });
 export type RollbackSubmit = typeof RollbackSubmit.Type;
-
-/*
- * Stageless jobs: host commands that run as jobs because only the runner user can read
- * Alchemy state, the deployment record and the controller Nomad token. Taking turns with
- * deploys means a read never sees a deploy half done. None of them changes a stage.
- */
-
-/** state list [path] | state read <path>: Alchemy's state store. */
-export const StateListSubmit = S.Struct({
-  command: S.Literals(["state"]),
-  verb: S.Literals(["list"]),
-  path: S.NullOr(S.NonEmptyString),
-});
-export const StateReadSubmit = S.Struct({
-  command: S.Literals(["state"]),
-  verb: S.Literals(["read"]),
-  path: S.NonEmptyString,
-});
-
-/** deployment: list recorded deployments for one app name. */
-export const DeploymentSubmit = S.Struct({
-  command: S.Literals(["deployment"]),
-  name: S.NonEmptyString,
-});
-
-/** status: each service's newest Nomad allocations. */
-export const StatusSubmit = S.Struct({
-  command: S.Literals(["status"]),
-  name: S.NonEmptyString,
-});
-
-/**
- * stage-image: the image a staged instance runs. `stable` fails unless every staged job is
- * deployed.
- */
-export const StageImageSubmit = S.Struct({
-  command: S.Literals(["stage-image"]),
-  name: S.NonEmptyString,
-  stable: S.Boolean,
-});
-
-/** place-queued: ask Nomad to place every job with queued allocations again. */
-export const PlaceQueuedSubmit = S.Struct({
-  command: S.Literals(["place-queued"]),
-});
-
-/** The most bytes of SQL one db-query job carries; the job row stores it. */
-export const maxQueryBytes = 64 * 1024;
-
-/**
- * db-query: one SQL statement against a database of a deployed stage, read-only
- * (src/DbQuery.ts). `database` is null when the stage declares exactly one.
- */
-export const DbQuerySubmit = S.Struct({
-  command: S.Literals(["db-query"]),
-  stage: S.NonEmptyString,
-  database: S.NullOr(S.NonEmptyString),
-  sql: S.NonEmptyString.check(S.isMaxLength(maxQueryBytes)),
-});
-export type DbQuerySubmit = typeof DbQuerySubmit.Type;
 
 /** The most bytes of one exported tree the front end accepts. */
 export const maxBuildBytes = 1024 * 1024 * 1024;
@@ -131,80 +70,12 @@ export const ReconcileSubmit = S.Struct({
 });
 export type ReconcileSubmit = typeof ReconcileSubmit.Type;
 
-/**
- * retire: empty the host volumes of an app whose jobs `destroy` removed, then forget its
- * deployment records (src/Retire.ts). It names the app only; the runner takes the volumes from
- * the app's recorded cartridge. The pattern is an app name's, which no platform stage has.
- */
-export const RetireSubmit = S.Struct({
-  command: S.Literals(["retire"]),
-  app: S.String.check(
-    S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
-    S.makeFilter((app) => (isPlatformStage(app) ? "names a platform stage" : undefined)),
-  ),
-});
-export type RetireSubmit = typeof RetireSubmit.Type;
-
-/**
- * postgres-upgrade: move every database to the Postgres major that platform/data/postgres.json
- * names (src/PostgresUpgrade.ts). The request names nothing: the setting in the runner's own
- * checkout decides the target.
- */
-export const PostgresUpgradeSubmit = S.Struct({ command: S.Literals(["postgres-upgrade"]) });
-export type PostgresUpgradeSubmit = typeof PostgresUpgradeSubmit.Type;
-
-/** The most argv words, and characters in all, one exec job carries; the job row stores them. */
-export const maxExecWords = 64;
-export const maxExecChars = 16 * 1024;
-
-/**
- * exec: run one command once in the task image of a staged stage's Nomad job, with that job's
- * environment and secrets (src/StagedExec.ts). `stage` is `<app>-staged`: a live stage or a
- * platform stage cannot be named. `job` is that stage's Nomad job, such as `rfchat-staged`.
- * `argv` is never run through a shell.
- */
-export const ExecSubmit = S.Struct({
-  command: S.Literals(["exec"]),
-  stage: S.String.check(
-    S.isPattern(/^[a-z][a-z0-9-]{0,62}$/),
-    S.makeFilter((stage) =>
-      !stage.endsWith("-staged") || isPlatformStage(stage)
-        ? "is not an app's -staged stage"
-        : undefined,
-    ),
-  ),
-  job: S.NonEmptyString,
-  /** Which task of the job to clone; null means `server`. */
-  task: S.NullOr(S.NonEmptyString),
-  argv: S.Array(S.NonEmptyString).check(
-    S.isMinLength(1),
-    S.isMaxLength(maxExecWords),
-    S.makeFilter((argv) => (argv.join("").length > maxExecChars ? "is too long" : undefined)),
-  ),
-});
-export type ExecSubmit = typeof ExecSubmit.Type;
-
-export const StagelessSubmit = S.Union([
-  StateListSubmit,
-  StateReadSubmit,
-  DeploymentSubmit,
-  StatusSubmit,
-  StageImageSubmit,
-  PlaceQueuedSubmit,
-  BuildSubmit,
-  ReconcileSubmit,
-  RetireSubmit,
-  PostgresUpgradeSubmit,
-  ExecSubmit,
-  DbQuerySubmit,
-]);
-export type StagelessSubmit = typeof StagelessSubmit.Type;
-
 export const JobSubmit = S.Union([
   StageSubmit,
   DeploySubmit,
   RollbackSubmit,
-  ...StagelessSubmit.members,
+  BuildSubmit,
+  ReconcileSubmit,
 ]);
 export type JobSubmit = typeof JobSubmit.Type;
 
@@ -268,25 +139,11 @@ export const subject = (submit: JobSubmit): string | null => {
     case "drift":
       return submit.stage;
     case "rollback":
-    case "deployment":
-    case "status":
-    case "stage-image":
       return submit.name;
-    case "state":
-      return submit.path;
     case "reconcile":
-    case "db-query":
       return submit.stage;
     case "build":
       return submit.repository;
-    case "retire":
-      return submit.app;
-    case "postgres-upgrade":
-      return "postgres";
-    case "exec":
-      return submit.stage;
-    case "place-queued":
-      return null;
   }
 };
 

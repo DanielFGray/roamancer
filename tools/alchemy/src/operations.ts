@@ -3,7 +3,23 @@
  * read this list through `Operations` (queue/Operations.ts), which cli.ts provides. A new
  * operation is its own module and one line here.
  */
+import { DbQuery } from "./DbQuery.ts";
+import { State } from "./Deploy.ts";
 import type { Operation } from "./Operation.ts";
-import { PostgresForget } from "./PostgresForget.ts";
+import * as Postgres from "./PostgresOperations.ts";
+import * as StagelessJobs from "./queue/StagelessJobs.ts";
+import { Retire } from "./Retire.ts";
+import { Exec } from "./StagedExec.ts";
 
-export const operations: ReadonlyArray<Operation> = [PostgresForget];
+export const operations: ReadonlyArray<Operation> = [
+  State,
+  StagelessJobs.Deployment,
+  StagelessJobs.Status,
+  StagelessJobs.StageImage,
+  StagelessJobs.PlaceQueued,
+  DbQuery,
+  Exec,
+  Retire,
+  Postgres.Upgrade,
+  Postgres.Forget,
+];

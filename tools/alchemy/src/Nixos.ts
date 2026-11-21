@@ -9,6 +9,7 @@ import { Config, Console, Effect, FileSystem, Option, Path, Schema as S, Stdio }
 import { Prompt } from "effect/cli";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
+import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Remote } from "./Remote.ts";
 import { Site } from "./Site.ts";
 
@@ -58,7 +59,7 @@ export const rebuild = Effect.fn("Nixos.rebuild")(function* (
   );
   // A switch can add the host volume or memory a queued job waits for; Nomad does not retry
   // on its own.
-  yield* remote.run({ command: "place-queued" });
+  yield* remote.call(StagelessJobs.PlaceQueued, {});
 });
 
 /**
