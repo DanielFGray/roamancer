@@ -32,6 +32,7 @@ import { Builder, type BuildImage } from "./Builder.ts";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
+import { type FakeHost, fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
 import {
   commands as signoffCommands,
   deployPushes,
@@ -126,8 +127,9 @@ describe("deployPushes", () => {
 describe("ops signoff", () => {
   const signoff = signoffCommands[0]!;
   const run = (...args: Array<string>) => Command.runWith(signoff, { version: "test" })(args);
-  const sent = (log: ReadonlyArray<string>) =>
-    log.some((line) => line.endsWith("alchemy-runner signoff"));
+  /** Whether the program recorded a signoff on the fake front end. */
+  const sent = (inputs: ReadonlyArray<string>) =>
+    inputs.some((input) => input.startsWith('{"operation":"signoff"'));
 
   it("verifies the committed tree, not the working tree, and records it without the revision check", async () => {
     const repo = gitFixture('#!/bin/sh\ngrep -qx ok status.txt && echo "12 pass"\n');
@@ -136,7 +138,7 @@ describe("ops signoff", () => {
       const { error, log, inputs, consoleErrors } = await execute(run(repo));
       assert.equal(error, undefined);
       assert.ok(!log.some((line) => line.endsWith("alchemy-runner version")));
-      const record = JSON.parse(inputs.at(-1)!);
+      const record = JSON.parse(inputs.at(-1)!).payload;
       assert.equal(record.app, "signoff-probe");
       assert.equal(record.tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
       assert.equal(record.commit, git(repo, "rev-parse", "HEAD").trim());
@@ -171,10 +173,10 @@ describe("ops signoff", () => {
   it("records nothing when scripts/verify fails", async () => {
     const repo = gitFixture("#!/bin/sh\necho 1 fail\nexit 1\n");
     try {
-      const { error, log } = await execute(run(repo));
+      const { error, inputs } = await execute(run(repo));
       assert.ok(error instanceof OpsError);
       assert.match(error.message, /scripts\/verify exited 1/);
-      assert.ok(!sent(log));
+      assert.ok(!sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -205,7 +207,7 @@ describe("ops signoff", () => {
   it("does not record a signoff when the tree image build fails", async () => {
     const repo = gitFixture("#!/bin/sh\necho pass\n");
     try {
-      const { error, log, builds } = await execute(run(repo), { imageBuild: "fail" });
+      const { error, inputs, builds } = await execute(run(repo), { imageBuild: "fail" });
       assert.ok(error instanceof OpsError);
       assert.match(error.message, /build failed/);
       assert.deepEqual(builds, [
@@ -214,7 +216,7 @@ describe("ops signoff", () => {
           key: git(repo, "rev-parse", "HEAD^{tree}").trim(),
         },
       ]);
-      assert.ok(!sent(log));
+      assert.ok(!sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -223,7 +225,7 @@ describe("ops signoff", () => {
   it("builds the tree image from the verified archive, then records the signoff", async () => {
     const repo = gitFixture("#!/bin/sh\necho pass\n");
     try {
-      const { error, log, builds } = await execute(run(repo), { imageBuild: "build" });
+      const { error, inputs, builds } = await execute(run(repo), { imageBuild: "build" });
       assert.equal(error, undefined);
       assert.deepEqual(builds, [
         {
@@ -231,7 +233,7 @@ describe("ops signoff", () => {
           key: git(repo, "rev-parse", "HEAD^{tree}").trim(),
         },
       ]);
-      assert.ok(sent(log));
+      assert.ok(sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -240,11 +242,14 @@ describe("ops signoff", () => {
   it("records a signoff and skips the build when the tree image already exists", async () => {
     const repo = gitFixture("#!/bin/sh\necho pass\n");
     try {
-      const { error, log, builds, inputs } = await execute(run(repo));
+      const { error, builds, inputs } = await execute(run(repo));
       assert.equal(error, undefined);
       assert.deepEqual(builds, []);
-      assert.ok(sent(log));
-      assert.equal(JSON.parse(inputs.at(-1)!).tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+      assert.ok(sent(inputs));
+      assert.equal(
+        JSON.parse(inputs.at(-1)!).payload.tree,
+        git(repo, "rev-parse", "HEAD^{tree}").trim(),
+      );
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -253,10 +258,10 @@ describe("ops signoff", () => {
   it("does not build an image when verify fails", async () => {
     const repo = gitFixture("#!/bin/sh\nexit 1\n");
     try {
-      const { error, log, builds } = await execute(run(repo), { imageBuild: "fail" });
+      const { error, inputs, builds } = await execute(run(repo), { imageBuild: "fail" });
       assert.ok(error instanceof OpsError);
       assert.deepEqual(builds, []);
-      assert.ok(!sent(log));
+      assert.ok(!sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -265,7 +270,7 @@ describe("ops signoff", () => {
   it("refuses a fixable CRITICAL from the exported lockfile", async () => {
     const repo = gitFixture("#!/bin/sh\necho should-not-run\n", "vulnerable-fixture\n");
     try {
-      const { error, log, consoleErrors } = await execute(run(repo));
+      const { error, log, inputs, consoleErrors } = await execute(run(repo));
       assert.ok(error instanceof OpsError);
       assert.match(error.message, /left-pad 1\.0\.0 -> 1\.1\.0 \(CVE-2099-1234\)/);
       assert.ok(log.some((line) => line.includes("aquasec/trivy")));
@@ -274,7 +279,7 @@ describe("ops signoff", () => {
           String(line).includes("Trivy dependency scan: 1 HIGH vulnerabilities"),
         ),
       );
-      assert.ok(!sent(log));
+      assert.ok(!sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
@@ -284,9 +289,9 @@ describe("ops signoff", () => {
     for (const marker of ["null-results-fixture", "null-vulnerabilities-fixture"]) {
       const repo = gitFixture("#!/bin/sh\necho pass\n", `${marker}\n`);
       try {
-        const { error, log, consoleErrors } = await execute(run(repo));
+        const { error, inputs, consoleErrors } = await execute(run(repo));
         assert.equal(error, undefined, marker);
-        assert.ok(sent(log), marker);
+        assert.ok(sent(inputs), marker);
         assert.ok(
           consoleErrors.some((line) =>
             String(line).includes("Trivy dependency scan: 0 HIGH vulnerabilities"),
@@ -302,35 +307,34 @@ describe("ops signoff", () => {
   it("refuses an app without scripts/verify", async () => {
     const repo = gitFixture(undefined);
     try {
-      const { error, log } = await execute(run(repo));
+      const { error, inputs } = await execute(run(repo));
       assert.ok(error instanceof OpsError);
       assert.match(error.message, /no scripts\/verify/);
-      assert.ok(!sent(log));
+      assert.ok(!sent(inputs));
     } finally {
       rmSync(join(repo, ".."), { recursive: true, force: true });
     }
   });
 
   describe("pre-push", () => {
-    const push = (repo: string, signoffs: string | undefined) => {
+    const push = (repo: string, signoffs: ExecuteOptions["signoffs"]) => {
       const commit = git(repo, "rev-parse", "HEAD").trim();
       return execute(run("pre-push", "origin", "git@github.com:someone/probe.git", repo), {
         stdin: `refs/heads/main ${commit} refs/heads/main ${"0".repeat(40)}\n`,
         signoffs,
       });
     };
-    const row = (tree: string) =>
-      JSON.stringify([
-        {
-          id: 1,
-          app: "signoff-probe",
-          tree,
-          commit: "c",
-          summary: "",
-          logSha256: "",
-          createdAt: "",
-        },
-      ]);
+    const row = (tree: string) => [
+      {
+        id: 1,
+        app: "signoff-probe",
+        tree,
+        commit: "c",
+        summary: "",
+        logSha256: "",
+        createdAt: "",
+      },
+    ];
 
     it("refuses current SQL on main even with a develop signoff, but accepts that tree on develop", async () => {
       const repo = gitFixture("#!/bin/sh\necho pass\n");
@@ -349,7 +353,7 @@ describe("ops signoff", () => {
         assert.match(refused.error.message, /migrations\/current\.sql/);
         assert.match(refused.error.message, /migrations\/current\/1-current.sql/);
         assert.match(refused.error.message, /ops promote/);
-        assert.ok(!sent(refused.log));
+        assert.ok(!sent(refused.inputs));
         const staged = await execute(run("pre-push", "origin", "local", repo), {
           stdin: `refs/heads/develop ${commit} refs/heads/develop ${"0".repeat(40)}\n`,
           signoffs,
@@ -397,10 +401,13 @@ describe("ops signoff", () => {
     it("verifies a tree with no signoff and records it before the push", async () => {
       const repo = gitFixture("#!/bin/sh\necho 3 pass\n");
       try {
-        const { error, log, inputs } = await push(repo, row("f".repeat(40)));
+        const { error, inputs } = await push(repo, row("f".repeat(40)));
         assert.equal(error, undefined);
-        assert.ok(sent(log));
-        assert.equal(JSON.parse(inputs.at(-1)!).tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+        assert.ok(sent(inputs));
+        assert.equal(
+          JSON.parse(inputs.at(-1)!).payload.tree,
+          git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        );
       } finally {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
@@ -409,10 +416,10 @@ describe("ops signoff", () => {
     it("refuses the push when verify fails on a tree with no signoff", async () => {
       const repo = gitFixture("#!/bin/sh\necho 1 fail\nexit 1\n");
       try {
-        const { error, log } = await push(repo, row("f".repeat(40)));
+        const { error, inputs } = await push(repo, row("f".repeat(40)));
         assert.ok(error instanceof OpsError);
         assert.match(error.message, /scripts\/verify exited 1/);
-        assert.ok(!sent(log));
+        assert.ok(!sent(inputs));
       } finally {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
@@ -421,9 +428,9 @@ describe("ops signoff", () => {
     it("lets the push through when the control host does not answer", async () => {
       const repo = gitFixture("#!/bin/sh\nexit 0\n");
       try {
-        const { error, log } = await push(repo, undefined);
+        const { error, inputs } = await push(repo, undefined);
         assert.equal(error, undefined);
-        assert.ok(!sent(log));
+        assert.ok(!sent(inputs));
       } finally {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
@@ -466,7 +473,10 @@ describe("ops promote", () => {
         );
         assert.equal(git(repo, "rev-parse", "HEAD^").trim(), source, "merge used a fast-forward");
         assert.equal(git(repo, "rev-parse", "develop").trim(), source);
-        assert.equal(JSON.parse(inputs.at(-1)!).tree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+        assert.equal(
+          JSON.parse(inputs.at(-1)!).payload.tree,
+          git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        );
         assert.equal(git(repo, "status", "--porcelain").trim(), "");
         assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
         assert.ok(consoleLines.some((line) => String(line).includes("push 'ctl' main")));
@@ -529,7 +539,7 @@ describe("ops promote", () => {
         if (failure === "branch") git(repo, "switch", "develop");
         const original = git(repo, "rev-parse", "main").trim();
         const before = readFileSync(join(repo, "status.txt"), "utf8");
-        const { error, log } = await execute(promote(repo));
+        const { error, inputs } = await execute(promote(repo));
         assert.ok(error instanceof OpsError, failure);
         const expected = {
           migration: /bun .*graphile-migrate commit exited 1/,
@@ -542,7 +552,7 @@ describe("ops promote", () => {
         assert.equal(git(repo, "rev-parse", "main").trim(), original);
         assert.equal(readFileSync(join(repo, "status.txt"), "utf8"), before);
         assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
-        assert.ok(!log.some((line) => line.endsWith("alchemy-runner signoff")));
+        assert.ok(!inputs.some((input) => input.startsWith('{"operation":"signoff"')));
       } finally {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
@@ -639,11 +649,11 @@ const git = (cwd: string, ...args: Array<string>) => {
  */
 /**
  * `stdin` is what the program reads on standard input. `signoffs` is the host's answer to
- * `alchemy-runner signoffs`; undefined means the host does not answer.
+ * `signoffs`; undefined means the host does not answer.
  */
 type ExecuteOptions = {
   readonly stdin?: string;
-  readonly signoffs?: string;
+  readonly signoffs?: FakeHost["signoffs"];
   /** No option: the image exists. "build": none exists, and the fake builds from the archive. */
   readonly imageBuild?: "fail" | "build";
 };
@@ -743,7 +753,7 @@ const handle = (code: number, stdout: string, all = stdout) =>
 const recordingSpawner = (
   log: Array<string>,
   inputs: Array<string>,
-  signoffs: string | undefined,
+  signoffs: FakeHost["signoffs"],
 ) =>
   Layer.succeed(
     Spawner.ChildProcessSpawner,
@@ -761,9 +771,8 @@ const recordingSpawner = (
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
         if (line.endsWith("alchemy-runner version")) return handle(0, "abc123\n");
-        if (line.endsWith("alchemy-runner signoff")) return handle(0, "1\n");
-        if (line.includes("alchemy-runner signoffs")) {
-          return signoffs === undefined ? handle(255, "") : handle(0, signoffs);
+        if (line.endsWith("alchemy-runner connect")) {
+          return yield* fakeFrontEnd(inputs, signoffs === undefined ? {} : { signoffs });
         }
         if (command.command === "docker" && line.includes("aquasec/trivy")) {
           const volume = args[args.indexOf("--volume") + 1]!;

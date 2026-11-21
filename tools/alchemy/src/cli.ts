@@ -17,12 +17,10 @@ import {
   FileSystem,
   Layer,
   Option,
-  Redacted,
   Stdio,
   Stream,
 } from "effect";
-import { Schema as S } from "effect";
-import { Argument, Command, Flag, Prompt } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import * as path from "node:path";
 import * as Repositories from "./Repositories.ts";
@@ -30,10 +28,9 @@ import * as Reconcile from "./Reconcile.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
 import { submitOperation } from "./Remote.ts";
 import { dial } from "./gate/Dial.ts";
-import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
-import { AlchemyFailed, requireSecrets } from "./Deploy.ts";
+import { AlchemyFailed } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
 import { operations } from "./operations.ts";
 import * as FleetApi from "./fleet/Api.ts";
@@ -41,18 +38,15 @@ import * as FleetServer from "./fleet/Server.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import * as NomadLive from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
-import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
+import { loopbackAddr } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
 import * as TaskLog from "./TaskLog.ts";
-import { request as queueRequest } from "./queue/Client.ts";
 import * as QueueConnect from "./queue/Connect.ts";
 import * as QueueFinished from "./queue/Finished.ts";
 import * as QueuePaths from "./queue/Paths.ts";
-import * as QueueProtocol from "./queue/Protocol.ts";
 import * as QueueRun from "./queue/Run.ts";
-import * as QueueSignoff from "./queue/Signoff.ts";
 import * as QueueServe from "./queue/Serve.ts";
-import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
+import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
@@ -123,54 +117,21 @@ const readOnlyNomad = (file: string) =>
 const makeCli = () =>
   Command.make("alchemy-runner").pipe(
     Command.withDescription(
-      "Submit Alchemy jobs, log in to OpenBao for them, set their KV secrets, and read the fleet's Nomad health and logs",
+      "The control host's side of ops: its rpc front end, job units, and the fleet's Nomad health and logs",
     ),
     Command.withSubcommands([
       wait,
       connect,
-      signoff,
-      signoffs,
       repository,
       version,
-      secret,
       logs,
       dash,
       fleet,
       queue,
       job,
-      image,
       reconcile,
     ]),
   );
-
-const signoff = Command.make(
-  "signoff",
-  {},
-  Effect.fn(function* () {
-    const stdio = yield* Stdio.Stdio;
-    const text = yield* Stream.mkString(Stream.decodeText(stdio.stdin));
-    const id = yield* QueueSignoff.recordSignoff(text, QueuePaths.production.socket).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
-    );
-    yield* Console.log(id);
-  }),
-).pipe(
-  Command.withDescription(
-    "Store one local-test signoff from a JSON request on stdin; print its id",
-  ),
-);
-
-const signoffs = Command.make(
-  "signoffs",
-  {
-    app: Argument.String("app").pipe(Argument.withDescription("The cartridge name to list")),
-  },
-  Effect.fn(function* ({ app }) {
-    yield* QueueSignoff.printSignoffs(app, QueuePaths.production.socket).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
-    );
-  }),
-).pipe(Command.withDescription("Print an app's stored signoffs as JSON, newest first"));
 
 const repository = Command.make(
   "repository",
@@ -214,7 +175,9 @@ const wait = Command.make(
     id: Argument.Int("id").pipe(Argument.withDescription("The job id `submit` printed")),
   },
   Effect.fn(function* ({ id }) {
-    const failure = yield* QueueSubmit.waitJob(id, QueuePaths.production.socket).pipe(Effect.flip);
+    const failure = yield* QueueSubmit.waitJob(id, QueuePaths.production.rpcSocket).pipe(
+      Effect.flip,
+    );
     if (failure._tag === "SubmitExit") return yield* new AlchemyFailed({ code: failure.code });
     return yield* new CliError({ message: failure.message });
   }),
@@ -222,41 +185,6 @@ const wait = Command.make(
   Command.withDescription(
     "Stream a job's output until it ends and exit with its code; interrupt cancels a queued job",
   ),
-);
-
-/** Send the image request to the runner socket and fail on its error answer. */
-const imageRequest = Effect.fn("imageRequest")(function* (
-  request: typeof QueueProtocol.FindImage.Type,
-) {
-  const answer = yield* queueRequest(QueuePaths.production.socket, request).pipe(
-    Effect.mapError((error) => new CliError({ message: error.message })),
-  );
-  if (answer._tag === "error") return yield* new CliError({ message: answer.message });
-  return answer;
-});
-
-const imageFind = Command.make(
-  "find",
-  {
-    repository: Argument.String("repository"),
-    key: Argument.String("key").pipe(Argument.withDescription("The image key, a git tree hash")),
-  },
-  Effect.fn(function* ({ repository, key }) {
-    const request = yield* S.decodeUnknownEffect(QueueProtocol.FindImage)({
-      _tag: "findImage",
-      repository,
-      key,
-    }).pipe(Effect.mapError((error) => new CliError({ message: `image find: ${error.message}` })));
-    const answer = yield* imageRequest(request);
-    if (answer._tag === "imageFound" && answer.digest !== null) yield* Console.log(answer.digest);
-  }),
-).pipe(
-  Command.withDescription("Print the digest recorded for an image key; nothing when there is none"),
-);
-
-const image = Command.make("image").pipe(
-  Command.withDescription("Find the image each tree of an app was built as"),
-  Command.withSubcommands([imageFind]),
 );
 
 const version = Command.make(
@@ -272,80 +200,6 @@ const version = Command.make(
     yield* Console.log(revision.value);
   }),
 ).pipe(Command.withDescription("Print the roamancer commit this runner was built from"));
-
-/** The KV references `ops secret list` and `check` send; the host never reads the cartridge. */
-const references = Argument.String("references").pipe(
-  Argument.withDescription("A JSON object: each KV v2 path and the keys the cartridge reads there"),
-);
-
-const secretList = Command.make(
-  "list",
-  { references },
-  Effect.fn(function* ({ references }) {
-    const referenced = yield* decodeReferences(references);
-    const stored = yield* frontEndKeys(referenced);
-    yield* Console.log(
-      [...referenced]
-        .map(([kvPath, keys]) => {
-          const present = stored.get(kvPath) ?? [];
-          return [
-            kvPath,
-            ...keys.map((key) => `  ${present.includes(key) ? "set    " : "MISSING"} ${key}`),
-            ...present.filter((key) => !keys.includes(key)).map((key) => `  unused  ${key}`),
-          ].join("\n");
-        })
-        .join("\n"),
-    );
-  }),
-).pipe(Command.withDescription("Show which referenced secrets are set; never prints values"));
-
-const secretCheck = Command.make(
-  "check",
-  {
-    name: Argument.String("name").pipe(Argument.withDescription("The cartridge's name")),
-    references,
-  },
-  Effect.fn(function* ({ name, references }) {
-    const referenced = yield* decodeReferences(references);
-    yield* requireSecrets(name, referenced, yield* frontEndKeys(referenced));
-  }),
-).pipe(Command.withDescription("Fail when a referenced secret is not set"));
-
-const secretSet = Command.make(
-  "set",
-  {
-    path: Argument.String("path").pipe(
-      Argument.withDescription("The KV v2 path, such as secret/data/giglist"),
-    ),
-    key: Argument.String("key").pipe(Argument.withDescription("The secret's key")),
-  },
-  Effect.fn(function* ({ path: kvPath, key }) {
-    const stdio = yield* Stdio.Stdio;
-    const value = (yield* stdio.stdinIsTerminal)
-      ? Redacted.value(
-          yield* Prompt.run(Prompt.Password({ message: `Value for ${kvPath} ${key}` })),
-        )
-      : pipedValue(yield* Stream.mkString(Stream.decodeText(stdio.stdin)));
-    if (value === "") return yield* new CliError({ message: `No value for ${key}.` });
-    const answer = yield* queueRequest(QueuePaths.production.socket, {
-      _tag: "setSecret",
-      path: kvPath,
-      key,
-      value,
-    }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-    if (answer._tag === "error") return yield* new CliError({ message: answer.message });
-    yield* Console.log(`Set ${key} at ${kvPath}. Running tasks restart with the new value.`);
-  }),
-).pipe(
-  Command.withDescription(
-    "Store one secret with the ops login token; the value is typed, or piped on stdin",
-  ),
-);
-
-const secret = Command.make("secret").pipe(
-  Command.withDescription("List, check and set KV secrets with the ops login token"),
-  Command.withSubcommands([secretList, secretCheck, secretSet]),
-);
 
 const logs = Command.make(
   "logs",
@@ -453,42 +307,33 @@ const queueStoreLayer = (filename: string) =>
   storeLayer(filename).pipe(Layer.provide(Operations.layer(operations)));
 
 const queueLayer = (paths: typeof QueuePaths.production) =>
-  Layer.mergeAll(
-    QueueServe.layerServer(paths),
-    QueueServe.layerRpcServer(paths),
-    kvSecretsLayer,
-  ).pipe(
+  Layer.mergeAll(QueueServe.layerRpcServer(paths)).pipe(
     Layer.provideMerge(
-      Layer.mergeAll(storeLayer(paths.database), QueueUnits.layer, Spool.layer(paths)),
+      Layer.mergeAll(
+        storeLayer(paths.database),
+        QueueUnits.layer,
+        Spool.layer(paths),
+        LoginToken.layer(paths),
+        KvSecrets.layer,
+      ),
     ),
     // The rpc server and the store both read the registry.
     Layer.provideMerge(Operations.layer(operations)),
     Layer.provideMerge(BunServices.layer),
   );
 
-/** The front end's secret reads and writes, each with the token it is given and nothing else. */
-const kvSecretsLayer = Layer.succeed(KvSecrets, {
-  write: (token, path, key, value) =>
-    Effect.flatMap(OpenBao, (bao) => bao.writeKvKey(path, key, value)).pipe(
-      Effect.provide(layerWithToken(token)),
-    ),
-  keys: (token, path) =>
-    Effect.flatMap(OpenBao, (bao) => bao.readKvKeys(path)).pipe(
-      Effect.map(Option.getOrElse((): ReadonlyArray<string> => [])),
-      Effect.provide(layerWithToken(token)),
-    ),
-});
-
 const queueServe = Command.make(
   "serve",
   {},
   Effect.fn(function* () {
-    yield* QueueServe.serve(QueuePaths.production).pipe(
+    yield* QueueServe.serve.pipe(
       Effect.mapError((error) => new CliError({ message: error.message })),
       Effect.provide(queueLayer(QueuePaths.production)),
     );
   }),
-).pipe(Command.withDescription("Accept job submissions on the Alchemy submit socket"));
+).pipe(
+  Command.withDescription("Answer the rpc socket, recover interrupted jobs, and start queued ones"),
+);
 
 const queue = Command.make("queue").pipe(
   Command.withDescription("The durable job queue front end"),
@@ -562,35 +407,6 @@ export const executeQueuedJob =
         .start(job.payload, { id: job.id, env: jobEnv })
         .pipe(Effect.provide(host.services(jobEnv)), QueueRun.mapQueuedFailure);
     });
-
-/**
- * The key names stored at each referenced KV path, as the front end reads them with the
- * `ops login` token it holds; none where nothing is stored.
- */
-const frontEndKeys = Effect.fn("frontEndKeys")(function* (references: Cartridge.KvReferences) {
-  const answer = yield* queueRequest(QueuePaths.production.socket, {
-    _tag: "secretKeys",
-    paths: [...references.keys()],
-  }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-  if (answer._tag === "error") return yield* new CliError({ message: answer.message });
-  if (answer._tag !== "secretKeysListed") {
-    return yield* new CliError({
-      message: `the front end answered ${answer._tag}`,
-    });
-  }
-  return new Map(Object.entries(answer.stored));
-});
-
-const decodeReferences = (text: string) =>
-  S.decodeUnknownEffect(S.fromJsonString(S.Record(S.String, S.Array(S.String))))(text).pipe(
-    Effect.map((record): Cartridge.KvReferences => new Map(Object.entries(record))),
-    Effect.mapError(
-      () =>
-        new CliError({
-          message: `not a JSON object of KV paths and their keys: ${text}`,
-        }),
-    ),
-  );
 
 const reconcileEnqueue = Command.make(
   "enqueue",

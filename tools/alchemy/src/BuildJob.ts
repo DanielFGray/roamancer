@@ -12,7 +12,7 @@ import { taskEvents } from "./BatchRun.ts";
 import { BuildStore } from "./BuildStore.ts";
 import type { Evaluation } from "./Nomad.ts";
 import { Nomad } from "./Nomad.ts";
-import { ImageKey } from "./queue/Protocol.ts";
+import { ImageKey } from "./ReleaseImage.ts";
 import { Registry } from "./Registry.ts";
 import { Store } from "./queue/Store.ts";
 import * as TaskLog from "./TaskLog.ts";

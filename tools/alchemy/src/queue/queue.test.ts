@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import { spawnSync } from "node:child_process";
 import * as assert from "node:assert/strict";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,63 +26,43 @@ import {
   Option,
   Queue,
   Redacted,
-  Schedule,
   Schema as S,
   Sink,
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
 import * as SocketModule from "effect/socket/Socket";
-import { RpcGroup } from "effect/rpc";
+import { type Rpc, type RpcClient, RpcGroup } from "effect/rpc";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import { request } from "./Client.ts";
 import * as Build from "../BuildOperations.ts";
-import { rpcClient, stdioSocket, submitOperation, uploadBuild } from "../Remote.ts";
+import { stdioSocket, submitOperation, uploadBuild } from "../Remote.ts";
+import { rpcClient } from "../RpcConnection.ts";
 import { dial } from "../gate/Dial.ts";
 import { ReconcileStage } from "../ReconcileOperation.ts";
 import * as Stage from "../StageOperations.ts";
 import { finished } from "./Finished.ts";
 import { spoolFile, under, type Paths } from "./Paths.ts";
-import { decodeRequest } from "./Protocol.ts";
 import * as Mirror from "../Mirror.ts";
 import { runJob } from "./Run.ts";
-import { unitName } from "./Schema.ts";
 import { handOffToken } from "../gate/HandOff.ts";
-import { layerRpcServer, layerServer, recover, serve } from "./Serve.ts";
-import { KvSecrets, pipedValue } from "./Secrets.ts";
+import { layerRpcServer, recover, serve } from "./Serve.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
 import { operations } from "../operations.ts";
+import { Listing } from "../Operation.ts";
+import * as QueueOps from "../QueueOperations.ts";
+import * as Secret from "../SecretOperations.ts";
+import * as Signoffs from "../SignoffOperations.ts";
+import { frontEndLayer, recordingSecrets } from "../testing/frontEnd.ts";
 import { Operations } from "./Operations.ts";
-import { Spool } from "./Spool.ts";
-import { recordSignoff } from "./Signoff.ts";
 import { waitJob } from "./Submit.ts";
+import type { KvSecrets } from "./Secrets.ts";
 import { Units } from "./Units.ts";
 
 const tempRoot = (): { root: string; paths: Paths } => {
   const root = mkdtempSync(join(tmpdir(), "alchemy-queue-"));
   return { root, paths: under(root) };
 };
-
-/**
- * Send the request line and `bytes` raw bytes, then read the one response line. It bypasses
- * the client's encoder, which would drop keys the schema does not declare.
- */
-const send = (paths: Paths, header: object, bytes: Buffer = Buffer.alloc(0)) =>
-  new Promise<{ _tag: string; id?: number; message?: string }>((resolve, reject) => {
-    const sock = createConnection(paths.socket);
-    let raw = "";
-    sock.on("data", (chunk) => {
-      raw += chunk.toString("utf8");
-      if (raw.includes("\n")) {
-        sock.end();
-        resolve(JSON.parse(raw));
-      }
-    });
-    sock.on("error", reject);
-    sock.write(`${JSON.stringify(header)}\n`);
-    sock.write(bytes);
-  });
 
 /** Hand the runner token to the front end on its rpc socket, as the gate does. */
 const sendToken = (paths: Paths, value: string) =>
@@ -133,33 +112,42 @@ const fakeUnits = (options?: {
   };
 };
 
-const storeUnits = (paths: Paths, units: Layer.Layer<Units>) =>
-  Layer.mergeAll(storeLayer(paths.database), units, Spool.layer(paths)).pipe(
-    Layer.provideMerge(Operations.layer(operations)),
-    Layer.provideMerge(BunServices.layer),
+/** Run `use` with a client of `group` on the front end's rpc socket, as a host command does. */
+const onSocket = <Rpcs extends Rpc.Any, A, E>(
+  paths: Paths,
+  group: RpcGroup.RpcGroup<Rpcs>,
+  use: (client: RpcClient.RpcClient<Rpcs>) => Effect.Effect<A, E>,
+) =>
+  Effect.runPromise(
+    rpcClient(group, dial(paths.rpcSocket)).pipe(Effect.flatMap(use), Effect.scoped),
+  );
+
+/** The jobs the store holds, newest first. */
+const listJobs = (paths: Paths) =>
+  withStore(
+    paths,
+    fakeUnits().layer,
+    Effect.flatMap(Store, (store) => store.list()),
   );
 
 const withStore = <A, E>(
   paths: Paths,
   units: Layer.Layer<Units>,
   effect: Effect.Effect<A, E, Store | Units | FileSystemModule.FileSystem>,
-) => Effect.runPromise(effect.pipe(Effect.provide(storeUnits(paths, units))));
+) => Effect.runPromise(effect.pipe(Effect.provide(frontEndLayer(paths, { units }))));
 
 const runServe = async (
   paths: Paths,
   units: Layer.Layer<Units>,
-  secrets: Layer.Layer<KvSecrets> = recordingWriter().layer,
+  secrets: Layer.Layer<KvSecrets> = recordingSecrets().layer,
 ) => {
-  const program = serve(paths).pipe(
-    Effect.provide(layerServer(paths)),
+  const program = serve.pipe(
     Effect.provide(layerRpcServer(paths)),
-    Effect.provide(secrets),
-    Effect.provide(storeUnits(paths, units)),
-    Effect.provide(BunServices.layer),
+    Effect.provide(frontEndLayer(paths, { units, secrets })),
   );
   const fiber = Effect.runFork(program as Effect.Effect<void, unknown>);
   // Startup time varies; the client dials until the socket answers.
-  await Effect.runPromise(request(paths.socket, { _tag: "list" }));
+  await onSocket(paths, Listing, (client) => client.operations());
   return {
     stop: () => Effect.runPromise(Fiber.interrupt(fiber)),
   };
@@ -220,111 +208,6 @@ describe("queue store", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
-});
-
-describe("queue protocol", () => {
-  it("rejects invalid requests and free args", () => {
-    assert.throws(() => decodeRequest({ _tag: "submit" }));
-    assert.throws(() => decodeRequest({ _tag: "show", id: "nope" }));
-    assert.throws(() => decodeRequest({ _tag: "show", id: 1, args: ["-c", "evil.ts"] }));
-    assert.deepEqual(decodeRequest({ _tag: "list" }), { _tag: "list" });
-    assert.throws(() =>
-      decodeRequest({
-        _tag: "signoff",
-        app: "shop",
-        tree: "not-a-tree",
-        commit: "a".repeat(40),
-        summary: "ok",
-        logSha256: "b".repeat(64),
-      }),
-    );
-    const signoff = decodeRequest({
-      _tag: "signoff",
-      app: "shop",
-      tree: "a".repeat(40),
-      commit: "b".repeat(40),
-      summary: "ok",
-      logSha256: "c".repeat(64),
-    });
-    assert.equal(signoff._tag, "signoff");
-    assert.deepEqual(decodeRequest({ _tag: "signoffs", app: "shop" }), {
-      _tag: "signoffs",
-      app: "shop",
-    });
-  });
-});
-
-// ops may be newer than the runner; a key the runner does not declare must stop the request,
-// not be dropped so the request runs with an older meaning.
-describe("queue undeclared request keys", () => {
-  const signoff = {
-    _tag: "signoff",
-    app: "shop",
-    tree: "a".repeat(40),
-    commit: "b".repeat(40),
-    summary: "ok",
-    logSha256: "c".repeat(64),
-  };
-
-  it("the front end answers error and queues nothing", async () => {
-    const { root, paths } = tempRoot();
-    const server = await runServe(paths, fakeUnits().layer);
-    try {
-      const refused = await send(paths, { _tag: "show", id: 1, dryRun: true });
-      assert.equal(refused._tag, "error");
-      assert.match(refused.message ?? "", /dryRun/);
-      const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-      assert.deepEqual(listed, { _tag: "listed", jobs: [] });
-    } finally {
-      await server.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("waits for a front end that is not listening yet", async () => {
-    const root = mkdtempSync(join(tmpdir(), "alchemy-late-"));
-    const socketPath = join(root, "late.sock");
-    const server = createServer((connection) => {
-      connection.once("data", () => connection.end('{"_tag":"listed","jobs":[]}\n'));
-    });
-    const listening = delay(300).then(() => server.listen(socketPath));
-    try {
-      const listed = await Effect.runPromise(request(socketPath, { _tag: "list" }));
-      assert.deepEqual(listed, { _tag: "listed", jobs: [] });
-    } finally {
-      await listening;
-      server.close();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("fails at once on a socket the caller may not open", async () => {
-    if (process.getuid?.() === 0) return; // root opens any socket
-    const root = mkdtempSync(join(tmpdir(), "alchemy-closed-"));
-    const socketPath = join(root, "closed.sock");
-    const server = createServer();
-    server.listen(socketPath);
-    await once(server, "listening");
-    try {
-      chmodSync(socketPath, 0);
-      const started = Date.now();
-      const failed = await Effect.runPromise(Effect.flip(request(socketPath, { _tag: "list" })));
-      assert.match(failed.message, /cannot reach .*EACCES|cannot reach .*denied/i);
-      assert.doesNotMatch(failed.message, /retried/);
-      assert.ok(Date.now() - started < 5000);
-    } finally {
-      server.close();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("signoff refuses before it reaches the socket, and names ops switch", async () => {
-    const unreachable = join(tmpdir(), "no-such-socket");
-    const signedOff = await Effect.runPromise(
-      Effect.flip(recordSignoff(JSON.stringify({ ...signoff, verdict: "ok" }), unreachable)),
-    );
-    assert.match(signedOff.message, /verdict.*ops switch/s);
   });
 });
 
@@ -423,74 +306,35 @@ describe("queue signoffs", () => {
     }
   });
 
-  it("stores a signoff over the socket and lists newest first; malformed gets error", async () => {
+  it("stores a signoff over the socket and lists newest first; a malformed tree is refused", async () => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
+    const group = RpcGroup.make(Signoffs.Signoff.rpc, Signoffs.Signoffs.rpc);
     try {
-      const first = await Effect.runPromise(request(paths.socket, { _tag: "signoff", ...sample }));
-      assert.deepEqual(first, { _tag: "signedOff", id: 1 });
+      assert.equal(await onSocket(paths, group, (client) => client.signoff(sample)), 1);
       await delay(5);
-      const second = await Effect.runPromise(
-        request(paths.socket, {
-          _tag: "signoff",
-          ...sample,
-          summary: "second",
-        }),
+      const second = await onSocket(paths, group, (client) =>
+        client.signoff({ ...sample, summary: "second" }),
       );
-      assert.deepEqual(second, { _tag: "signedOff", id: 2 });
-
-      const listed = await Effect.runPromise(
-        request(paths.socket, { _tag: "signoffs", app: "shop" }),
+      assert.equal(second, 2);
+      const listed = await onSocket(paths, group, (client) => client.signoffs({ app: "shop" }));
+      assert.deepEqual(
+        listed.map((row) => row.summary),
+        ["second", "line one\nline two"],
       );
-      assert.equal(listed._tag, "signoffsListed");
-      if (listed._tag === "signoffsListed") {
-        assert.deepEqual(
-          listed.signoffs.map((row) => row.summary),
-          ["second", "line one\nline two"],
-        );
-      }
-
-      // Bypass the client encoder so the front end sees a malformed line and answers error.
-      const raw = await new Promise<string>((resolve, reject) => {
-        const sock = createConnection(paths.socket, () => {
-          sock.write(
-            `${JSON.stringify({
-              _tag: "signoff",
-              app: "shop",
-              tree: "short",
-              commit: sample.commit,
-              summary: "x",
-              logSha256: sample.logSha256,
-            })}\n`,
-          );
-        });
-        let buffer = "";
-        sock.on("data", (chunk) => {
-          buffer += chunk.toString();
-          if (buffer.includes("\n")) {
-            sock.end();
-            resolve(buffer.slice(0, buffer.indexOf("\n")));
-          }
-        });
-        sock.on("error", reject);
-      });
-      assert.equal(JSON.parse(raw)._tag, "error");
+      // The payload schema refuses a tree that is not a hash, before anything is stored.
+      assert.throws(() =>
+        S.decodeUnknownSync(Signoffs.Signoff.rpc.payloadSchema)({ ...sample, tree: "short" }),
+      );
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("refuses an image lookup whose key is not a hash, and has no request that records an image", () => {
-    assert.throws(() => decodeRequest({ _tag: "findImage", repository: "r/app", key: "HEAD" }));
-    // Only the runner's build job records an image, after the registry answered for it.
+  it("refuses an image lookup whose key is not a hash", () => {
     assert.throws(() =>
-      decodeRequest({
-        _tag: "recordImage",
-        repository: "r/app",
-        key: "a".repeat(40),
-        digest: `sha256:${"b".repeat(64)}`,
-      }),
+      S.decodeUnknownSync(Build.FindImage.rpc.payloadSchema)({ repository: "r/app", key: "HEAD" }),
     );
   });
 });
@@ -658,14 +502,14 @@ describe("queue socket", () => {
     // A process that exits without closing its server leaves the socket file, as a crash does.
     const killed = spawnSync(process.execPath, [
       "-e",
-      `require("node:net").createServer().listen(${JSON.stringify(paths.socket)}, () => process.exit(0))`,
+      `require("node:net").createServer().listen(${JSON.stringify(paths.rpcSocket)}, () => process.exit(0))`,
     ]);
     assert.equal(killed.status, 0);
-    assert.ok(existsSync(paths.socket));
+    assert.ok(existsSync(paths.rpcSocket));
     const server = await runServe(paths, fakeUnits().layer);
     try {
-      const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-      assert.equal(listed._tag, "listed");
+      const listed = await onSocket(paths, Listing, (client) => client.operations());
+      assert.ok(listed.length > 0);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -737,13 +581,7 @@ describe("queue socket", () => {
       assert.deepEqual([await submitPlan(paths), await submitPlan(paths)], [1, 2]);
       assert.deepEqual(fake.starts, [1]);
 
-      const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-      assert.equal(listed._tag, "listed");
-      if (listed._tag === "listed") assert.equal(listed.jobs.length, 2);
-
-      const shown = await Effect.runPromise(request(paths.socket, { _tag: "show", id: 1 }));
-      assert.equal(shown._tag, "shown");
-      if (shown._tag === "shown") assert.equal(shown.unit, unitName(1));
+      assert.equal((await listJobs(paths)).length, 2);
 
       await withStore(
         paths,
@@ -752,11 +590,14 @@ describe("queue socket", () => {
           yield* (yield* Store).claim(1, null);
         }),
       );
-      const refused = await Effect.runPromise(request(paths.socket, { _tag: "cancel", id: 1 }));
-      assert.equal(refused._tag, "error");
+      const cancel = RpcGroup.make(QueueOps.CancelJob.rpc);
+      const refused = await onSocket(paths, cancel, (client) =>
+        Effect.flip(client["cancel-job"]({ id: 1 })),
+      );
+      assert.equal(refused.message, "job 1 is running, not cancelable");
 
-      const canceled = await Effect.runPromise(request(paths.socket, { _tag: "cancel", id: 2 }));
-      assert.equal(canceled._tag, "canceled");
+      const canceled = await onSocket(paths, cancel, (client) => client["cancel-job"]({ id: 2 }));
+      assert.equal(canceled.state, "canceled");
 
       await sendToken(paths, "minted-token");
       assert.equal(readFileSync(paths.tokenFile, "utf8"), "minted-token");
@@ -773,25 +614,21 @@ describe("queue socket", () => {
       repository: "registry.cluster:5000/shop",
       key: "c".repeat(40),
     };
-    const find = () => Effect.runPromise(request(paths.socket, { _tag: "findImage", ...image }));
+    const find = (key = image.key) =>
+      onSocket(paths, RpcGroup.make(Build.FindImage.rpc), (client) =>
+        Effect.map(client["find-image"]({ ...image, key }), Option.getOrNull),
+      );
     try {
-      assert.deepEqual(await find(), { _tag: "imageFound", digest: null });
+      assert.equal(await find(), null);
       for (const digest of [`sha256:${"1".repeat(64)}`, `sha256:${"2".repeat(64)}`]) {
         await withStore(
           paths,
           fakeUnits().layer,
           Effect.flatMap(Store, (store) => store.recordImage({ ...image, digest })),
         );
-        assert.deepEqual(await find(), { _tag: "imageFound", digest });
+        assert.equal(await find(), digest);
       }
-      const other = await Effect.runPromise(
-        request(paths.socket, {
-          _tag: "findImage",
-          ...image,
-          key: "d".repeat(40),
-        }),
-      );
-      assert.deepEqual(other, { _tag: "imageFound", digest: null });
+      assert.equal(await find("d".repeat(40)), null);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -804,7 +641,9 @@ describe("queue socket", () => {
     const server = await runServe(paths, fake.layer);
     try {
       const id = await submitPlan(paths);
-      const waiting = Effect.runPromise(request(paths.socket, { _tag: "wait", id }));
+      const waiting = onSocket(paths, RpcGroup.make(QueueOps.WaitJob.rpc), (client) =>
+        client["wait-job"]({ id }),
+      );
       await delay(80);
       await withStore(
         paths,
@@ -816,12 +655,7 @@ describe("queue socket", () => {
         }),
       );
       const waited = await waiting;
-      assert.deepEqual(waited, {
-        _tag: "waited",
-        id,
-        state: "succeeded",
-        exitCode: 0,
-      });
+      assert.deepEqual([waited.id, waited.state, waited.exitCode], [id, "succeeded", 0]);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -866,18 +700,15 @@ describe("queue stop hook", () => {
       fake.active.delete(1);
       await Effect.runPromise(
         finished(1, paths).pipe(
-          Effect.provide(storeUnits(paths, fake.layer)),
+          Effect.provide(frontEndLayer(paths, { units: fake.layer })),
           Effect.provide(BunServices.layer),
         ),
       );
       assert.deepEqual(fake.starts, [1, 2]);
 
-      const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-      assert.equal(listed._tag, "listed");
-      if (listed._tag === "listed") {
-        assert.equal(listed.jobs.find((j) => j.id === 1)?.state, "failed");
-        assert.equal(listed.jobs.find((j) => j.id === 2)?.state, "starting");
-      }
+      const listed = await listJobs(paths);
+      assert.equal(listed.find((j) => j.id === 1)?.state, "failed");
+      assert.equal(listed.find((j) => j.id === 2)?.state, "starting");
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -904,7 +735,7 @@ describe("queue stop hook", () => {
       fake.active.delete(1);
       await Effect.runPromise(
         finished(1, paths).pipe(
-          Effect.provide(storeUnits(paths, fake.layer)),
+          Effect.provide(frontEndLayer(paths, { units: fake.layer })),
           Effect.provide(BunServices.layer),
           Effect.provide(
             ConfigProvider.layer(ConfigProvider.fromEnvRecord({ SERVICE_RESULT: "signal" })),
@@ -912,12 +743,9 @@ describe("queue stop hook", () => {
         ),
       );
 
-      const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-      assert.equal(listed._tag, "listed");
-      if (listed._tag === "listed") {
-        assert.equal(listed.jobs.find((j) => j.id === 1)?.state, "interrupted");
-        assert.equal(listed.jobs.find((j) => j.id === 2)?.state, "starting");
-      }
+      const listed = await listJobs(paths);
+      assert.equal(listed.find((j) => j.id === 1)?.state, "interrupted");
+      assert.equal(listed.find((j) => j.id === 2)?.state, "starting");
       assert.deepEqual(fake.starts, [1, 2]);
     } finally {
       await server.stop();
@@ -928,7 +756,7 @@ describe("queue stop hook", () => {
   it("failed next from finished is a warning, not a failure", async () => {
     const { root, paths } = tempRoot();
     // A front end that hangs up without an answer; a missing one would be dialled for 30 s.
-    const hangUp = createServer((connection) => connection.destroy()).listen(paths.socket);
+    const hangUp = createServer((connection) => connection.destroy()).listen(paths.rpcSocket);
     await once(hangUp, "listening");
     try {
       await withStore(
@@ -1249,20 +1077,13 @@ describe("queue lazy decode of stored rows", () => {
       });
       const server = await runServe(paths, fakeUnits().layer);
       try {
-        const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
-        assert.equal(listed._tag, "listed");
-        if (listed._tag === "listed") {
-          assert.deepEqual(
-            listed.jobs.map((job) => [job.id, job.command, job.subject]),
-            [
-              [2, "plan", null],
-              [1, "retired-op", null],
-            ],
-          );
-        }
-        const shown = await Effect.runPromise(request(paths.socket, { _tag: "show", id: 1 }));
-        assert.equal(shown._tag, "shown");
-        if (shown._tag === "shown") assert.equal(shown.job.command, "retired-op");
+        assert.deepEqual(
+          (await listJobs(paths)).map((job) => [job.id, job.command, job.subject]),
+          [
+            [2, "plan", null],
+            [1, "retired-op", null],
+          ],
+        );
       } finally {
         await server.stop();
       }
@@ -1610,17 +1431,14 @@ describe("queue wait client", () => {
     try {
       const id = await submitPlan(paths);
       const running = Effect.runPromise(
-        waitJob(id, paths.socket).pipe(
+        waitJob(id, paths.rpcSocket).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
           Effect.flip,
         ) as Effect.Effect<{ readonly _tag: string; readonly code?: number }, never>,
       );
-      await Effect.runPromise(
-        request(paths.socket, { _tag: "show", id: 1 }).pipe(
-          Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 200 }),
-        ),
-      );
+      // Time for the wait to reach the front end.
+      await delay(300);
       await withStore(
         paths,
         fake.layer,
@@ -1660,20 +1478,15 @@ describe("queue wait client", () => {
       );
       const id = await submitPlan(paths, "other");
       const fiber = Effect.runFork(
-        waitJob(id, paths.socket).pipe(
+        waitJob(id, paths.rpcSocket).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
         ) as Effect.Effect<never, unknown>,
       );
-      await Effect.runPromise(
-        request(paths.socket, { _tag: "show", id: 2 }).pipe(
-          Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 200 }),
-        ),
-      );
+      // Time for the wait to reach the front end, so the interrupt cancels it.
+      await delay(300);
       await Effect.runPromise(Fiber.interrupt(fiber));
-      const shown = await Effect.runPromise(request(paths.socket, { _tag: "show", id: 2 }));
-      assert.equal(shown._tag, "shown");
-      if (shown._tag === "shown") assert.equal(shown.job.state, "canceled");
+      assert.equal((await listJobs(paths)).find((job) => job.id === 2)?.state, "canceled");
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
@@ -2082,59 +1895,25 @@ describe("queue reconcile jobs", () => {
   });
 });
 
-/**
- * A secret store that records each write and the token it was given, stores nothing, and
- * answers each key read from `stored`, with the token it was given as the last key.
- */
-const recordingWriter = (stored: Record<string, ReadonlyArray<string>> = {}) => {
-  const writes: Array<{
-    token: string;
-    path: string;
-    key: string;
-    value: string;
-  }> = [];
-  const layer = Layer.succeed(KvSecrets, {
-    write: (token, path, key, value) =>
-      Effect.sync(() => {
-        writes.push({
-          token: Redacted.value(token),
-          path,
-          key,
-          value: Redacted.value(value),
-        });
-      }),
-    keys: (token, path) => Effect.succeed([...(stored[path] ?? []), Redacted.value(token)]),
-  });
-  return { writes, layer };
-};
-
 describe("secret keys on the socket", () => {
   it("lists key names with the stored login token, and refuses until there is one", async () => {
     const { root, paths } = tempRoot();
     const server = await runServe(
       paths,
       fakeUnits().layer,
-      recordingWriter({ "secret/data/shop": ["api_key"] }).layer,
+      recordingSecrets({ "secret/data/shop": ["api_key"] }).layer,
     );
-    const keys = () =>
-      Effect.runPromise(
-        request(paths.socket, {
-          _tag: "secretKeys",
-          paths: ["secret/data/shop", "secret/data/b"],
-        }),
-      );
+    const group = RpcGroup.make(Secret.SecretKeys.rpc);
+    const request = { paths: ["secret/data/shop", "secret/data/b"] };
     try {
-      assert.deepEqual(await keys(), {
-        _tag: "error",
-        message: "run ops login",
-      });
+      const refused = await onSocket(paths, group, (client) =>
+        Effect.flip(client["secret-keys"](request)),
+      );
+      assert.equal(refused.message, "run ops login");
       await sendToken(paths, "minted-token");
-      assert.deepEqual(await keys(), {
-        _tag: "secretKeysListed",
-        stored: {
-          "secret/data/shop": ["api_key", "minted-token"],
-          "secret/data/b": ["minted-token"],
-        },
+      assert.deepEqual(await onSocket(paths, group, (client) => client["secret-keys"](request)), {
+        "secret/data/shop": ["api_key", "minted-token"],
+        "secret/data/b": ["minted-token"],
       });
     } finally {
       await server.stop();
@@ -2146,69 +1925,44 @@ describe("secret keys on the socket", () => {
 describe("secret set on the socket", () => {
   it("writes with the stored login token, and refuses until there is one", async () => {
     const { root, paths } = tempRoot();
-    const writer = recordingWriter();
+    const writer = recordingSecrets();
     const server = await runServe(paths, fakeUnits().layer, writer.layer);
+    const group = RpcGroup.make(Secret.SetSecret.rpc);
+    const payload = (path: string) => ({ path, key: "api_key", value: Redacted.make("v 1") });
     const set = (path = "secret/data/shop") =>
-      Effect.runPromise(
-        request(paths.socket, {
-          _tag: "setSecret",
-          path,
-          key: "api_key",
-          value: "v 1",
-        }),
-      );
+      onSocket(paths, group, (client) => client["set-secret"](payload(path)));
     // A platform stage's own secrets sit on the runner-owned mount.
     const platformPath = "platform/data/stages/platform-observability/openobserve";
     try {
-      assert.deepEqual(await set(), {
-        _tag: "error",
-        message: "run ops login",
-      });
+      const refused = await onSocket(paths, group, (client) =>
+        Effect.flip(client["set-secret"](payload("secret/data/shop"))),
+      );
+      assert.equal(refused.message, "run ops login");
       assert.deepEqual(writer.writes, []);
 
       await sendToken(paths, "minted-token");
-      assert.deepEqual(await set(), { _tag: "secretSet" });
-      assert.deepEqual(await set(platformPath), { _tag: "secretSet" });
+      await set();
+      await set(platformPath);
       assert.deepEqual(writer.writes, [
-        {
-          token: "minted-token",
-          path: "secret/data/shop",
-          key: "api_key",
-          value: "v 1",
-        },
-        {
-          token: "minted-token",
-          path: platformPath,
-          key: "api_key",
-          value: "v 1",
-        },
+        { token: "minted-token", path: "secret/data/shop", key: "api_key", value: "v 1" },
+        { token: "minted-token", path: platformPath, key: "api_key", value: "v 1" },
       ]);
       // The value is written at once, never queued.
-      assert.deepEqual(await Effect.runPromise(request(paths.socket, { _tag: "list" })), {
-        _tag: "listed",
-        jobs: [],
-      });
+      assert.deepEqual(await listJobs(paths), []);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("drops only the one trailing newline a pipe adds to a value", () => {
-    assert.equal(pipedValue("secret\n"), "secret");
-    assert.equal(pipedValue("secret\r\n"), "secret");
-    assert.equal(pipedValue(" secret \n\n"), " secret \n");
-  });
-
   it("accepts a GitHub mirror's deploy key, a multi-line value at a platform path", () => {
     const value =
       "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\nNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----";
-    const request = {
-      _tag: "setSecret",
+    const decoded = S.decodeUnknownSync(Secret.SetSecret.rpc.payloadSchema)({
       path: Mirror.keyPath("dfg-rocks"),
       key: Mirror.keyName,
-      value: pipedValue(`${value}\n`),
-    };
-    assert.deepEqual(decodeRequest(request), request);
+      value,
+    });
+    assert.equal(Redacted.value(decoded.value), value);
   });
 });

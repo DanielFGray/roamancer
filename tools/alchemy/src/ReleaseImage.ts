@@ -1,10 +1,14 @@
-import * as Option from "effect/Option";
+import { Option, Schema as S } from "effect";
+
+/** An image key: the git tree hash of the commit built, SHA-1 or SHA-256. */
+export const ImageKey = S.String.check(S.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+
+/** A registry's content digest of an image. */
+export const ImageDigest = S.String.check(S.isPattern(/^sha256:[0-9a-f]{64}$/));
 
 /** The digest of a tagged or digest-pinned image reference, when it is a well-formed sha256 digest. */
 export const imageDigest = (image: string): Option.Option<string> =>
-  Option.filter(Option.fromNullishOr(image.split("@")[1]), (digest) =>
-    /^sha256:[0-9a-f]{64}$/.test(digest),
-  );
+  Option.filter(Option.fromNullishOr(image.split("@")[1]), S.is(ImageDigest));
 
 /** The reference every service of a cartridge runs, with duplicates kept out. */
 export const serviceImages = (cartridge: {

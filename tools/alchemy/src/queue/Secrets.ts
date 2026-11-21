@@ -1,10 +1,31 @@
 /**
- * How the front end reads and writes secrets for `alchemy-runner secret`: with the `ops login`
- * runner token it holds, the one jobs use. While that token lasts, whoever can reach the submit
- * socket can set secrets and see which keys are set, as they can already deploy. No value
- * leaves OpenBao through a read: the front end answers with key names only.
+ * How the front end reads and writes secrets for the secret operations (SecretOperations.ts):
+ * with the `ops login` runner token it holds, the one jobs use. While that token lasts, whoever
+ * can reach the rpc socket can set secrets and see which keys are set, as they can already
+ * deploy. No value leaves OpenBao through a read: the front end answers with key names only.
  */
-import { Context, Effect, type Redacted } from "effect";
+import { Context, Effect, FileSystem, Layer, Option, Redacted } from "effect";
+import { layerWithToken, OpenBao } from "../OpenBao.ts";
+import type { LoginRequired } from "./Errors.ts";
+import type { Paths } from "./Paths.ts";
+import { readToken } from "./Run.ts";
+
+/** The `ops login` token the front end stored; fails with "run ops login" when there is none. */
+export class LoginToken extends Context.Service<
+  LoginToken,
+  { readonly read: Effect.Effect<Redacted.Redacted<string>, LoginRequired> }
+>()("queue/LoginToken") {
+  static readonly layer = (paths: Paths) =>
+    Layer.effect(
+      LoginToken,
+      Effect.map(FileSystem.FileSystem, (fs) => ({
+        read: readToken(paths).pipe(
+          Effect.map((token) => Redacted.make(token)),
+          Effect.provideService(FileSystem.FileSystem, fs),
+        ),
+      })),
+    );
+}
 
 export class KvSecrets extends Context.Service<
   KvSecrets,
@@ -22,10 +43,17 @@ export class KvSecrets extends Context.Service<
       path: string,
     ) => Effect.Effect<ReadonlyArray<string>, { readonly message: string }>;
   }
->()("queue/KvSecrets") {}
-
-/**
- * A secret's value as piped on stdin. One trailing newline is dropped, the one that `echo`,
- * `printf '%s\n'` or a file's last line adds; any other whitespace is part of the value.
- */
-export const pipedValue = (text: string) => text.replace(/\r?\n$/, "");
+>()("queue/KvSecrets") {
+  /** OpenBao's KV v2, read and written with the token each call is given and nothing else. */
+  static readonly layer = Layer.succeed(KvSecrets, {
+    write: (token, path, key, value) =>
+      Effect.flatMap(OpenBao, (bao) => bao.writeKvKey(path, key, value)).pipe(
+        Effect.provide(layerWithToken(token)),
+      ),
+    keys: (token, path) =>
+      Effect.flatMap(OpenBao, (bao) => bao.readKvKeys(path)).pipe(
+        Effect.map(Option.getOrElse((): ReadonlyArray<string> => [])),
+        Effect.provide(layerWithToken(token)),
+      ),
+  });
+}

@@ -1,7 +1,6 @@
 /**
- * One JSON-line request over a unix socket: the gate's client for the switch socket, and the
- * queue's for the submit socket until its requests move to rpc. It lives in the gate because
- * only `ops rebuild` installs the gate, and the gate's own requests use it.
+ * One JSON-line request over a unix socket: the gate's client for the switch socket. It lives
+ * in the gate because only `ops rebuild` installs the gate.
  */
 import { Effect, Schema as S } from "effect";
 import * as Socket from "effect/socket/Socket";

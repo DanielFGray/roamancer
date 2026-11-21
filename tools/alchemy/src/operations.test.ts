@@ -10,6 +10,7 @@ import {
   type FileSystem,
   Layer,
   Option,
+  Predicate,
   type Path,
   Schema as S,
   SchemaAST,
@@ -21,14 +22,15 @@ import { serialization } from "./gate/HandOff.ts";
 import * as Operation from "./Operation.ts";
 import { operations } from "./operations.ts";
 import * as Postgres from "./PostgresOperations.ts";
-import { Operations } from "./queue/Operations.ts";
-import { Spool } from "./queue/Spool.ts";
+import * as Secret from "./SecretOperations.ts";
 import { under, type Paths } from "./queue/Paths.ts";
 import { JobCommandError, runJob } from "./queue/Run.ts";
 import { layerRpcServer } from "./queue/Serve.ts";
-import { layer as storeLayer, Store } from "./queue/Store.ts";
+import { Store } from "./queue/Store.ts";
 import { Units } from "./queue/Units.ts";
-import { rpcClient, stdioSocket, submitOperation } from "./Remote.ts";
+import { stdioSocket, submitOperation } from "./Remote.ts";
+import { rpcClient } from "./RpcConnection.ts";
+import { frontEndLayer } from "./testing/frontEnd.ts";
 import { executeQueuedJob } from "./cli.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";
 import { unusedJobServices, unusedOpenBao } from "./testing/unused.ts";
@@ -57,10 +59,7 @@ const withFrontEnd = async <A, E>(
       isActive: () => Effect.succeed(false),
     }),
   );
-  const services = Layer.mergeAll(storeLayer(paths.database), units, Spool.layer(paths)).pipe(
-    Layer.provideMerge(Operations.layer(registry)),
-    Layer.provideMerge(BunServices.layer),
-  );
+  const services = frontEndLayer(paths, { units, registry });
   try {
     return await Effect.runPromise(
       Effect.scoped(
@@ -153,6 +152,33 @@ describe("the runner's operation list and the ops check", () => {
         .map((property) => `${operation.name}.${String(property.name)}`);
     });
     assert.deepEqual(offenders, []);
+  });
+
+  // RpcGroup keeps the last of two rpcs with one tag, so a duplicate would hide an operation.
+  it("registers each operation name once", () => {
+    const names = operations.map(({ name }) => name);
+    assert.deepEqual(
+      names.filter((name, index) => names.indexOf(name) !== index),
+      [],
+    );
+  });
+
+  // A job's payload is stored as a row and shown on the fleet page; a secret goes in a direct
+  // operation, which stores nothing.
+  it("stores no secret: no job payload holds a Redacted value", () => {
+    const redactedKeys = (operation: Operation.Registered) => {
+      const payload = SchemaAST.toType(operation.rpc.payloadSchema.ast);
+      return SchemaAST.isObjects(payload)
+        ? payload.propertySignatures
+            .filter(({ type }) => isRedacted(type))
+            .map(({ name }) => `${operation.name}.${String(name)}`)
+        : [];
+    };
+    assert.deepEqual(redactedKeys(Secret.SetSecret), ["set-secret.value"]);
+    assert.deepEqual(
+      operations.filter(({ executor }) => executor === "job").flatMap(redactedKeys),
+      [],
+    );
   });
 
   it("answers each registered operation's name and payload keys", async () => {
@@ -306,3 +332,9 @@ describe("a registered row run by the job runner", () => {
     assert.deepEqual([row.state, row.exitCode, ran.length], ["failed", 1, 0]);
   });
 });
+
+/** A Redacted schema, which Schema marks with its representation id. */
+const isRedacted = (ast: SchemaAST.AST) =>
+  SchemaAST.isDeclaration(ast) &&
+  Predicate.hasProperty(ast.annotations?.["representation"], "id") &&
+  ast.annotations["representation"].id === "effect/schema/Redacted";

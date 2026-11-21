@@ -5,9 +5,10 @@
 import { Console, Effect, Fiber, Option, Ref, Runtime, Schema as S, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { request } from "./Client.ts";
-import { QueueProtocolError } from "./Errors.ts";
-import { production } from "./Paths.ts";
+import { RpcGroup } from "effect/rpc";
+import { dial } from "../gate/Dial.ts";
+import { CancelJob, WaitJob } from "../QueueOperations.ts";
+import { rpcClient } from "../RpcConnection.ts";
 import { unitName } from "./Schema.ts";
 
 /** Process exit for a finished job; 1 when the terminal state has no exit code. */
@@ -77,21 +78,24 @@ const printJournal = (unit: string, cursor: Ref.Ref<Option.Option<string>>, foll
   );
 
 /**
- * Ask the front end to cancel job `id`. A running job refuses, so say how to follow it.
- * Runs as an interrupt finalizer: it cannot fail, and the interrupt still ends the process.
+ * Ask the front end to cancel job `id`, on a connection of its own: the wait's connection is
+ * closing. A running job refuses, so say how to follow it. Runs as an interrupt finalizer: it
+ * cannot fail, and the interrupt still ends the process.
  */
 const cancelOrFollow = (socketPath: string, id: number, unit: string) =>
-  request(socketPath, { _tag: "cancel", id }).pipe(
-    Effect.flatMap((response) =>
-      response._tag === "canceled"
-        ? Console.error(`job ${id} canceled.`)
-        : Console.error(
-            [
-              `job ${id} keeps running (cancel refused while running).`,
-              `Follow it with: journalctl _SYSTEMD_UNIT=${unit} -f -o cat`,
-            ].join("\n"),
-          ),
-    ),
+  rpcClient(RpcGroup.make(CancelJob.rpc), dial(socketPath)).pipe(
+    Effect.flatMap((client) => client["cancel-job"]({ id })),
+    Effect.matchEffect({
+      onSuccess: () => Console.error(`job ${id} canceled.`),
+      onFailure: (error) =>
+        Console.error(
+          [
+            `job ${id} keeps running (${error.message}).`,
+            `Follow it with: journalctl _SYSTEMD_UNIT=${unit} -f -o cat`,
+          ].join("\n"),
+        ),
+    }),
+    Effect.scoped,
     Effect.ignore,
   );
 
@@ -99,30 +103,18 @@ const cancelOrFollow = (socketPath: string, id: number, unit: string) =>
  * Follow job `id`'s unit journal until the job ends, then fail with SubmitExit carrying its
  * code. On interrupt (SIGINT), cancel the job when it has not started.
  */
-export const waitJob = Effect.fn("queue.waitJob")(function* (
-  id: number,
-  socketPath: string = production.socket,
-) {
+export const waitJob = Effect.fn("queue.waitJob")(function* (id: number, socketPath: string) {
   const unit = unitName(id);
 
   const cursor = yield* Ref.make(Option.none<string>());
   const journal = yield* Effect.forkDetach(printJournal(unit, cursor, true).pipe(Effect.ignore));
-  const waited = yield* request(socketPath, { _tag: "wait", id }).pipe(
+  const client = yield* rpcClient(RpcGroup.make(WaitJob.rpc), dial(socketPath));
+  const waited = yield* client["wait-job"]({ id }).pipe(
     Effect.onInterrupt(() => cancelOrFollow(socketPath, id, unit)),
     Effect.ensuring(Fiber.interrupt(journal)),
   );
   // The follower stops wherever it was; print the lines it had not reached.
   yield* printJournal(unit, cursor, false).pipe(Effect.ignore);
 
-  if (waited._tag === "error") {
-    return yield* new QueueProtocolError({ message: waited.message });
-  }
-  if (waited._tag !== "waited") {
-    return yield* new QueueProtocolError({
-      message: `unexpected response ${waited._tag}`,
-    });
-  }
-  return yield* new SubmitExit({
-    code: exitCodeOf(waited.state, waited.exitCode),
-  });
-});
+  return yield* new SubmitExit({ code: exitCodeOf(waited.state, waited.exitCode) });
+}, Effect.scoped);

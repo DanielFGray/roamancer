@@ -12,8 +12,8 @@ import { BuildMemoryMB } from "./BuildLimits.ts";
 import { runBuild, siteFromEnv } from "./BuildJob.ts";
 import * as Operation from "./Operation.ts";
 import { production, spoolFile } from "./queue/Paths.ts";
-import { ImageKey } from "./queue/Protocol.ts";
-import { Spool, SpoolId, UploadRefused, UploadSize } from "./queue/Spool.ts";
+import { ImageDigest, ImageKey } from "./ReleaseImage.ts";
+import { Spool, SpoolId, UploadSize } from "./queue/Spool.ts";
 import { tryStart } from "./queue/Starter.ts";
 import { Store } from "./queue/Store.ts";
 
@@ -67,7 +67,7 @@ export const Upload = Operation.direct(
       size: UploadSize,
     },
     success: UploadEvent,
-    error: UploadRefused,
+    error: Operation.Refused,
     stream: true,
   }),
   {
@@ -98,7 +98,7 @@ export const Upload = Operation.direct(
               Stream.fromEffect(queue),
             );
           }),
-        ).pipe(Stream.mapError(toRefused)),
+        ).pipe(Stream.mapError(Operation.refuse)),
       ),
   },
 );
@@ -107,7 +107,7 @@ export const Upload = Operation.direct(
 export const Chunk = Operation.direct(
   Rpc.make("build-chunk", {
     payload: { spool: SpoolId, offset: S.Int, bytes: S.Uint8Array },
-    error: UploadRefused,
+    error: Operation.Refused,
   }),
   {
     summary: "Write one chunk of an open upload",
@@ -115,7 +115,28 @@ export const Chunk = Operation.direct(
       group.toLayerHandler("build-chunk", ({ spool, offset, bytes }) =>
         Effect.gen(function* () {
           yield* (yield* Spool).append(spool, offset, bytes);
-        }).pipe(Effect.mapError(toRefused)),
+        }).pipe(Effect.mapError(Operation.refuse)),
+      ),
+  },
+);
+
+/**
+ * The digest the runner recorded for an image key, after its build job read it from the
+ * registry; none when no build recorded one.
+ */
+export const FindImage = Operation.direct(
+  Rpc.make("find-image", {
+    payload: { repository: S.NonEmptyString, key: ImageKey },
+    success: S.OptionFromNullOr(ImageDigest),
+    error: Operation.Refused,
+  }),
+  {
+    summary: "Read the digest recorded for an image key",
+    serve: (group) =>
+      group.toLayerHandler("find-image", (image) =>
+        Effect.flatMap(Store, (store) => store.findImage(image)).pipe(
+          Effect.mapError(Operation.refuse),
+        ),
       ),
   },
 );
@@ -135,9 +156,3 @@ const liveSpools = Effect.gen(function* () {
 });
 
 const decodeStored = S.decodeUnknownOption(S.fromJsonString(BuildRequest));
-
-/** The front end's own failures (its store, its disk) reach the client as a refused upload. */
-const toRefused = (error: { readonly _tag: string; readonly message: string }) =>
-  error._tag === "UploadRefused"
-    ? new UploadRefused({ message: error.message })
-    : new UploadRefused({ message: `the front end failed: ${error.message}` });

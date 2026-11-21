@@ -3,16 +3,14 @@ import * as assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, Layer, Redacted, type Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { rpcClient, stdioSocket } from "../Remote.ts";
+import { stdioSocket } from "../Remote.ts";
+import { rpcClient } from "../RpcConnection.ts";
 import { under, type Paths } from "../queue/Paths.ts";
 import { layerRpcServer } from "../queue/Serve.ts";
-import { layer as storeLayer } from "../queue/Store.ts";
-import { Operations } from "../queue/Operations.ts";
-import { Spool } from "../queue/Spool.ts";
 import { Units } from "../queue/Units.ts";
+import { frontEndLayer } from "../testing/frontEnd.ts";
 import { HandOff, handOffToken } from "./HandOff.ts";
 
 const stdioConnect = join(import.meta.dirname, "../testing/stdioConnect.ts");
@@ -36,14 +34,7 @@ const withServer = async <A>(
           yield* Layer.build(layerRpcServer(paths));
           return yield* use(paths);
         }),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(storeLayer(paths.database), idleUnits, Spool.layer(paths)).pipe(
-            Layer.provideMerge(Operations.layer([])),
-            Layer.provideMerge(BunServices.layer),
-          ),
-        ),
-      ),
+      ).pipe(Effect.provide(frontEndLayer(paths, { units: idleUnits, registry: [] }))),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

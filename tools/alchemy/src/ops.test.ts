@@ -17,7 +17,7 @@ import { TestConsole } from "effect/testing";
 import { ChildProcess } from "effect/process";
 import { Command, Prompt } from "effect/cli";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import { OpsError, quote, route } from "./Exec.ts";
+import { OpsError, route } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
 import { deployStage, forwarded } from "./Jobs.ts";
@@ -226,17 +226,27 @@ describe("repo mirror", () => {
     assert.equal(error, undefined);
     const at = (part: string) => log.findIndex((line) => line.includes(part));
     assert.ok(at("deploy-key add") > at("repos/o/shop/keys --jq"));
-    assert.ok(at("secret set 'platform/data/mirror/shop' 'privateKey'") > at("deploy-key add"));
-    assert.ok(at("--method DELETE repos/o/shop/keys/11") > at("secret set"));
+    // The key is stored over the rpc connection, between adding the new key and deleting the old.
+    const stored = log.indexOf("ssh ctl alchemy-runner connect", at("deploy-key add"));
+    assert.ok(stored > at("deploy-key add"));
+    assert.ok(at("--method DELETE repos/o/shop/keys/11") > stored);
     assert.ok(at("config remote.github.url 'git@github.com:o/shop.git'") > at("--method DELETE"));
-    assert.ok(inputs.includes("PRIVATE KEY\n"));
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        {
+          operation: "set-secret",
+          payload: { path: "platform/data/mirror/shop", key: "privateKey", value: "PRIVATE KEY\n" },
+        },
+      ],
+    );
     assert.ok(log.every((line) => !line.includes("PRIVATE")));
   });
 
   it("changes nothing without --yes when there is no terminal to ask on", async () => {
     const { log, error } = await execute(run(["shop", "o/shop"]), { output: reply });
     assert.match(String(error), /pass --yes/);
-    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|secret set|config remote/.test(line)));
+    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|connect|config remote/.test(line)));
   });
 
   it("refuses a repository on another host before it calls anything", async () => {
@@ -251,14 +261,30 @@ describe("secret", () => {
   const giglist = new URL("../examples/apps/giglist", import.meta.url).pathname;
   const run = (args: ReadonlyArray<string>) => Command.runWith(secret, { version: "test" })(args);
 
-  it("sends only KV paths and key names to the host, which asks for the token and value", async () => {
-    const { log, inputs } = await execute(run(["set", "session_secret", giglist]), {
-      terminal: true,
+  it("sends a piped value in the rpc payload without its trailing newline, never in argv", async () => {
+    const value = "-----BEGIN KEY-----\nline\n-----END KEY-----";
+    const { log, inputs, error } = await execute(run(["set", "session_secret", giglist]), {
+      stdin: `${value}\n`,
     });
-    assert.deepEqual(log, [
-      "ssh -t ctl 'alchemy-runner' 'secret' 'set' 'secret/data/giglist' 'session_secret'",
-    ]);
-    assert.deepEqual(inputs, []);
+    assert.equal(error, undefined);
+    assert.deepEqual(log, ["ssh ctl alchemy-runner connect"]);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        {
+          operation: "set-secret",
+          payload: { path: "secret/data/giglist", key: "session_secret", value },
+        },
+      ],
+    );
+  });
+
+  it("refuses an empty piped value before calling the host", async () => {
+    const { log, error } = await execute(run(["set", "session_secret", giglist]), {
+      stdin: "\n",
+    });
+    assert.ok(error instanceof OpsError);
+    assert.deepEqual(log, []);
   });
 
   it("refuses a key the cartridge does not reference before calling the host", async () => {
@@ -268,17 +294,23 @@ describe("secret", () => {
     assert.deepEqual(log, []);
   });
 
-  it("sends the cartridge's references for list and check", async () => {
-    const { log } = await execute(Effect.andThen(run(["list", giglist]), run(["check", giglist])));
-    const references = quote(
-      JSON.stringify({
-        "secret/data/giglist": ["session_secret", "cloudflare_email_api_token"],
-      }),
-    );
-    assert.deepEqual(log, [
-      `ssh ctl 'alchemy-runner' 'secret' 'list' ${references}`,
-      `ssh ctl 'alchemy-runner' 'secret' 'check' 'giglist' ${references}`,
+  it("reads key names from the host and checks them here", async () => {
+    const storedSecrets = { "secret/data/giglist": ["session_secret", "old_key"] };
+    const listed = await execute(run(["list", giglist]), { storedSecrets });
+    assert.equal(listed.error, undefined);
+    assert.deepEqual(listed.log, ["ssh ctl alchemy-runner connect"]);
+    assert.deepEqual(listed.printed, [
+      [
+        "secret/data/giglist",
+        "  set     session_secret",
+        "  MISSING cloudflare_email_api_token",
+        "  unused  old_key",
+      ].join("\n"),
     ]);
+
+    const checked = await execute(run(["check", giglist]), { storedSecrets });
+    assert.ok(checked.error instanceof OpsError);
+    assert.match(checked.error.message, /secret\/data\/giglist cloudflare_email_api_token/);
   });
 });
 
@@ -434,6 +466,10 @@ const execute = <A, E>(
     /** What a program prints; nothing by default. */
     readonly output?: (line: string) => string;
     readonly terminal?: boolean;
+    /** What the program reads on stdin when it is not a terminal. */
+    readonly stdin?: string;
+    /** The key names the fake front end holds at each KV path. */
+    readonly storedSecrets?: Record<string, ReadonlyArray<string>>;
     readonly env?: Record<string, string>;
     readonly extraFiles?: string;
   } = {},
@@ -455,7 +491,10 @@ const execute = <A, E>(
     const inputs: Array<string> = [];
     const environment = Layer.mergeAll(
       recordingSpawner(log, inputs, options),
-      Stdio.layerTest({ stdinIsTerminal: Effect.succeed(options.terminal ?? false) }),
+      Stdio.layerTest({
+        stdinIsTerminal: Effect.succeed(options.terminal ?? false),
+        stdin: Stream.make(new TextEncoder().encode(options.stdin ?? "")),
+      }),
       ConfigProvider.layer(
         ConfigProvider.fromEnvRecord({ OPS_SITE: site, HOME: home, ...options.env }),
       ),
@@ -468,7 +507,8 @@ const execute = <A, E>(
       ),
     );
     const messages = (yield* TestConsole.errorLines).map(String);
-    return { log, inputs, messages, site, home, error: Option.getOrUndefined(error) };
+    const printed = (yield* TestConsole.logLines).map(String);
+    return { log, inputs, messages, printed, site, home, error: Option.getOrUndefined(error) };
   }).pipe(
     Effect.scoped,
     Effect.provide(TestConsole.layer),
@@ -498,6 +538,7 @@ const recordingSpawner = (
   options: {
     readonly reply?: (line: string) => number;
     readonly output?: (line: string) => string;
+    readonly storedSecrets?: Record<string, ReadonlyArray<string>>;
   },
 ) =>
   Layer.succeed(
@@ -510,7 +551,9 @@ const recordingSpawner = (
         }
         const line = [command.command, ...command.args].join(" ");
         log.push(line);
-        if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs);
+        if (line.endsWith("alchemy-runner connect")) {
+          return yield* fakeFrontEnd(inputs, { secrets: options.storedSecrets ?? {} });
+        }
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
         return handle(options.reply?.(line) ?? 0, options.output?.(line) ?? "");

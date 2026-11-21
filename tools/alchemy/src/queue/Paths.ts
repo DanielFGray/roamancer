@@ -3,11 +3,10 @@
  */
 export type Paths = {
   readonly database: string;
-  readonly socket: string;
   /**
-   * The front end's rpc socket, beside the line protocol's. `alchemy-runner connect`
-   * joins ssh's stdio to it, and the gate sends the runner token on it. The front end binds
-   * both sockets, so both get the same group and mode from its unit.
+   * The front end's rpc socket. `alchemy-runner connect` joins ssh's stdio to it, the gate
+   * sends the runner token on it, and the host's own commands dial it. The front end binds it,
+   * so it gets its group and mode from the front end's unit.
    */
   readonly rpcSocket: string;
   readonly tokenFile: string;
@@ -25,7 +24,6 @@ export type Paths = {
 
 export const production: Paths = {
   database: "/var/lib/alchemy/queue.sqlite",
-  socket: "/run/alchemy/submit.sock",
   rpcSocket: "/run/alchemy/rpc.sock",
   tokenFile: "/run/alchemy/openbao.token",
   spool: "/var/lib/alchemy/builds",
@@ -36,7 +34,6 @@ export const production: Paths = {
 /** Paths rooted under `root` (a temp directory in tests). */
 export const under = (root: string): Paths => ({
   database: `${root}/queue.sqlite`,
-  socket: `${root}/submit.sock`,
   rpcSocket: `${root}/rpc.sock`,
   tokenFile: `${root}/openbao.token`,
   spool: `${root}/builds`,

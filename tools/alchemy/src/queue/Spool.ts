@@ -17,13 +17,9 @@ import {
   Schema as S,
   Semaphore,
 } from "effect";
+import { Refused } from "../Operation.ts";
 import { maxBuildBytes } from "./Schema.ts";
 import { spoolFile, type Paths } from "./Paths.ts";
-
-/** The front end refused an upload or a chunk of it. */
-export class UploadRefused extends S.TaggedError<UploadRefused>()("UploadRefused", {
-  message: S.String,
-}) {}
 
 /** An upload's id, which the front end picks, so no request names a path. */
 export const SpoolId = S.String.check(
@@ -107,20 +103,20 @@ const make = (paths: Paths) =>
     ) {
       const upload = yield* Effect.flatMap(Ref.get(uploads), (map) =>
         Option.match(Option.fromNullishOr(map.get(id)), {
-          onNone: () => Effect.fail(new UploadRefused({ message: `no open upload ${id}` })),
+          onNone: () => Effect.fail(new Refused({ message: `no open upload ${id}` })),
           onSome: Effect.succeed,
         }),
       );
       yield* Effect.gen(function* () {
         const received = yield* Ref.get(upload.received);
         if (offset !== received) {
-          return yield* new UploadRefused({
+          return yield* new Refused({
             message: `a chunk at ${offset}, where the upload has ${received} bytes`,
           });
         }
         const total = received + bytes.length;
         if (total > upload.size) {
-          return yield* new UploadRefused({
+          return yield* new Refused({
             message: `the upload is longer than its size, ${upload.size} bytes`,
           });
         }

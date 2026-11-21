@@ -4,6 +4,9 @@
  * cli.ts provides. A new operation is its own module and one line here.
  */
 import * as Build from "./BuildOperations.ts";
+import * as Queue from "./QueueOperations.ts";
+import * as Secret from "./SecretOperations.ts";
+import * as Signoff from "./SignoffOperations.ts";
 import { DbQuery } from "./DbQuery.ts";
 import { State } from "./Deploy.ts";
 import type { Registered } from "./Operation.ts";
@@ -18,6 +21,14 @@ export const operations: ReadonlyArray<Registered> = [
   Build.Build,
   Build.Upload,
   Build.Chunk,
+  Build.FindImage,
+  Queue.WaitJob,
+  Queue.CancelJob,
+  Queue.StartNext,
+  Signoff.Signoff,
+  Signoff.Signoffs,
+  Secret.SetSecret,
+  Secret.SecretKeys,
   Stage.Plan,
   Stage.Deploy,
   Stage.Destroy,

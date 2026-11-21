@@ -1,9 +1,12 @@
 /**
  * ExecStopPost hook: on every alchemy-job@ exit, finalise a stuck row and ask the front
- * end to start the next job. The job body never sends `next` itself.
+ * end to start the next job. The job body never asks for it itself.
  */
 import { Config, Effect, Option } from "effect";
-import { request } from "./Client.ts";
+import { RpcGroup } from "effect/rpc";
+import { dial } from "../gate/Dial.ts";
+import { StartNext } from "../QueueOperations.ts";
+import { rpcClient } from "../RpcConnection.ts";
 import type { Paths } from "./Paths.ts";
 import { Store } from "./Store.ts";
 
@@ -19,10 +22,10 @@ const interruptedResults = new Set([
 
 /**
  * When the row is still queued, starting, or running, mark it failed (or interrupted when
- * SERVICE_RESULT says killed/signal), then send `next` on the submit socket.
- * A failed `next` is logged as a warning and the hook still succeeds: the job ended, so its
+ * SERVICE_RESULT says killed/signal), then ask the front end for `start-next`.
+ * A failed `start-next` is logged as a warning and the hook still succeeds: the job ended, so its
  * unit must not read as failed because the front end was restarting. The front end runs
- * tryStart every 30 s, so a lost `next` only delays the next job.
+ * tryStart every 30 s, so a lost `start-next` only delays the next job.
  */
 export const finished = Effect.fn("queue.finished")(function* (id: number, paths: Paths) {
   const store = yield* Store;
@@ -37,12 +40,14 @@ export const finished = Effect.fn("queue.finished")(function* (id: number, paths
     const interrupted = Option.isSome(result) && interruptedResults.has(result.value.toLowerCase());
     yield* store.abandon(id, interrupted ? "interrupted" : "failed", 1);
   }
-  yield* request(paths.socket, { _tag: "next" }).pipe(
+  yield* rpcClient(RpcGroup.make(StartNext.rpc), dial(paths.rpcSocket)).pipe(
+    Effect.flatMap((client) => client["start-next"]({})),
+    Effect.scoped,
     Effect.asVoid,
     Effect.catch((error) =>
-      Effect.logWarning("next to the queue front end failed; its timer starts the next job").pipe(
-        Effect.annotateLogs({ jobId: id, error: String(error) }),
-      ),
+      Effect.logWarning(
+        "start-next to the queue front end failed; its timer starts the next job",
+      ).pipe(Effect.annotateLogs({ jobId: id, error: String(error) })),
     ),
   );
 });

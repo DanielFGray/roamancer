@@ -61,7 +61,7 @@ describe("cli --help", () => {
       { env, encoding: "utf8" },
     );
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /login/);
+    assert.match(result.stdout, /connect/);
     assert.doesNotMatch(result.stderr, /cannot read/);
     assert.doesNotMatch(result.stderr, /XDG_RUNTIME_DIR/);
   });

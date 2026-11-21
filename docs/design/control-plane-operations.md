@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload. The other direct operations and `Operation.operator` are not built (ts-2b4735).
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` is not built (ts-2b4735).
 
 ## Summary
 
@@ -43,7 +43,7 @@ An operation has:
 - `success` and `error` (direct and operator operations): the answer schemas. A job's answer is fixed: its id on submit, and its output stream and exit through `wait`.
 - `where`: one of three executors, set by the constructor:
   - `Operation.job`: queued, stored, run in its own `alchemy-job@<id>` unit, one at a time.
-  - `Operation.direct`: answered by the front end at once, never stored. Examples are `list`, `show`, `wait`, `signoff`, `setSecret` and `findImage`.
+  - `Operation.direct`: answered by the front end at once, never stored. Examples are `wait-job`, `signoff`, `set-secret` and `find-image`.
   - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
 - `subject` (jobs): the stage or resource that the fleet page shows.
 - `recovery` (jobs): the job crash recovery queues after an interruption, as a followup: an operation's name and its encoded payload, which `followup(payload)` on a job operation builds. `Recovery.none` queues nothing. The stage operations (`src/StageOperations.ts`) queue a plan of the stage's recorded cartridge. The store queues each distinct followup once, and skips one when a queued row has the same kind and payload text. The store cannot import the plan operation, because the plan's module imports the store; the followup carries the plan in from its own module.
@@ -88,7 +88,7 @@ The client's layer is built into the caller's scope (`Layer.build`, then `provid
 
 - **One job at a time.** The SQLite reservation (`queued -> starting`) stays the lock, not an rpc middleware. A dropped ssh connection interrupts the rpc handler that serves it, so the turn cannot live in the connection. A dropped `wait` stops following the job; the job runs on in its unit.
 - **Direct operations do not take turns.** Each one must be safe to interrupt, because a dropped connection interrupts it.
-- **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `setSecret` sends its value in the rpc payload over ssh, never on a command line.
+- **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `set-secret` sends its value in the rpc payload over ssh, never on a command line.
 - **Tokens stay on the host.** No payload or answer schema has a token field. The front end reads tokens from its own service, as today.
 - **Unknown keys.** The ops check is the one guard against a request newer than the runner. The binary serialization gives each struct field an id from its name, and a reader skips an id it does not know, so the runner cannot refuse an unknown key the way the line protocol's `onExcessProperty: "error"` did. Its fingerprint mode refuses any difference in a payload's schema, so an older `ops` would also fail against a newer runner; the rpc does not use it.
 
@@ -106,7 +106,7 @@ The build is three operations (`src/BuildOperations.ts`). Effect's rpc streams o
 
 Each `jobs` row keeps `command` and `payload` as text.
 
-- `list`, `show` and the fleet page decode `id`, `command` as a string, `state` and the times. They read the subject from the payload when this runner can decode it, and show none otherwise. A row whose kind this runner does not know is listed with its name, not refused.
+- The fleet page decodes `id`, `command` as a string, `state` and the times. It reads the subject from the payload when this runner can decode it, and show none otherwise. A row whose kind this runner does not know is listed with its name, not refused.
 - Running a job decodes the payload with its operation's schema. When this runner has no such operation, the job fails with "this runner has no operation <name>; run ops switch".
 - `recoverInterrupted` marks an unknown kind interrupted and queues nothing for it.
 
@@ -131,7 +131,7 @@ So the token hand-off is a contract between two versions, and it moves into the 
 
 The first change to the front end's transport ships through **`ops rebuild`**, not `ops switch`, because the gate must speak rpc in the same step. Rule 6 of docs/design/runner-switch.md (a rebuild wins) makes the rebuild's runner the only generation, so the gate and the front end start on one commit.
 
-While the operations move (ts-5e186c through ts-2b4735), the front end serves the rpc groups on a second socket beside the line protocol. Each operation moves in one commit with its old request member and case deleted. ts-2b4735 deletes the line protocol, `queue/Protocol.ts`, `queue/Client.ts` and the second socket's name. Nothing is shipped outside this platform, so no step keeps an old shape for compatibility.
+While the operations moved (ts-5e186c through ts-2b4735), the front end served the rpc groups on a second socket beside the line protocol. Each operation moved in one commit with its old request member and case deleted. ts-2b4735 deleted the line protocol, `queue/Protocol.ts`, `queue/Client.ts` and the line socket. Nothing is shipped outside this platform, so no step keeps an old shape for compatibility.
 
 ## Test seam
 

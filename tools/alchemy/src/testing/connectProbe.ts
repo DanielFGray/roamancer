@@ -9,7 +9,8 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Console, Effect, Redacted, Stdio } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { HandOff } from "../gate/HandOff.ts";
-import { rpcClient, stdioSocket } from "../Remote.ts";
+import { stdioSocket } from "../Remote.ts";
+import { rpcClient } from "../RpcConnection.ts";
 
 const unserved = RpcGroup.make(Rpc.make("no-such-operation"));
 const viaConnect = stdioSocket("alchemy-runner", ["connect"]);

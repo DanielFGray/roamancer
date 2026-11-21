@@ -63,8 +63,7 @@ pkgs.testers.runNixOSTest {
         # gate hands the token over on the same socket.
         control.wait_for_file("/run/alchemy/rpc.sock")
         control.succeed(
-            "test \"$(stat -c '%U %G %a' /run/alchemy/rpc.sock)\""
-            " = \"$(stat -c '%U %G %a' /run/alchemy/submit.sock)\""
+            "test \"$(stat -c '%U %G %a' /run/alchemy/rpc.sock)\" = 'alchemy alchemy-submit 770'"
         )
 
         # The frames are binary, so a real rpc client sends them (src/testing/connectProbe.ts).

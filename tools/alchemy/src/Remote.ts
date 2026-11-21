@@ -22,21 +22,20 @@ import {
   Queue,
   Redacted,
   Schema as S,
-  type Scope,
   Stdio,
   Stream,
 } from "effect";
-import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { type Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { serialization } from "./gate/HandOff.ts";
 import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
 import * as Mirror from "./Mirror.ts";
 import { production, repositoryOf } from "./queue/Paths.ts";
-import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
+import { type Connection, protocolOver } from "./RpcConnection.ts";
+import * as Secrets from "./SecretOperations.ts";
+import * as Signoffs from "./SignoffOperations.ts";
 import { needsRebuild } from "./gate/Rules.ts";
 import * as Build from "./BuildOperations.ts";
 import { type Entry, type JobOperation, Listing } from "./Operation.ts";
@@ -72,33 +71,32 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /** Record a signoff on the host (not a job) and return its id. */
-    const signoff = Effect.fn("Remote.signoff")(function* (record: SignoffSend) {
-      const host = yield* site.host;
-      const printed = yield* Exec.output(
-        "ssh",
-        [host, `${runner} signoff`],
-        JSON.stringify({ _tag: "signoff", ...record }),
-      );
-      return yield* S.decodeUnknownEffect(S.NumberFromString)(printed.trim()).pipe(
-        Effect.mapError(() => new Exec.OpsError({ message: `signoff printed no id: ${printed}` })),
-      );
-    });
+    const signoff = Effect.fn("Remote.signoff")(
+      function* (record: SignoffSend) {
+        const { client, check } = yield* frontEnd(
+          RpcGroup.make(Signoffs.Signoff.rpc),
+          frontEndSocket(yield* site.host),
+        );
+        yield* check(Signoffs.Signoff.name, Object.keys(record));
+        return yield* client("signoff", record);
+      },
+      Effect.scoped,
+      fromFrontEnd(Signoffs.Signoff.name),
+    );
 
     /** The app's signoffs on the host, newest first. */
-    const listSignoffs = Effect.fn("Remote.listSignoffs")(function* (app: string) {
-      const host = yield* site.host;
-      const printed = yield* Exec.output("ssh", [host, `${runner} signoffs`, app]);
-      return yield* S.decodeUnknownEffect(S.fromJsonString(S.Array(SignoffRecord)))(
-        printed.trim() === "" ? "[]" : printed.trim(),
-      ).pipe(
-        Effect.mapError(
-          (error) =>
-            new Exec.OpsError({
-              message: `signoffs printed invalid JSON: ${error.message}`,
-            }),
-        ),
-      );
-    });
+    const listSignoffs = Effect.fn("Remote.listSignoffs")(
+      function* (app: string) {
+        const { client, check } = yield* frontEnd(
+          RpcGroup.make(Signoffs.Signoffs.rpc),
+          frontEndSocket(yield* site.host),
+        );
+        yield* check(Signoffs.Signoffs.name, ["app"]);
+        return yield* client("signoffs", { app });
+      },
+      Effect.scoped,
+      fromFrontEnd(Signoffs.Signoffs.name),
+    );
 
     /** The ssh URL of `app`'s bare repository on the host, which may not exist yet. */
     const repositoryUrl = Effect.fn("Remote.repositoryUrl")(function* (app: string) {
@@ -148,19 +146,37 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
 
     /**
      * Store `value` at the KV v2 `path` with the `ops login` token the host holds. The value
-     * reaches `alchemy-runner secret set` on ssh's stdin, never on a command line.
+     * travels in the rpc payload over ssh, never on a command line.
      */
-    const setSecret = Effect.fn("Remote.setSecret")(function* (
-      path: string,
-      key: string,
-      value: Redacted.Redacted<string>,
-    ) {
-      yield* Exec.output(
-        "ssh",
-        [yield* site.host, `${runner} secret set ${Exec.quote(path)} ${Exec.quote(key)}`],
-        Redacted.value(value),
-      );
-    });
+    const setSecret = Effect.fn("Remote.setSecret")(
+      function* (path: string, key: string, value: Redacted.Redacted<string>) {
+        const { client, check } = yield* frontEnd(
+          RpcGroup.make(Secrets.SetSecret.rpc),
+          frontEndSocket(yield* site.host),
+        );
+        yield* check(Secrets.SetSecret.name, ["path", "key", "value"]);
+        yield* client("set-secret", { path, key, value });
+      },
+      Effect.scoped,
+      fromFrontEnd(Secrets.SetSecret.name),
+    );
+
+    /**
+     * The key names stored at each KV v2 path, read by the host with its `ops login` token;
+     * none where nothing is stored.
+     */
+    const secretKeys = Effect.fn("Remote.secretKeys")(
+      function* (paths: ReadonlyArray<string>) {
+        const { client, check } = yield* frontEnd(
+          RpcGroup.make(Secrets.SecretKeys.rpc),
+          frontEndSocket(yield* site.host),
+        );
+        yield* check(Secrets.SecretKeys.name, ["paths"]);
+        return new Map(Object.entries(yield* client("secret-keys", { paths })));
+      },
+      Effect.scoped,
+      fromFrontEnd(Secrets.SecretKeys.name),
+    );
 
     /**
      * Run a registered operation: submit `payload` to the front end over its rpc socket, then
@@ -216,23 +232,19 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /** The digest the host recorded for `image.key`, or none. */
-    const findImage = Effect.fn("Remote.findImage")(function* (image: {
-      readonly repository: string;
-      readonly key: string;
-    }) {
-      yield* noteRevision;
-      const printed = (yield* Exec.output("ssh", [
-        yield* site.host,
-        [runner, "image", "find", image.repository, image.key].map(Exec.quote).join(" "),
-      ])).trim();
-      if (printed === "") return Option.none<string>();
-      if (!S.is(ImageDigest)(printed)) {
-        return yield* new Exec.OpsError({
-          message: `the runner printed no digest for ${image.repository} ${image.key}: ${printed}`,
-        });
-      }
-      return Option.some(printed);
-    });
+    const findImage = Effect.fn("Remote.findImage")(
+      function* (image: { readonly repository: string; readonly key: string }) {
+        yield* noteRevision;
+        const { client, check } = yield* frontEnd(
+          RpcGroup.make(Build.FindImage.rpc),
+          frontEndSocket(yield* site.host),
+        );
+        yield* check(Build.FindImage.name, Object.keys(image));
+        return yield* client("find-image", image);
+      },
+      Effect.scoped,
+      fromFrontEnd(Build.FindImage.name),
+    );
 
     return {
       build,
@@ -243,6 +255,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       deleteRepository,
       setMirrorRemote,
       setSecret,
+      secretKeys,
       call,
       direct,
       gate,
@@ -332,38 +345,6 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
 );
 
 /**
- * A connection to the front end's rpc socket: from a workstation, the stdio of
- * `ssh <host> alchemy-runner connect` (`frontEndSocket`); on the host, the socket itself. It
- * lives in the caller's scope.
- */
-export type Connection<R> = Effect.Effect<Socket.Socket, PlatformError, R | Scope.Scope>;
-
-/**
- * The rpc protocol over `connection`. The protocol layer is built into the caller's scope and
- * then provided as a context. Providing the layer straight to `RpcClient.make` would close its
- * scope as soon as `make` returns, and the client would then wait for answers that no reader
- * receives.
- */
-const protocolOver = Effect.fn("Remote.protocolOver")(function* <R>(connection: Connection<R>) {
-  const socket = yield* connection;
-  return yield* Layer.build(
-    RpcClient.layerProtocolSocket().pipe(
-      Layer.provide(Layer.succeed(Socket.Socket)(socket)),
-      Layer.provide(serialization),
-    ),
-  );
-});
-
-/** An rpc client of `group` over `connection` (see `protocolOver`). */
-export const rpcClient = Effect.fn("Remote.rpcClient")(function* <Rpcs extends Rpc.Any, R>(
-  group: RpcGroup.RpcGroup<Rpcs>,
-  connection: Connection<R>,
-) {
-  const context = yield* protocolOver(connection);
-  return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
-});
-
-/**
  * Submit `payload` to `operation` through the front end that `connection` reaches, and
  * return the job's id. On the same connection it first reads the runner's `operations` list,
  * and stops a call whose operation or key the runner lacks before the runner sees it. The
@@ -377,29 +358,12 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
     payload: Payload,
     connection: Connection<R>,
   ) {
-    const context = yield* protocolOver(connection);
-    // Two clients share the one connection; the protocol routes each answer by request id.
-    const [listing, submit] = yield* Effect.all([
-      RpcClient.make(Listing, { flatten: true }),
-      RpcClient.make(RpcGroup.make(operation.rpc), { flatten: true }),
-    ]).pipe(Effect.provideContext(context));
-    yield* checkOffered(
-      yield* listing("operations", undefined),
-      operation.name,
-      Object.keys(payload),
-    );
-    return yield* submit(operation.name, payload);
+    const { client, check } = yield* frontEnd(RpcGroup.make(operation.rpc), connection);
+    yield* check(operation.name, Object.keys(payload));
+    return yield* client(operation.name, payload);
   },
   Effect.scoped,
-  (effect, operation) =>
-    effect.pipe(
-      // The runner refused the job, or the connection to it failed.
-      Effect.catchTags({
-        RpcClientError: (error) => refused(operation, error),
-        SubmitRefused: (error) => refused(operation, error),
-      }),
-      olderWithoutList,
-    ),
+  (effect, operation) => fromFrontEnd(operation.name)(effect),
 );
 
 /** What a build needs besides its tree: the image it makes and the memory it may use. */
@@ -424,16 +388,12 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
     const fs = yield* FileSystem.FileSystem;
     const size = Number((yield* fs.stat(archive)).size);
     const payload = { ...request, size };
-    const context = yield* protocolOver(connection);
-    const [listing, client] = yield* Effect.all([
-      RpcClient.make(Listing, { flatten: true }),
-      RpcClient.make(RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc), {
-        flatten: true,
-      }),
-    ]).pipe(Effect.provideContext(context));
-    const offered = yield* listing("operations", undefined);
-    yield* checkOffered(offered, Build.Upload.name, Object.keys(payload));
-    yield* checkOffered(offered, Build.Chunk.name, Build.Chunk.keys);
+    const { client, check } = yield* frontEnd(
+      RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc),
+      connection,
+    );
+    yield* check(Build.Upload.name, Object.keys(payload));
+    yield* check(Build.Chunk.name, ["spool", "offset", "bytes"]);
 
     const sendTree = (spool: string) =>
       fs.stream(archive, { chunkSize: chunkBytes }).pipe(
@@ -467,15 +427,46 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
     });
   },
   Effect.scoped,
-  (effect) =>
-    effect.pipe(
-      Effect.catchTags({
-        RpcClientError: (error) => refused(Build.Upload, error),
-        UploadRefused: (error) => refused(Build.Upload, error),
-      }),
-      olderWithoutList,
-    ),
+  (effect) => fromFrontEnd(Build.Upload.name)(effect),
 );
+
+/**
+ * The front end that `connection` reaches: a client of `group`, and the ops check against the
+ * runner's operation list, which it reads first on the same connection. The two clients share
+ * the connection; the protocol routes each answer by request id.
+ */
+const frontEnd = Effect.fn("Remote.frontEnd")(function* <Rpcs extends Rpc.Any, R>(
+  group: RpcGroup.RpcGroup<Rpcs>,
+  connection: Connection<R>,
+) {
+  const context = yield* protocolOver(connection);
+  const [listing, client] = yield* Effect.all([
+    RpcClient.make(Listing, { flatten: true }),
+    RpcClient.make(group, { flatten: true }),
+  ]).pipe(Effect.provideContext(context));
+  const offered = yield* listing("operations", undefined);
+  return {
+    client,
+    /** Stop a call to `name` with `keys` that the runner's list lacks, before it is sent. */
+    check: (name: string, keys: ReadonlyArray<string>) => checkOffered(offered, name, keys),
+  };
+});
+
+/**
+ * A call's failures as the operator reads them: the ops check's own, or the operation's name
+ * with what the runner or the connection said.
+ */
+const fromFrontEnd =
+  (name: string) =>
+  <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.mapError((error) =>
+        error instanceof Exec.OpsError
+          ? error
+          : new Exec.OpsError({ message: `${name}: ${error.message}` }),
+      ),
+      olderWithoutList,
+    );
 
 /** Only a runner from before the list lacks a tag here: checkOffered stops the rest. */
 const olderWithoutList = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -509,20 +500,11 @@ const runnerOlder = (detail: string) =>
     }),
   );
 
-const refused = (operation: { readonly name: string }, error: { readonly message: string }) =>
-  Effect.fail(new Exec.OpsError({ message: `${operation.name}: ${error.message}` }));
-
 /** The defect an rpc server answers with for a tag it has no handler for. */
 const UnknownRequestTag = S.String.check(S.isStartingWith("Unknown request tag: "));
 
 /** The front end's rpc socket on `host`, through `ssh <host> alchemy-runner connect`. */
 const frontEndSocket = (host: string) => stdioSocket("ssh", [host, `${runner} connect`]);
-
-/** The front end's rpc client, through `ssh <host> alchemy-runner connect`. */
-export const frontEndClient = <Rpcs extends Rpc.Any>(
-  group: RpcGroup.RpcGroup<Rpcs>,
-  host: string,
-) => rpcClient(group, frontEndSocket(host));
 
 /**
  * A `Socket` whose reads are the child's stdout and whose writes are its stdin. A child that

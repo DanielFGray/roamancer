@@ -11,6 +11,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import type { jobServices } from "./JobServices.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { LoginRequired } from "./queue/Errors.ts";
+import type { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import type { Spool } from "./queue/Spool.ts";
 import type { Store } from "./queue/Store.ts";
 import type { Units } from "./queue/Units.ts";
@@ -31,7 +32,22 @@ export type JobServices =
   | ChildProcessSpawner;
 
 /** What a direct operation's handler may need: the front end's services and the platform. */
-export type FrontEndServices = Store | Units | Spool | FileSystem.FileSystem;
+export type FrontEndServices =
+  | Store
+  | Units
+  | Spool
+  | KvSecrets
+  | LoginToken
+  | FileSystem.FileSystem;
+
+/** The front end refused a direct operation, or failed while it answered one. */
+export class Refused extends S.TaggedError<Refused>()("Refused", {
+  message: S.String,
+}) {}
+
+/** A direct handler's failure as the client reads it: its message. */
+export const refuse = (error: { readonly message: string }) =>
+  new Refused({ message: error.message });
 
 /** An entry of the registry: a job, or a direct operation. */
 export type Registered = Operation | Direct;

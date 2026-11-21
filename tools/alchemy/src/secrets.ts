@@ -1,14 +1,15 @@
 /**
  * Workstation-side secret commands, run where the cartridge lives: an app's repository, or a
- * platform folder in this checkout. The cartridge is read and checked here; `alchemy-runner
- * secret` on the control host talks to OpenBao. Only KV paths and key names cross ssh as
- * arguments. All three use the `ops login` token the host holds; a value for `set` is typed at
- * the host's prompt or piped through ssh's stdin.
+ * platform folder in this checkout. The cartridge is read and checked here; the front end on
+ * the control host talks to OpenBao with the `ops login` token it holds (SecretOperations.ts).
+ * A value for `set` is typed here, or piped on stdin, and travels in the rpc payload, never
+ * on a command line. The front end answers key names, never values.
  */
 import * as path from "node:path";
-import { Console, Effect } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Console, Effect, Redacted, Stdio, Stream } from "effect";
+import { Argument, Command, Prompt } from "effect/cli";
 import * as Cartridge from "./Cartridge.ts";
+import { requireSecrets } from "./Deploy.ts";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
 
@@ -25,7 +26,9 @@ const set = Command.make(
     const remote = yield* Remote;
     const cartridge = yield* readCartridge(folder);
     const kvPath = yield* referencedPath(cartridge, key);
-    yield* remote.direct(["secret", "set", kvPath, key]);
+    const value = yield* readValue(`Value for ${kvPath} ${key}`);
+    yield* remote.setSecret(kvPath, key, value);
+    yield* Console.log(`Set ${key} at ${kvPath}. Running tasks restart with the new value.`);
   }),
 ).pipe(
   Command.withDescription(
@@ -43,7 +46,19 @@ const list = Command.make(
     if (references.size === 0) {
       return yield* Console.log(`${cartridge.name} references no secrets.`);
     }
-    yield* remote.direct(["secret", "list", referencesJson(references)]);
+    const stored = yield* remote.secretKeys([...references.keys()]);
+    yield* Console.log(
+      [...references]
+        .map(([kvPath, keys]) => {
+          const present = stored.get(kvPath) ?? [];
+          return [
+            kvPath,
+            ...keys.map((key) => `  ${present.includes(key) ? "set    " : "MISSING"} ${key}`),
+            ...present.filter((key) => !keys.includes(key)).map((key) => `  unused  ${key}`),
+          ].join("\n");
+        })
+        .join("\n"),
+    );
   }),
 ).pipe(
   Command.withDescription(
@@ -59,7 +74,10 @@ const check = Command.make(
     const cartridge = yield* readCartridge(folder);
     const references = Cartridge.kvKeys(cartridge);
     if (references.size === 0) return;
-    yield* remote.direct(["secret", "check", cartridge.name, referencesJson(references)]);
+    const stored = yield* remote.secretKeys([...references.keys()]);
+    yield* requireSecrets(cartridge.name, references, stored).pipe(
+      Effect.mapError((error) => new OpsError({ message: error.message })),
+    );
   }),
 ).pipe(
   Command.withDescription(
@@ -72,9 +90,18 @@ export const secret = Command.make("secret").pipe(
   Command.withSubcommands([set, list, check]),
 );
 
-/** KV references as the one JSON argument `alchemy-runner secret list` and `check` take. */
-const referencesJson = (references: Cartridge.KvReferences) =>
-  JSON.stringify(Object.fromEntries(references));
+/**
+ * A secret's value: typed at a hidden prompt, or read from stdin without its one trailing
+ * newline when stdin is not a terminal. An empty value is refused.
+ */
+const readValue = Effect.fn("readValue")(function* (message: string) {
+  const stdio = yield* Stdio.Stdio;
+  const value = (yield* stdio.stdinIsTerminal)
+    ? yield* Prompt.run(Prompt.Password({ message }))
+    : Redacted.make((yield* Stream.mkString(Stream.decodeText(stdio.stdin))).replace(/\r?\n$/, ""));
+  if (Redacted.value(value) === "") return yield* new OpsError({ message: "No value given." });
+  return value;
+});
 
 /**
  * The folder's cartridge. A platform folder of this checkout is trusted as it is; any other

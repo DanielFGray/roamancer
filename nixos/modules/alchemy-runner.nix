@@ -1,4 +1,4 @@
-# Alchemy runner on the control host: system user, state directory, submit socket,
+# Alchemy runner on the control host: system user, state directory, rpc socket,
 # queue front end, and per-job units. Enabled when this host is site.cluster.server,
 # or when enable is set (the disposable testground VM).
 { config, lib, pkgs, site, postgres, ... }:
@@ -30,7 +30,7 @@ in
       type = lib.types.bool;
       default = controlHost;
       defaultText = lib.literalExpression "config.networking.hostName == site.cluster.server";
-      description = "Install the Alchemy runner user, submit socket, and job units.";
+      description = "Install the Alchemy runner user, rpc socket, and job units.";
     };
 
     package = lib.mkOption {
@@ -74,7 +74,7 @@ in
       homeMode = "0755";
     };
 
-    # The operator may connect to the submit socket. Group alchemy (Nomad controller.env
+    # The operator may connect to the rpc socket. Group alchemy (Nomad controller.env
     # readers) holds only the alchemy user: the operator reaches Nomad through jobs.
     users.users.${operator.name}.extraGroups = [ "alchemy-submit" ];
 
@@ -207,9 +207,8 @@ in
 
     systemd.services.alchemy-submit = {
       description = "Alchemy job queue front end";
-      # The front end binds /run/alchemy/submit.sock and /run/alchemy/rpc.sock itself (Serve.ts
-      # says why not socket activation). Group and umask give each socket group
-      # alchemy-submit, mode 0770.
+      # The front end binds /run/alchemy/rpc.sock itself (Serve.ts says why not socket
+      # activation). Group and umask give the socket group alchemy-submit, mode 0770.
       # No StateDirectory: the job units own /var/lib/alchemy as group alchemy, and a
       # second owner would make systemd chown it back and forth. createHome makes it.
       wantedBy = [ "multi-user.target" ];

@@ -4,7 +4,7 @@
  */
 import { Context, Effect, Layer, Option, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { ImageDigest } from "./queue/Protocol.ts";
+import { ImageDigest } from "./ReleaseImage.ts";
 
 export class RegistryError extends S.TaggedError<RegistryError>()("RegistryError", {
   detail: S.String,
