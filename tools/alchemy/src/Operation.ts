@@ -34,7 +34,7 @@ export interface Operation {
   readonly name: string;
   readonly summary: string;
   /** The submit rpc: tag `name`, the payload schema, and the job's id as the answer. */
-  readonly rpc: Rpc.Any;
+  readonly rpc: Rpc.AnyWithProps;
   /** The payload's key names, which the `operations` rpc publishes for the ops check. */
   readonly keys: ReadonlyArray<string>;
   /**

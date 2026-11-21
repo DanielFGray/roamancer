@@ -5,7 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import { Effect, type FileSystem, Layer, Option, type Path, Schema as S, type Scope } from "effect";
+import {
+  Effect,
+  type FileSystem,
+  Layer,
+  Option,
+  type Path,
+  Schema as S,
+  SchemaAST,
+  type Scope,
+} from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "./gate/HandOff.ts";
@@ -128,6 +137,23 @@ describe("the runner's operation list and the ops check", () => {
     subject: ({ n }) => `n${n}`,
     recovery: Operation.Recovery.none,
     run: () => Effect.void,
+  });
+
+  // The list names top-level keys only, and the binary wire skips a field the runner does not
+  // know at any depth. A struct inside a payload would let a newer nested key pass the check.
+  it("covers every key the runner reads: no registered payload nests a struct", () => {
+    const nested = (ast: SchemaAST.AST): boolean =>
+      SchemaAST.isObjects(ast) ||
+      (SchemaAST.isArrays(ast) && [...ast.elements, ...ast.rest].some(nested)) ||
+      (SchemaAST.isUnion(ast) && ast.types.some(nested));
+    const offenders = operations.flatMap((operation) => {
+      const payload = SchemaAST.toEncoded(operation.rpc.payloadSchema.ast);
+      if (!SchemaAST.isObjects(payload)) return [operation.name];
+      return payload.propertySignatures
+        .filter((property) => nested(property.type))
+        .map((property) => `${operation.name}.${String(property.name)}`);
+    });
+    assert.deepEqual(offenders, []);
   });
 
   it("answers each registered operation's name and payload keys", async () => {
