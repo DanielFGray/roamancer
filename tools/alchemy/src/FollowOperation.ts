@@ -40,40 +40,42 @@ export const FollowJob = Operation.operator(
 
 /**
  * Job `id`'s unit output, followed until the front end at `socketPath` answers that the job
- * ended, then the lines the follower had not reached, then `Ended`. Each line moves a journal
- * cursor, so the second read prints exactly the rest and no line is lost or repeated.
+ * ended, then the lines the follower had not reached, then `Ended`. The second read starts
+ * after the last line sent, so no line is lost or repeated.
  */
 export const followJob = (id: number, socketPath: string) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const unit = unitName(id);
-      const cursor = yield* Ref.make(Option.none<string>());
+      const sent = yield* Ref.make(Option.none<string>());
       const ended = yield* Ref.make(Option.none<number>());
       const waited = rpcClient(RpcGroup.make(WaitJob.rpc), dial(socketPath)).pipe(
         Effect.flatMap((client) => client["wait-job"]({ id })),
         Effect.flatMap((job) => Ref.set(ended, Option.some(exitCodeOf(job.state, job.exitCode)))),
         Effect.scoped,
       );
-      // A follower that fails (no journalctl) waits for the end all the same.
-      const following = journal(unit, cursor, true).pipe(
+      // The cursor moves below the interrupt, so a line the end of the follow cuts off is not
+      // counted as sent. A follower that fails (no journalctl) waits for the end all the same.
+      const following = journal(unit, Option.none(), true).pipe(
         Stream.ignore,
         Stream.concat(Stream.never),
         Stream.interruptWhen(waited),
-      );
-      return Stream.concat(
-        Stream.map(following, (text) => Line.make({ text })),
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const code = yield* Ref.get(ended);
-            return Stream.concat(
-              Stream.map(journal(unit, cursor, false).pipe(Stream.ignore), (text) =>
-                Line.make({ text }),
-              ),
-              Stream.fromIterable(Option.toArray(Option.map(code, (code) => Ended.make({ code })))),
-            );
-          }),
+        Stream.mapEffect((entry) =>
+          Effect.as(Ref.set(sent, Option.some(entry.cursor)), Line.make({ text: entry.text })),
         ),
       );
+      const rest = Stream.unwrap(
+        Effect.map(Effect.all([Ref.get(sent), Ref.get(ended)]), ([after, code]) =>
+          journal(unit, after, false).pipe(
+            Stream.ignore,
+            Stream.map((entry) => Line.make({ text: entry.text })),
+            Stream.concat(
+              Stream.fromIterable(Option.toArray(Option.map(code, (code) => Ended.make({ code })))),
+            ),
+          ),
+        ),
+      );
+      return Stream.concat(following, rest);
     }),
   );
 
@@ -90,20 +92,22 @@ const JournalEntry = S.fromJsonString(
 const decodeEntry = S.decodeUnknownResult(JournalEntry);
 
 /**
- * The unit's own messages (not systemd's lines about the unit) after `cursor`, or from its
- * first line; with `follow`, until interrupted. Each message moves `cursor`.
+ * The unit's own messages (not systemd's lines about the unit) with their journal cursors,
+ * after `after` or from the first; with `follow`, until interrupted.
  */
-const journal = (unit: string, cursor: Ref.Ref<Option.Option<string>>, follow: boolean) =>
+const journal = (unit: string, after: Option.Option<string>, follow: boolean) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const after = Option.match(yield* Ref.get(cursor), {
-        onNone: () => [],
-        onSome: (value) => [`--after-cursor=${value}`],
-      });
       const handle = yield* (yield* ChildProcessSpawner).spawn(
         ChildProcess.make(
           "journalctl",
-          [`_SYSTEMD_UNIT=${unit}`, "-o", "json", ...after, ...(follow ? ["-f", "-n", "all"] : [])],
+          [
+            `_SYSTEMD_UNIT=${unit}`,
+            "-o",
+            "json",
+            ...Option.toArray(Option.map(after, (cursor) => `--after-cursor=${cursor}`)),
+            ...(follow ? ["-f", "-n", "all"] : []),
+          ],
           { stdout: "pipe", stderr: "ignore" },
         ),
       );
@@ -111,9 +115,7 @@ const journal = (unit: string, cursor: Ref.Ref<Option.Option<string>>, follow: b
       return Stream.decodeText(handle.stdout).pipe(
         Stream.splitLines,
         Stream.filterMap(decodeEntry),
-        Stream.mapEffect((entry) =>
-          Effect.as(Ref.set(cursor, Option.some(entry.__CURSOR)), messageOf(entry.MESSAGE)),
-        ),
+        Stream.map((entry) => ({ cursor: entry.__CURSOR, text: messageOf(entry.MESSAGE) })),
       );
     }),
   );

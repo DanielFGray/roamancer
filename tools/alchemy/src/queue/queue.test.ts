@@ -806,18 +806,28 @@ describe("queue crash recovery of stageless jobs", () => {
 });
 
 /** journalctl as the submit client runs it: a follower prints one entry and stays open. */
+/**
+ * A journalctl whose unit wrote `hi`, `two` and `three`. The follower (`-f`) has read only the
+ * first when the job ends; `--after-cursor` reads the entries after that cursor.
+ */
 const journalSpawner = (log: Array<string>) =>
   Layer.succeed(
     Spawner.ChildProcessSpawner,
     Spawner.make((command) => {
-      const args = ChildProcess.isStandardCommand(command) ? command.args : [];
+      const args = (ChildProcess.isStandardCommand(command) ? command.args : []).map(String);
       log.push(["journalctl", ...args].join(" "));
-      const entry = new TextEncoder().encode(
-        `${JSON.stringify({ __CURSOR: "c1", MESSAGE: "hi" })}\n`,
-      );
+      const entries = ["hi", "two", "three"].map((MESSAGE, index) => ({
+        __CURSOR: `c${index + 1}`,
+        MESSAGE,
+      }));
+      const encode = (entry: (typeof entries)[number]) =>
+        new TextEncoder().encode(`${JSON.stringify(entry)}\n`);
+      const after = args.find((arg) => arg.startsWith("--after-cursor="))?.split("=")[1];
       const stdout = args.includes("-f")
-        ? Stream.concat(Stream.make(entry), Stream.never)
-        : Stream.empty;
+        ? Stream.concat(Stream.make(encode(entries[0]!)), Stream.never)
+        : Stream.fromIterable(
+            entries.slice(entries.findIndex(({ __CURSOR }) => __CURSOR === after) + 1).map(encode),
+          );
       return Effect.succeed(
         Spawner.makeHandle({
           pid: Spawner.ProcessId(1),
@@ -1449,6 +1459,8 @@ describe("follow-job", () => {
       );
       assert.deepEqual(await running, [
         { _tag: "Line", text: "hi" },
+        { _tag: "Line", text: "two" },
+        { _tag: "Line", text: "three" },
         { _tag: "Ended", code: 3 },
       ]);
       assert.deepEqual(journalLog, [
