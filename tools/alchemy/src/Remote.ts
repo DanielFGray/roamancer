@@ -434,9 +434,10 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
         RpcClientError: (error) => refused(operation, error),
         SubmitRefused: (error) => refused(operation, error),
       }),
+      // Only a runner from before the list lacks a tag here: checkOffered stops the rest.
       Effect.catchDefect((defect) =>
         S.is(UnknownRequestTag)(defect)
-          ? runnerOlder(`it has no ${operation.name}`)
+          ? runnerOlder("it has no operation list")
           : Effect.die(defect),
       ),
     ),

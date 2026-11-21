@@ -548,7 +548,7 @@ const jobRun = Command.make(
     id: Argument.Int("id").pipe(Argument.withDescription("The queued job to run")),
   },
   Effect.fn(function* ({ id }) {
-    yield* QueueRun.runJob(id, QueuePaths.production, executeQueuedJob).pipe(
+    yield* QueueRun.runJob(id, QueuePaths.production, executeQueuedJob(runnerHost)).pipe(
       Effect.catchTag("LoginRequired", () => new CliError({ message: "run ops login" })),
       Effect.catchTag("JobExit", (error) => new AlchemyFailed({ code: error.code })),
       Effect.catchTag("JobCommandError", (error) => new CliError({ message: error.message })),
@@ -580,24 +580,46 @@ const job = Command.make("job").pipe(
 );
 
 /**
- * A queued job's body, as the runner user with the controller Nomad token. `env` carries the
- * OpenBao token and any sent CARTRIDGE_FILE, ORIGIN and REVISION.
+ * Where a job's body gets the controller Nomad environment and the services it runs with. The
+ * runner reads the controller env file and builds the live services; a test supplies both.
  */
-export const executeQueuedJob: QueueRun.Execute = (job, env) =>
-  Effect.gen(function* () {
-    const controller = yield* loadNomadEnvironment(controllerEnvPath).pipe(
-      Effect.mapError((error) => new QueueRun.JobCommandError({ message: error.message })),
-    );
-    const jobEnv = { ...controller, ...env };
-    yield* Match.value(job).pipe(
-      Match.tag("Registered", ({ operation, payload }) =>
-        registeredJob(operation, payload, job.id, jobEnv),
-      ),
-      // ts-2b4735 moves the remaining kinds into the registry and deletes this branch.
-      Match.tag("Legacy", ({ submit }) => legacyJob(submit, job.id, jobEnv)),
-      Match.exhaustive,
-    );
-  });
+export interface JobHost {
+  readonly controllerEnv: ReturnType<typeof loadNomadEnvironment>;
+  readonly services: typeof jobServices;
+}
+
+const runnerHost: JobHost = {
+  controllerEnv: loadNomadEnvironment(controllerEnvPath),
+  services: jobServices,
+};
+
+/**
+ * A queued job's body, as the runner user with the controller Nomad token. `env` carries the
+ * OpenBao token and any sent CARTRIDGE_FILE, ORIGIN and REVISION; it wins over the controller
+ * env on a shared key.
+ */
+export const executeQueuedJob =
+  (host: JobHost): QueueRun.Execute =>
+  (job, env) =>
+    Effect.gen(function* () {
+      const controller = yield* host.controllerEnv.pipe(
+        Effect.mapError((error) => new QueueRun.JobCommandError({ message: error.message })),
+      );
+      const jobEnv = { ...controller, ...env };
+      yield* Match.value(job).pipe(
+        Match.tag("Registered", ({ operation, payload }) =>
+          registeredJob(operation, payload, job.id, jobEnv).pipe(
+            Effect.provide(host.services(jobEnv)),
+          ),
+        ),
+        // ts-2b4735 moves the remaining kinds into the registry and deletes this branch.
+        Match.tag("Legacy", ({ submit }) =>
+          legacyJob(submit, job.id, jobEnv).pipe(Effect.provide(host.services(jobEnv))),
+        ),
+        Match.exhaustive,
+        QueueRun.mapQueuedFailure,
+      );
+    });
 
 /** A registered operation's body, after the same token check every job but reconcile makes. */
 const registeredJob = (
@@ -610,7 +632,7 @@ const registeredJob = (
     const bao = yield* OpenBao;
     yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
     yield* operation.start(payload, { id: jobId, env });
-  }).pipe(Effect.provide(jobServices(env)), QueueRun.mapQueuedFailure);
+  });
 
 const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, string>) =>
   Effect.gen(function* () {
@@ -657,7 +679,7 @@ const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, stri
       default:
         return submit satisfies never;
     }
-  }).pipe(Effect.provide(jobServices(jobEnv)), QueueRun.mapQueuedFailure);
+  });
 
 const runStageJob = Effect.fn("runStageJob")(function* (
   submit: StageSubmit | DeploySubmit | RollbackSubmit,

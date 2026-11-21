@@ -6,16 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import {
-  Effect,
-  type FileSystem,
-  Layer,
-  Match,
-  Option,
-  type Path,
-  Schema as S,
-  type Scope,
-} from "effect";
+import { Effect, type FileSystem, Layer, Option, type Path, Schema as S, type Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as Operation from "./Operation.ts";
@@ -23,12 +14,14 @@ import { operations } from "./operations.ts";
 import { PostgresForget } from "./PostgresForget.ts";
 import { Operations } from "./queue/Operations.ts";
 import { under, type Paths } from "./queue/Paths.ts";
-import { type Execute, JobCommandError, runJob } from "./queue/Run.ts";
+import { JobCommandError, runJob } from "./queue/Run.ts";
 import { layerRpcServer } from "./queue/Serve.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
 import { Units } from "./queue/Units.ts";
 import { rpcClient, submitOperation } from "./Remote.ts";
-import { unusedJobServices } from "./testing/unused.ts";
+import { executeQueuedJob } from "./cli.ts";
+import { OpenBao, OpenBaoError } from "./OpenBao.ts";
+import { unusedJobServices, unusedOpenBao } from "./testing/unused.ts";
 
 const stdioConnect = join(import.meta.dirname, "testing/stdioConnect.ts");
 
@@ -246,7 +239,7 @@ describe("the runner's operation list and the ops check", () => {
           );
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       );
-      assert.match(error.message, /older than ops \(it has no postgres-forget\).*ops switch/);
+      assert.match(error.message, /older than ops \(it has no operation list\).*ops switch/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -265,24 +258,26 @@ describe("a registered row run by the job runner", () => {
         Effect.sync(() => void ran.push({ n, job })).pipe(Effect.andThen(outcome)),
     });
 
-  // What cli.ts's dispatch does for a Registered row, without its controller env and services.
-  const execute: Execute = (job, env) =>
-    Match.value(job).pipe(
-      Match.tag("Registered", ({ operation, payload }) =>
-        operation.start(payload, { id: job.id, env }).pipe(Effect.provide(unusedJobServices)),
-      ),
-      Match.tag("Legacy", () => Effect.die("a registered row only")),
-      Match.exhaustive,
-    );
+  // The runner's dispatch, with a controller env and services that stand in for the host's.
+  const loggedIn = Layer.succeed(OpenBao, { ...unusedOpenBao, checkToken: () => Effect.void });
+  const execute = (checkToken: Layer.Layer<OpenBao> = loggedIn) =>
+    executeQueuedJob({
+      controllerEnv: Effect.succeed({ NOMAD_TOKEN: "controller", OPENBAO_TOKEN: "controller" }),
+      services: () => Layer.mergeAll(unusedJobServices, checkToken),
+    });
 
-  const runStub = (outcome: Effect.Effect<void, JobCommandError>, payload: string) =>
+  const runStub = (
+    outcome: Effect.Effect<void, JobCommandError>,
+    payload: string,
+    services?: Layer.Layer<OpenBao>,
+  ) =>
     withFrontEnd([Stub(outcome)], (paths) =>
       Effect.gen(function* () {
         writeFileSync(paths.tokenFile, "tok");
         const store = yield* Store;
         const queued = yield* store.enqueueRegistered("stub-kind", payload);
         yield* store.reserveNext();
-        const result = yield* Effect.result(runJob(queued.id, paths, execute));
+        const result = yield* Effect.result(runJob(queued.id, paths, execute(services)));
         return { result, row: yield* store.get(queued.id) };
       }),
     );
@@ -292,10 +287,26 @@ describe("a registered row run by the job runner", () => {
     const { result, row } = await runStub(Effect.void, '{"n":3}');
     assert.equal(result._tag, "Success");
     assert.deepEqual([row.state, row.exitCode], ["succeeded", 0]);
+    // The controller env fills in the Nomad token; the job's own OpenBao token wins over it.
     assert.deepEqual(
-      ran.map(({ n, job }) => [n, job.id, job.env.OPENBAO_TOKEN]),
-      [[3, row.id, "tok"]],
+      ran.map(({ n, job }) => [n, job.id, job.env.NOMAD_TOKEN, job.env.OPENBAO_TOKEN]),
+      [[3, row.id, "controller", "tok"]],
     );
+  });
+
+  it("fails the job as a missing login, running nothing, when the token check fails", async () => {
+    ran.length = 0;
+    const loggedOut = Layer.succeed(OpenBao, {
+      ...unusedOpenBao,
+      checkToken: () =>
+        Effect.fail(
+          new OpenBaoError({ operation: "lookup-self", target: "auth/token", status: 403 }),
+        ),
+    });
+    const { result, row } = await runStub(Effect.void, '{"n":3}', loggedOut);
+    assert.ok(result._tag === "Failure");
+    assert.equal(result.failure._tag, "LoginRequired");
+    assert.deepEqual([row.state, ran.length], ["failed", 0]);
   });
 
   it("fails the job with the operation's message", async () => {
