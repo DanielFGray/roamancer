@@ -9,7 +9,7 @@ import { Console, Effect, Layer, Redacted, Stdio, Stream } from "effect";
 import { Argument, Command, Prompt } from "effect/cli";
 import { CliError } from "../CliError.ts";
 import { layerWithToken, OpenBao } from "../OpenBao.ts";
-import { requestOver } from "../queue/Client.ts";
+import { requestOver } from "./LineClient.ts";
 import * as QueuePaths from "../queue/Paths.ts";
 import { loginTokenPeriod } from "./Access.ts";
 import { handOffToken } from "./HandOff.ts";
