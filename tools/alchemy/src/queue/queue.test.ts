@@ -33,6 +33,7 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
+import * as SocketModule from "effect/socket/Socket";
 import { RpcGroup } from "effect/rpc";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
@@ -1753,15 +1754,35 @@ describe("build upload", () => {
    * Open an upload of 100 bytes, send 10 of them, then `leave`: the partial file must go and no
    * build may be queued.
    */
-  const leaveMidUpload = async (leave: (paths: Paths) => Effect.Effect<void>) => {
+  const leaveMidUpload = async (
+    leave: (paths: Paths, mute: Effect.Effect<void>) => Effect.Effect<void>,
+  ) => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
+    // After `mute`, the client's writes go nowhere, so it cannot send an interrupt; the scope's
+    // close still ends the bridge's stdin.
+    let writes = true;
+    const mute = Effect.sync(() => {
+      writes = false;
+    });
+    const connection = Effect.map(viaRpc(paths), (socket) =>
+      SocketModule.make({
+        reader: socket.reader,
+        writer: Effect.map(socket.writer, (writer) => ({
+          ...writer,
+          write: (chunk: Uint8Array | string | SocketModule.CloseEvent) =>
+            writes || SocketModule.isCloseEvent(chunk) ? writer.write(chunk) : Effect.void,
+          writeAll: (chunks: Parameters<typeof writer.writeAll>[0]) =>
+            writes ? writer.writeAll(chunks) : Effect.void,
+        })),
+      }),
+    );
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
           const client = yield* rpcClient(
             RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc),
-            viaRpc(paths),
+            connection,
           );
           // The upload stays open while its events are read: ending the stream would end it.
           const events = yield* Queue.unbounded<typeof Build.UploadEvent.Type>();
@@ -1777,7 +1798,7 @@ describe("build upload", () => {
             offset: 0,
             bytes: new Uint8Array(10),
           });
-          yield* leave(paths);
+          yield* leave(paths, mute);
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       );
       assert.deepEqual(await settledSpool(paths), []);
@@ -1795,6 +1816,11 @@ describe("build upload", () => {
 
   it("drops a partial upload and queues nothing when the client ends its connection mid-upload", async () => {
     await leaveMidUpload(() => Effect.void);
+  });
+
+  it("drops a partial upload and queues nothing when only the bridge's stdin ends, with no interrupt sent", async () => {
+    // As when ssh's client side goes away: `connect` sees end of input and nothing else.
+    await leaveMidUpload((_, mute) => mute);
   });
 
   it("drops a partial upload and queues nothing when the connection dies mid-upload", async () => {

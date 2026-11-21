@@ -78,7 +78,7 @@ export const Upload = Operation.direct(
           Effect.gen(function* () {
             const spool = yield* Spool;
             const store = yield* Store;
-            yield* spool.sweep(yield* liveSpools);
+            yield* spool.sweep(liveSpools);
             const upload = yield* spool.open(size);
             const queue = Effect.gen(function* () {
               yield* upload.complete;

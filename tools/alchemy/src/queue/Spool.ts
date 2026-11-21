@@ -130,13 +130,20 @@ const make = (paths: Paths) =>
       }).pipe(Semaphore.withPermits(upload.lock, 1));
     });
 
-    /** Remove each spool file whose id is not in `live` and is not an open upload. */
-    const sweep = Effect.fn("Spool.sweep")(function* (live: ReadonlySet<string>) {
-      const open = yield* Ref.get(reserved);
+    /**
+     * Remove each spool file whose id is not an open upload and not in `live`. The folder is
+     * read first, then the open uploads, then `live`: an upload queues its build before its
+     * scope closes, so a file that leaves the first set is in the second when it is read.
+     */
+    const sweep = Effect.fn("Spool.sweep")(function* <E, R>(
+      liveIds: Effect.Effect<ReadonlySet<string>, E, R>,
+    ) {
       const names = yield* fs.readDirectory(paths.spool).pipe(
         // No spool folder yet: nothing was uploaded.
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
       );
+      const open = yield* Ref.get(reserved);
+      const live = yield* liveIds;
       yield* Effect.forEach(
         names.filter((name) => {
           const id = name.slice(0, name.indexOf("."));

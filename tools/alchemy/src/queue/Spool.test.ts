@@ -80,7 +80,7 @@ describe("spool", () => {
         writeFileSync(spoolFile(paths, orphan), "x");
         writeFileSync(`${spoolFile(paths, orphan)}.partial`, "x");
         const upload = yield* spool.open(10);
-        yield* spool.sweep(new Set([live]));
+        yield* spool.sweep(Effect.succeed(new Set([live])));
         assert.deepEqual(
           readdirSync(paths.spool).sort(),
           [`${live}.tar`, `${upload.id}.tar.partial`].sort(),
@@ -90,6 +90,8 @@ describe("spool", () => {
   });
 
   it("sweeps nothing, and fails nothing, before the first upload made the folder", async () => {
-    await withSpool(() => Effect.flatMap(Spool, (spool) => spool.sweep(new Set())));
+    await withSpool(() =>
+      Effect.flatMap(Spool, (spool) => spool.sweep(Effect.succeed(new Set<string>()))),
+    );
   });
 });
