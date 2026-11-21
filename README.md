@@ -101,9 +101,10 @@ Hosts and development:
 - Each host is a NixOS system built from this flake, with nixpkgs pinned. `ops rebuild` makes a
   new system generation that you can roll back to, and `ops install` sets up a new machine.
 - Containers run under rootless Podman, and restic backs up each host.
-- `ops dev db` gives an app's local checkout its own dev, shadow and test databases on a
-  separate dev Postgres server, through an SSH tunnel, so dev work cannot use up the live
-  server's connections or memory. `ops dev db up` also starts the workstation's shared Valkey
+- `ops dev db` gives an app's local checkout its own dev, shadow and test databases in a
+  Postgres container on the workstation (`ops-dev-pg<major>`). It runs the platform's Postgres
+  image, so the major, extensions and locale match production, and dev work cannot use up the
+  live server's connections or memory. `ops dev db up` also starts the workstation's shared Valkey
   container on a Docker-selected loopback port and writes `VALKEY_URL` and the app's
   `VALKEY_KEY_PREFIX` to `.env`.
 
@@ -113,8 +114,7 @@ Hosts and development:
   machines (SeaBIOS, virtio disks and network); change `nixos/modules/proxmox-vm.nix` and
   `disk-config.nix` for other hardware.
 - A workstation with `bun`, `docker`, `git`, and `ssh`. Docker runs the Nix builds, so the
-  workstation needs no Nix. `ops dev db` also needs `psql` and a systemd user session, which
-  keeps its SSH tunnel.
+  workstation needs no Nix. `ops dev db` also needs `psql`.
 - SSH access to each machine, with host names set in `~/.ssh/config`.
 
 ### What the stack runs
