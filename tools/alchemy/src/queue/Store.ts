@@ -11,29 +11,15 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import { Operations } from "./Operations.ts";
 import {
   CancelRefused,
-  InvalidJobRow,
   JobNotActive,
   JobNotFound,
   JobNotStarting,
   NewerDatabase,
   UnknownOperation,
 } from "./Errors.ts";
-import {
-  JobCommand,
-  JobState,
-  MirrorStatus,
-  ReconcileStatus,
-  type JobState as JobStateT,
-} from "./Kinds.ts";
-import {
-  JobSubmit,
-  type Job as JobT,
-  type JobSubmit as JobSubmitT,
-  type RunnableJob,
-  recoveryOf,
-  subject,
-} from "./Schema.ts";
-import type { Followup, Operation } from "../Operation.ts";
+import { JobState, MirrorStatus, ReconcileStatus, type JobState as JobStateT } from "./Kinds.ts";
+import type { Job as JobT, RunnableJob } from "./Schema.ts";
+import type { Followup, Operation, Registered } from "../Operation.ts";
 
 const JobRow = S.Struct({
   id: S.Number,
@@ -160,19 +146,18 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
   checkedAt: row.checked_at,
 });
 
-const payloadJson = S.fromJsonString(JobSubmit);
-const decodePayload = S.decodeUnknownEffect(payloadJson);
-const encodePayload = S.encodeEffect(payloadJson);
-const isKnownCommand = S.is(JobCommand);
-
 /**
- * Reads a stored row as the registry and the hand-written kinds see it. A kind in the registry
- * keeps its payload as text for the operation to decode; any other kind is a hand-written
- * `JobSubmit` or unknown to this runner.
+ * Reads a stored row as the registry sees it. A job kind in the registry keeps its payload as
+ * text for the operation to decode; any other kind is unknown to this runner.
  */
-const readers = (operations: ReadonlyArray<Operation>) => {
+const readers = (registry: ReadonlyArray<Registered>) => {
   const operationOf = (command: string) =>
-    Option.fromUndefinedOr(operations.find((operation) => operation.name === command));
+    Option.fromUndefinedOr(
+      registry.find(
+        (operation): operation is Operation =>
+          operation.executor === "job" && operation.name === command,
+      ),
+    );
 
   /**
    * What listing shows of a row: its kind as the stored name, state and times. The subject is
@@ -183,10 +168,9 @@ const readers = (operations: ReadonlyArray<Operation>) => {
     ({
       id: row.id,
       command: row.command,
-      subject: Option.match(operationOf(row.command), {
-        onSome: (operation) => operation.subjectOf(row.payload),
-        onNone: () => S.decodeUnknownOption(payloadJson)(row.payload).pipe(Option.map(subject)),
-      }).pipe(Option.getOrNull),
+      subject: Option.flatMap(operationOf(row.command), (operation) =>
+        operation.subjectOf(row.payload),
+      ).pipe(Option.getOrNull),
       state: row.state,
       exitCode: row.exit_code,
       runnerRevision: row.runner_revision,
@@ -201,21 +185,14 @@ const readers = (operations: ReadonlyArray<Operation>) => {
    */
   const toRunnableJob = Effect.fn("Store.toRunnableJob")(function* (row: typeof JobRow.Type) {
     const operation = operationOf(row.command);
-    if (Option.isSome(operation)) {
-      return {
-        ...toJob(row),
-        _tag: "Registered",
-        operation: operation.value,
-        payload: row.payload,
-      } satisfies RunnableJob;
-    }
-    if (!isKnownCommand(row.command)) {
+    if (Option.isNone(operation)) {
       return yield* new UnknownOperation({ id: row.id, command: row.command });
     }
-    const submit = yield* decodePayload(row.payload).pipe(
-      Effect.mapError((cause) => new InvalidJobRow({ cause })),
-    );
-    return { ...toJob(row), _tag: "Legacy", submit } satisfies RunnableJob;
+    return {
+      ...toJob(row),
+      operation: operation.value,
+      payload: row.payload,
+    } satisfies RunnableJob;
   });
 
   return { operationOf, toJob, toRunnableJob };
@@ -239,7 +216,10 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     `.pipe(Effect.map((rows) => new Set(rows.map((r) => r.version))));
     const newest = Math.max(0, ...applied);
     if (newest > migrations.length) {
-      return yield* new NewerDatabase({ version: newest, known: migrations.length });
+      return yield* new NewerDatabase({
+        version: newest,
+        known: migrations.length,
+      });
     }
     yield* Effect.forEach(
       migrations,
@@ -283,11 +263,6 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
         Effect.asSome,
         Effect.catchTag("JobNotFound", () => Effect.succeedNone),
       );
-    });
-
-    /** Queue a job of a hand-written kind. */
-    const enqueue = Effect.fn("Store.enqueue")(function* (submit: JobSubmitT) {
-      return yield* insert(submit.command, yield* encodePayload(submit).pipe(Effect.orDie));
     });
 
     /**
@@ -474,7 +449,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           for (const row of active) {
             // A kind this runner does not know is marked interrupted and queues nothing.
             const followup = yield* toRunnableJob(row).pipe(
-              Effect.flatMap(recoveryOf),
+              Effect.flatMap(({ operation, payload }) => operation.recoveryOf(payload)),
               Effect.catchTag("UnknownOperation", () => Effect.succeedNone),
             );
             if (Option.isSome(followup)) {
@@ -658,7 +633,6 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     return {
       recordImage,
       findImage,
-      enqueue,
       enqueueRegistered,
       forgetUntriedReconciles,
       get,
@@ -705,7 +679,6 @@ export type StoreError =
   | JobNotStarting
   | JobNotActive
   | CancelRefused
-  | InvalidJobRow
   | UnknownOperation;
 
 /**

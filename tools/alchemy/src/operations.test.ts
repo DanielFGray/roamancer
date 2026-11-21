@@ -22,6 +22,7 @@ import * as Operation from "./Operation.ts";
 import { operations } from "./operations.ts";
 import * as Postgres from "./PostgresOperations.ts";
 import { Operations } from "./queue/Operations.ts";
+import { Spool } from "./queue/Spool.ts";
 import { under, type Paths } from "./queue/Paths.ts";
 import { JobCommandError, runJob } from "./queue/Run.ts";
 import { layerRpcServer } from "./queue/Serve.ts";
@@ -36,7 +37,7 @@ const stdioConnect = join(import.meta.dirname, "testing/stdioConnect.ts");
 
 /** The front end's rpc server over a temp folder, with a stub unit that records its starts. */
 const withFrontEnd = async <A, E>(
-  registry: ReadonlyArray<Operation.Operation>,
+  registry: ReadonlyArray<Operation.Registered>,
   use: (
     paths: Paths,
     started: ReadonlyArray<number>,
@@ -56,7 +57,7 @@ const withFrontEnd = async <A, E>(
       isActive: () => Effect.succeed(false),
     }),
   );
-  const services = Layer.mergeAll(storeLayer(paths.database), units).pipe(
+  const services = Layer.mergeAll(storeLayer(paths.database), units, Spool.layer(paths)).pipe(
     Layer.provideMerge(Operations.layer(registry)),
     Layer.provideMerge(BunServices.layer),
   );
@@ -82,7 +83,6 @@ describe("postgres-forget through the registry", () => {
       Effect.gen(function* () {
         const id = yield* submitOperation(Postgres.Forget, { major: 16 }, viaStdio(paths));
         const job = yield* (yield* Store).load(id);
-        assert.ok(job._tag === "Registered");
         assert.deepEqual(
           [job.command, job.payload, job.subject, job.state, started],
           ["postgres-forget", '{"major":16}', "16", "starting", [id]],
@@ -112,7 +112,6 @@ describe("postgres-forget through the registry", () => {
           '{"command":"postgres-forget","major":17}',
         );
         const job = yield* store.load(stored.id);
-        assert.ok(job._tag === "Registered");
         assert.deepEqual(job.operation.subjectOf(job.payload), Option.some("17"));
         assert.equal(job.subject, "17");
       }),

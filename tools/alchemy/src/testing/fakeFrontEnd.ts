@@ -7,20 +7,23 @@ import { type Cause, Effect, Layer, Queue, Sink, Stdio, Stream } from "effect";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
-import { Listing, listingLayer } from "../Operation.ts";
+import { Listing, listingLayer, type Operation } from "../Operation.ts";
 import { operations } from "../operations.ts";
 
+/** The registry's job operations: the fake serves their submits and nothing else. */
+const jobs = operations.filter((operation): operation is Operation => operation.executor === "job");
+
 /**
- * The front end as `ssh ctl alchemy-runner connect` reaches it: it lists the registry for the
- * ops check, records each submit in `inputs` as `{ operation, payload }`, and answers job 7.
+ * The front end as `ssh ctl alchemy-runner connect` reaches it: it lists the job operations for
+ * the ops check, records each submit in `inputs` as `{ operation, payload }`, and answers job 7.
  * The server lives in the spawn's scope.
  */
 export const fakeFrontEnd = Effect.fnUntraced(function* (inputs: Array<string>) {
   const toServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const fromServer = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const handlers = Layer.mergeAll(
-    listingLayer(operations),
-    ...operations.map((operation) =>
+    listingLayer(jobs),
+    ...jobs.map((operation) =>
       operation.serve((payload) =>
         Effect.sync(() => {
           inputs.push(`{"operation":${JSON.stringify(operation.name)},"payload":${payload}}`);
@@ -43,7 +46,7 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (inputs: Array<string>) 
   // The stdio protocol interrupts the fiber that built it when the client ends, as a stdio
   // server process exits; its own fiber keeps that from reaching the caller.
   yield* Layer.launch(
-    RpcServer.layer(Listing.merge(RpcGroup.make(...operations.map(({ rpc }) => rpc)))).pipe(
+    RpcServer.layer(Listing.merge(RpcGroup.make(...jobs.map(({ rpc }) => rpc)))).pipe(
       Layer.provide(handlers),
       Layer.provide(RpcServer.layerProtocolStdio),
       Layer.provide([stdio, serialization]),

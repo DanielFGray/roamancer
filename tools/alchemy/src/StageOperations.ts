@@ -135,10 +135,9 @@ export const requireFreshPlan = Effect.fn("requireFreshPlan")(function* (
     Effect.catchTags({
       JobNotFound: () => stale("no such job"),
       UnknownOperation: () => stale("not a plan"),
-      InvalidJobRow: () => stale("not a plan"),
     }),
   );
-  if (loaded._tag !== "Registered" || loaded.operation.name !== kinds.plan) {
+  if (loaded.operation.name !== kinds.plan) {
     return yield* stale("not a plan");
   }
   const planned = yield* decodeStageRequest(loaded.payload).pipe(

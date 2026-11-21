@@ -101,16 +101,10 @@ export const runJob = Effect.fn("queue.runJob")(function* (
         return yield* new JobCommandError({ message: error.message });
       }),
     ),
-    Effect.catchTag("InvalidJobRow", (error) =>
-      Effect.gen(function* () {
-        yield* store.abandon(id, "failed", 1);
-        return yield* new JobCommandError({ message: `job ${id}: ${error.message}` });
-      }),
-    ),
   );
 
   // An operation that runs without a login decides for itself what a missing token means.
-  const needsLogin = queued._tag === "Legacy" || queued.operation.needsLogin;
+  const needsLogin = queued.operation.needsLogin;
   const token = yield* readToken(paths).pipe(
     needsLogin
       ? Effect.tapErrorTag("LoginRequired", () => store.abandon(id, "failed", 1))

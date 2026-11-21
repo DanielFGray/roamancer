@@ -1,17 +1,19 @@
 /**
  * An operation: one privileged action, defined once (docs/design/control-plane-operations.md).
- * `Operation.job` makes a queued one. The value holds its payload type; the registry keeps
- * only the `Operation` view of it, whose methods take the stored payload as text, so a list of
- * operations needs no cast and no payload type.
+ * `Operation.job` makes a queued one and `Operation.direct` one the front end answers at once.
+ * The value holds its payload type; the registry keeps only the `Operation` or `Direct` view of
+ * it, so a list of operations needs no cast and no payload type.
  */
 import { Effect, Option, Schema as S } from "effect";
-import type { FileSystem, Layer, Path } from "effect";
+import { type FileSystem, type Layer, type Path, SchemaAST } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { jobServices } from "./JobServices.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { LoginRequired } from "./queue/Errors.ts";
+import type { Spool } from "./queue/Spool.ts";
 import type { Store } from "./queue/Store.ts";
+import type { Units } from "./queue/Units.ts";
 import { type Failure, type JobFailure, JobCommandError, mapQueuedFailure } from "./queue/Run.ts";
 
 /** The job that runs the operation: its row id, and the environment the job's body runs with. */
@@ -28,8 +30,62 @@ export type JobServices =
   | Path.Path
   | ChildProcessSpawner;
 
+/** What a direct operation's handler may need: the front end's services and the platform. */
+export type FrontEndServices = Store | Units | Spool | FileSystem.FileSystem;
+
+/** An entry of the registry: a job, or a direct operation. */
+export type Registered = Operation | Direct;
+
+/**
+ * The registry's view of a direct operation: the front end answers it at once and stores
+ * nothing. Its handler runs in the front end, interrupted when the connection drops.
+ */
+export interface Direct {
+  readonly executor: "direct";
+  /** The rpc tag. It never changes; a rename is a new operation. */
+  readonly name: string;
+  readonly summary: string;
+  readonly rpc: Rpc.AnyWithProps;
+  /** The payload's key names, which the `operations` rpc publishes for the ops check. */
+  readonly keys: ReadonlyArray<string>;
+  /** The handler layer, which the front end's rpc server provides with its services. */
+  readonly serve: Layer.Layer<never, never, FrontEndServices>;
+}
+
+/** A direct operation with its rpc's type, which a client needs to type a call. */
+export interface DirectOperation<R extends Rpc.AnyWithProps> extends Direct {
+  readonly rpc: R;
+}
+
+/**
+ * Answered by the front end at once, never stored. `rpc` names the operation and carries the
+ * payload, success and error schemas; its payload is a struct, as a job's is. `serve` makes
+ * the handler layer from the rpc's group, where the rpc's own type types the handler.
+ */
+export const direct = <R extends Rpc.AnyWithProps>(
+  rpc: R,
+  spec: {
+    readonly summary: string;
+    readonly serve: (group: RpcGroup.RpcGroup<R>) => Layer.Layer<never, never, FrontEndServices>;
+  },
+): DirectOperation<R> => ({
+  executor: "direct",
+  name: rpc._tag,
+  summary: spec.summary,
+  rpc,
+  keys: structKeys(rpc.payloadSchema),
+  serve: spec.serve(RpcGroup.make(rpc)),
+});
+
+/** The field names of a struct schema; none for any other schema. */
+const structKeys = (schema: S.Top) => {
+  const ast = SchemaAST.toEncoded(schema.ast);
+  return SchemaAST.isObjects(ast) ? ast.propertySignatures.map(({ name }) => String(name)) : [];
+};
+
 /** The registry's view of a job operation. Nothing here mentions the payload's type. */
 export interface Operation {
+  readonly executor: "job";
   /** The stored kind and the rpc tag. It never changes; a rename is a new operation. */
   readonly name: string;
   readonly summary: string;
@@ -94,7 +150,7 @@ export type Entry = typeof Entry.Type;
 export const Listing = RpcGroup.make(Rpc.make("operations", { success: S.Array(Entry) }));
 
 /** The handler of the `operations` rpc: each registered operation's entry. */
-export const listingLayer = (operations: ReadonlyArray<Operation>) =>
+export const listingLayer = (operations: ReadonlyArray<Registered>) =>
   Listing.toLayer({
     operations: () => Effect.succeed(operations.map(({ name, keys }): Entry => ({ name, keys }))),
   });
@@ -150,6 +206,7 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
       Effect.map((text): Followup => ({ name, payload: text })),
     );
   return {
+    executor: "job",
     name,
     summary: spec.summary,
     payload: spec.payload,

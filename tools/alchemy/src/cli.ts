@@ -16,7 +16,6 @@ import {
   Effect,
   FileSystem,
   Layer,
-  Match,
   Option,
   Redacted,
   Stdio,
@@ -26,7 +25,6 @@ import { Schema as S } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import * as path from "node:path";
-import * as BuildJobs from "./BuildJob.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Reconcile from "./Reconcile.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
@@ -47,20 +45,18 @@ import { layerWithToken, loopbackAddr, OpenBao } from "./OpenBao.ts";
 import { CliError } from "./CliError.ts";
 import * as TaskLog from "./TaskLog.ts";
 import { request as queueRequest } from "./queue/Client.ts";
-import { LoginRequired } from "./queue/Errors.ts";
 import * as QueueConnect from "./queue/Connect.ts";
 import * as QueueFinished from "./queue/Finished.ts";
 import * as QueuePaths from "./queue/Paths.ts";
 import * as QueueProtocol from "./queue/Protocol.ts";
 import * as QueueRun from "./queue/Run.ts";
 import * as QueueSignoff from "./queue/Signoff.ts";
-import type { BuildSubmit, JobSubmit } from "./queue/Schema.ts";
 import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
 import { Operations } from "./queue/Operations.ts";
+import { Spool } from "./queue/Spool.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
 import * as QueueSubmit from "./queue/Submit.ts";
-import * as QueueUpload from "./queue/Upload.ts";
 import * as QueueUnits from "./queue/Units.ts";
 
 /**
@@ -135,7 +131,6 @@ const makeCli = () =>
       signoff,
       signoffs,
       repository,
-      build,
       version,
       secret,
       logs,
@@ -165,25 +160,11 @@ const signoff = Command.make(
   ),
 );
 
-const build = Command.make(
-  "build",
-  {},
-  Effect.fn(function* () {
-    const stdio = yield* Stdio.Stdio;
-    const id = yield* QueueUpload.forwardBuild(stdio.stdin, QueuePaths.production.socket).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
-    );
-    yield* Console.log(id);
-  }),
-).pipe(
-  Command.withDescription(
-    "Queue a build: stdin is one build request JSON line, then the exported tree's tar; print the job id",
-  ),
-);
-
 const signoffs = Command.make(
   "signoffs",
-  { app: Argument.String("app").pipe(Argument.withDescription("The cartridge name to list")) },
+  {
+    app: Argument.String("app").pipe(Argument.withDescription("The cartridge name to list")),
+  },
   Effect.fn(function* ({ app }) {
     yield* QueueSignoff.printSignoffs(app, QueuePaths.production.socket).pipe(
       Effect.mapError((error) => new CliError({ message: error.message })),
@@ -229,7 +210,9 @@ const connect = Command.make(
 
 const wait = Command.make(
   "wait",
-  { id: Argument.Int("id").pipe(Argument.withDescription("The job id `submit` printed")) },
+  {
+    id: Argument.Int("id").pipe(Argument.withDescription("The job id `submit` printed")),
+  },
   Effect.fn(function* ({ id }) {
     const failure = yield* QueueSubmit.waitJob(id, QueuePaths.production.socket).pipe(Effect.flip);
     if (failure._tag === "SubmitExit") return yield* new AlchemyFailed({ code: failure.code });
@@ -425,7 +408,9 @@ const dash = Command.make(
   "dash",
   {},
   Effect.fn(function* () {
-    const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: fleetUrl });
+    const client = yield* HttpApiClient.make(FleetApi.FleetApi, {
+      baseUrl: fleetUrl,
+    });
     const snapshot = yield* client.fleet.snapshot().pipe(
       Effect.mapError(
         (error) =>
@@ -473,7 +458,9 @@ const queueLayer = (paths: typeof QueuePaths.production) =>
     QueueServe.layerRpcServer(paths),
     kvSecretsLayer,
   ).pipe(
-    Layer.provideMerge(Layer.mergeAll(storeLayer(paths.database), QueueUnits.layer)),
+    Layer.provideMerge(
+      Layer.mergeAll(storeLayer(paths.database), QueueUnits.layer, Spool.layer(paths)),
+    ),
     // The rpc server and the store both read the registry.
     Layer.provideMerge(Operations.layer(operations)),
     Layer.provideMerge(BunServices.layer),
@@ -571,27 +558,10 @@ export const executeQueuedJob =
         Effect.mapError((error) => new QueueRun.JobCommandError({ message: error.message })),
       );
       const jobEnv = { ...controller, ...env };
-      yield* Match.value(job).pipe(
-        Match.tag("Registered", ({ operation, payload }) =>
-          operation
-            .start(payload, { id: job.id, env: jobEnv })
-            .pipe(Effect.provide(host.services(jobEnv))),
-        ),
-        // ts-2b4735 moves the remaining kinds into the registry and deletes this branch.
-        Match.tag("Legacy", ({ submit }) =>
-          legacyJob(submit, job.id).pipe(Effect.provide(host.services(jobEnv))),
-        ),
-        Match.exhaustive,
-        QueueRun.mapQueuedFailure,
-      );
+      yield* job.operation
+        .start(job.payload, { id: job.id, env: jobEnv })
+        .pipe(Effect.provide(host.services(jobEnv)), QueueRun.mapQueuedFailure);
     });
-
-const legacyJob = (submit: JobSubmit, jobId: number) =>
-  Effect.gen(function* () {
-    const bao = yield* OpenBao;
-    yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
-    return yield* buildJob(submit, jobId);
-  });
 
 /**
  * The key names stored at each referenced KV path, as the front end reads them with the
@@ -604,7 +574,9 @@ const frontEndKeys = Effect.fn("frontEndKeys")(function* (references: Cartridge.
   }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
   if (answer._tag === "error") return yield* new CliError({ message: answer.message });
   if (answer._tag !== "secretKeysListed") {
-    return yield* new CliError({ message: `the front end answered ${answer._tag}` });
+    return yield* new CliError({
+      message: `the front end answered ${answer._tag}`,
+    });
   }
   return new Map(Object.entries(answer.stored));
 });
@@ -613,7 +585,10 @@ const decodeReferences = (text: string) =>
   S.decodeUnknownEffect(S.fromJsonString(S.Record(S.String, S.Array(S.String))))(text).pipe(
     Effect.map((record): Cartridge.KvReferences => new Map(Object.entries(record))),
     Effect.mapError(
-      () => new CliError({ message: `not a JSON object of KV paths and their keys: ${text}` }),
+      () =>
+        new CliError({
+          message: `not a JSON object of KV paths and their keys: ${text}`,
+        }),
     ),
   );
 
@@ -659,24 +634,3 @@ const main = Effect.gen(function* () {
 );
 
 if (import.meta.main) main.pipe(BunRuntime.runMain);
-
-/**
- * A `build` job: build the tree the front end stored, record its digest, and remove the spool
- * file whatever the outcome. The registry's name and CA folder are site settings that the
- * unit's environment carries.
- */
-const buildJob = Effect.fn("buildJob")(function* (submit: BuildSubmit, jobId: number) {
-  const site = yield* BuildJobs.siteFromEnv;
-  const fs = yield* FileSystem.FileSystem;
-  const tarFile = QueuePaths.spoolFile(QueuePaths.production, submit.spool);
-  yield* BuildJobs.runBuild(
-    {
-      repository: submit.repository,
-      key: submit.key,
-      jobId,
-      tarFile,
-      memoryMaxMB: submit.memoryMaxMB,
-    },
-    site,
-  ).pipe(Effect.ensuring(fs.remove(tarFile, { force: true }).pipe(Effect.ignore)));
-});

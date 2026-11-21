@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job`, and every job kind but `build` (ts-2b4735). `Operation.direct` and `Operation.operator` are not built.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload. The other direct operations and `Operation.operator` are not built (ts-2b4735).
 
 ## Summary
 
@@ -12,7 +12,7 @@ The hand-built queue stays. `effect/workflow` replays an interrupted step, which
 
 ## Why
 
-Adding one operation today costs about 45 to 85 routing lines across 5 files, however small its handler is (baseline in the ep-9a8f2b log). postgres-forget has a handler of about 27 lines and paid about 46 lines of routing. Every operation pays:
+Before the registry, adding one operation cost about 45 to 85 routing lines across 5 files, however small its handler was (baseline in the ep-9a8f2b log). postgres-forget has a handler of about 27 lines and paid about 46 lines of routing. Every operation paid:
 
 - a literal in `JobCommand` (`src/queue/Kinds.ts`);
 - a struct, a union member and a `subject` case (`src/queue/Schema.ts`), and a `recoveryStage` decision;
@@ -21,7 +21,7 @@ Adding one operation today costs about 45 to 85 routing lines across 5 files, ho
 - the merge-order rule: a new kind or key makes `ops` fail against an older runner (AGENTS.md);
 - the closed union: stored rows decode with `JobCommand` and `JobSubmit`, so removing a kind or adding a required key needs a queue store migration (AGENTS.md; exec's `task` key needed 72 lines in ca4fd4c).
 
-The transport adds its own fixed code: `queue/Protocol.ts` (145 lines), `queue/Client.ts` (81), the request switch in `queue/Serve.ts` (307) and `queue/Upload.ts` (32). Every direct request is a member of the `Request` union and a case of that switch. The rpc server replaces both.
+The transport added its own fixed code: `queue/Protocol.ts` (145 lines), `queue/Client.ts` (81), the request switch in `queue/Serve.ts` (307) and `queue/Upload.ts` (32). Every direct request is a member of the `Request` union and a case of that switch. The rpc server replaces both.
 
 ## The operation
 
@@ -53,7 +53,7 @@ An operation has:
 
 `Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored.
 
-A registered row is stored as its bare payload, and its `command` column is the operation's name. `Store.load` resolves a row to `Registered { operation, payload }` when the registry has the kind, and to `Legacy { submit }` for a kind that still has a hand-written payload; ts-2b4735 deletes `Legacy`. `src/queue/Operations.ts` carries the registry to the store and the rpc server, so neither imports an operation. It has no default, because a runner built without it would read every registered row as unknown. The submit rpc answers with the job id or fails with `SubmitRefused` (the store or the job unit failed); a runner without the rpc answers "Unknown request tag", which `ops` reports as "run ops switch".
+A registered row is stored as its bare payload, and its `command` column is the operation's name. `Store.load` resolves a row to its operation and the payload text when the registry has the kind, and fails with `UnknownOperation` otherwise. `src/queue/Operations.ts` carries the registry to the store and the rpc server, so neither imports an operation. It has no default, because a runner built without it would read every registered row as unknown. The submit rpc answers with the job id or fails with `SubmitRefused` (the store or the job unit failed); a runner without the rpc answers "Unknown request tag", which `ops` reports as "run ops switch".
 
 The workstation command stays hand-written, because it holds real interface logic such as the `--yes` confirmation. It calls `Remote.call(PostgresForget, { major })`. That call is typed by the operation, so the command cannot send a payload the runner does not accept.
 
@@ -94,7 +94,13 @@ The client's layer is built into the caller's scope (`Layer.build`, then `provid
 
 ## The build upload
 
-Today `ops image`/`signoff` send one JSON line, then the raw tar bytes, through `alchemy-runner build` on ssh's stdin (`queue/Upload.ts`). The build becomes a direct operation whose payload is a stream of byte chunks. The rpc's binary serialization carries each chunk as raw bytes, so the upload costs no base64 and no JSON parse of the tar.
+The build is three operations (`src/BuildOperations.ts`). Effect's rpc streams only from the server to the client, so the tree cannot be one request with a streamed payload:
+
+1. `build-upload` (direct) opens an upload of `size` bytes and stays open. It first answers `Opened { spool }`, an id the front end picks, so no request names a path.
+2. `build-chunk` (direct) writes one chunk at an offset. `ops` sends the tree as 1 MiB chunks, one at a time, on the same connection (`Remote.uploadBuild`). The binary serialization carries each chunk as raw bytes, so the upload costs no base64 and no JSON parse of the tar.
+3. When the last byte arrives, `build-upload` queues a `build` job (a job operation) that names the spool id, starts the next job, and answers `Queued { id }`.
+
+`queue/Spool.ts` owns the spool folder. An upload writes `<id>.tar.partial` in the scope of the open `build-upload` request. A dropped connection interrupts that request, and the scope removes the file, so only a complete upload queues a build. A complete upload is renamed to `<id>.tar`, which the build job reads and then removes. Each upload first sweeps every file that no open upload and no queued, starting or running build names, so a canceled or interrupted build's file goes at the next upload. A chunk out of order or past the upload's size is refused, and `size` is at most `maxBuildBytes`.
 
 ## Stored rows: lazy decode
 
@@ -169,6 +175,6 @@ The registry alone removes the cost that each new operation pays, and it could k
 1. The rpc transport and the hand-off group: `alchemy-runner connect`, the front end's rpc socket, `src/gate/HandOff.ts`, and the `operations` rpc. It ships through `ops rebuild`.
 2. ts-0f4293: lazy decode of stored rows and unknown kinds.
 3. ts-5e186c: postgres-forget on the registry, its old cases deleted.
-4. ts-2b4735: every other operation, then delete `JobCommand`'s hand list, the dispatch switch, the `Remote.ts` methods and the line protocol.
+4. ts-2b4735: every other operation, then delete the `Remote.ts` methods and the line protocol. `JobCommand`, the hand-written job payloads and the dispatch switch are gone.
 5. ts-0177d7: AGENTS.md rules to match the table above.
 6. ts-bc0e1b: measure the next operation against the baseline.

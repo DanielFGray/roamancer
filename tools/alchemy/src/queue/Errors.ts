@@ -54,14 +54,6 @@ export class CancelRefused extends S.TaggedError<CancelRefused>()("CancelRefused
   }
 }
 
-export class InvalidJobRow extends S.TaggedError<InvalidJobRow>()("InvalidJobRow", {
-  cause: S.Unknown,
-}) {
-  override get message() {
-    return "job row payload failed schema decode";
-  }
-}
-
 /** A stored job names a kind that this runner does not have; an older runner meets a newer row. */
 export class UnknownOperation extends S.TaggedError<UnknownOperation>()("UnknownOperation", {
   id: S.Number,

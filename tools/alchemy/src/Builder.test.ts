@@ -4,27 +4,25 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Context, Effect, Layer, Option, Stream } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
 import { Builder } from "./Builder.ts";
 import { OpsError } from "./Exec.ts";
-import { Remote } from "./Remote.ts";
+import { type BuildRequest, Remote } from "./Remote.ts";
 
 const digest = `sha256:${"a".repeat(64)}`;
-const image = { repository: "registry.cluster:5000/probe", key: "c".repeat(40) };
-// Builder forwards the archive without reading it, so any bytes stand in for a tar.
+const image = {
+  repository: "registry.cluster:5000/probe",
+  key: "c".repeat(40),
+};
+// Builder hands the archive on without reading it, so any bytes stand in for a tar.
 const archiveBytes = new TextEncoder().encode("Dockerfile\0FROM scratch\n");
 
 describe("Builder.build", () => {
-  it("sends one request line and then the archive unchanged, waits for the job, and pins the recorded digest", async () => {
+  it("uploads the archive with the image and memory limit, waits for the job, and pins the recorded digest", async () => {
     const run = await build(Option.some(digest));
-    const newline = run.sent.indexOf(10);
-    const request = JSON.parse(new TextDecoder().decode(run.sent.subarray(0, newline)));
-    assert.deepEqual(
-      { ...request, size: undefined },
-      { _tag: "build", ...image, memoryMaxMB: 1024, size: undefined },
-    );
-    assert.deepEqual(run.sent.subarray(newline + 1), archiveBytes);
-    assert.equal(archiveBytes.length, request.size);
+    assert.deepEqual(run.sent, [
+      { archive: run.archive, request: { ...image, memoryMaxMB: 1024 } },
+    ]);
     assert.deepEqual(run.waited, [["wait", "7"]]);
     assert.equal(run.result, `${image.repository}:${image.key}@${digest}`);
   });
@@ -41,16 +39,14 @@ const build = async (recorded: Option.Option<string>) => {
   const folder = mkdtempSync(join(tmpdir(), "builder-archive-"));
   const archive = join(folder, "tree.tar");
   writeFileSync(archive, archiveBytes);
-  let sent = new Uint8Array(0);
+  const sent: Array<{ archive: string; request: BuildRequest }> = [];
   const waited: Array<ReadonlyArray<string>> = [];
   const remote = {
-    build: (request: Stream.Stream<Uint8Array, unknown>) =>
-      Stream.runCollect(request).pipe(
-        Effect.map((chunks) => {
-          sent = Uint8Array.from(chunks.flatMap((chunk) => [...chunk]));
-          return 7;
-        }),
-      ),
+    build: (archive: string, request: BuildRequest) =>
+      Effect.sync(() => {
+        sent.push({ archive, request });
+        return 7;
+      }),
     direct: (args: ReadonlyArray<string>) => Effect.sync(() => void waited.push(args)),
     findImage: () => Effect.succeed(recorded),
   } as unknown as Context.Service.Shape<typeof Remote>;
@@ -64,7 +60,7 @@ const build = async (recorded: Option.Option<string>) => {
       Effect.provide(BunServices.layer),
       Effect.runPromise,
     );
-    return { ...outcome, sent, waited };
+    return { ...outcome, archive, sent, waited };
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

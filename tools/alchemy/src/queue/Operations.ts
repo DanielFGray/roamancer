@@ -5,11 +5,11 @@
  * registered row as unknown, fail those jobs and plan nothing for them after a crash.
  */
 import { Context, Layer } from "effect";
-import type { Operation } from "../Operation.ts";
+import type { Registered } from "../Operation.ts";
 
-export class Operations extends Context.Service<Operations, ReadonlyArray<Operation>>()(
+export class Operations extends Context.Service<Operations, ReadonlyArray<Registered>>()(
   "alchemy/queue/Operations",
 ) {
-  static readonly layer = (operations: ReadonlyArray<Operation>) =>
+  static readonly layer = (operations: ReadonlyArray<Registered>) =>
     Layer.succeed(Operations, operations);
 }

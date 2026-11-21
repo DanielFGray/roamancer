@@ -4,18 +4,18 @@
  * inherited unix socket's address as `{}`, and Effect's socket server fails on it.
  */
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import { Effect, FileSystem, Layer, Option, Redacted, Schedule, Schema as S } from "effect";
+import { Effect, FileSystem, Layer, Match, Option, Redacted, Schedule, Schema as S } from "effect";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
 import { HandOff, HandOffFailed, serialization } from "../gate/HandOff.ts";
-import { Listing, listingLayer, type Operation, SubmitRefused } from "../Operation.ts";
+import { Listing, listingLayer, type Registered, SubmitRefused } from "../Operation.ts";
 import { QueueProtocolError, TokenWriteError } from "./Errors.ts";
 import { Operations } from "./Operations.ts";
-import { spoolFile, type Paths } from "./Paths.ts";
-import { type BuildUpload, decodeRequestLine, Request, Response } from "./Protocol.ts";
+import type { Paths } from "./Paths.ts";
+import { decodeRequestLine, Request, Response } from "./Protocol.ts";
 import { readToken } from "./Run.ts";
-import { legacySubmit, unitName } from "./Schema.ts";
+import { unitName } from "./Schema.ts";
 import { KvSecrets } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { Store } from "./Store.ts";
@@ -61,7 +61,7 @@ const storeToken = (paths: Paths, value: string) =>
       .pipe(Effect.mapError((error) => new TokenWriteError({ message: error.message })));
   });
 
-const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
+const fulfill = (paths: Paths, request: Request) =>
   Effect.gen(function* () {
     const store = yield* Store;
     switch (request._tag) {
@@ -114,7 +114,10 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
         const stored = yield* Effect.forEach(request.paths, (path) =>
           Effect.map(secrets.keys(token, path), (keys) => [path, keys] as const),
         );
-        return { _tag: "secretKeysListed" as const, stored: Object.fromEntries(stored) };
+        return {
+          _tag: "secretKeysListed" as const,
+          stored: Object.fromEntries(stored),
+        };
       }
       case "next": {
         const started = yield* tryStart();
@@ -125,7 +128,10 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
       }
       case "findImage": {
         const digest = yield* store.findImage(request);
-        return { _tag: "imageFound" as const, digest: Option.getOrNull(digest) };
+        return {
+          _tag: "imageFound" as const,
+          digest: Option.getOrNull(digest),
+        };
       }
       case "signoff": {
         const recorded = yield* store.recordSignoff({
@@ -146,83 +152,6 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
     }
   });
 
-/**
- * Store the `size` bytes that follow a build request line (`first` holds those already read
- * with the line), then queue the build job. A partial upload is removed, so the spool holds
- * only complete trees.
- */
-const receiveBuild = (
-  paths: Paths,
-  request: BuildUpload,
-  first: Uint8Array,
-  pull: Effect.Effect<ReadonlyArray<Uint8Array>, Socket.SocketError>,
-) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const store = yield* Store;
-    const spool = crypto.randomUUID();
-    const file = spoolFile(paths, spool);
-    const partial = `${file}.partial`;
-    yield* fs.makeDirectory(paths.spool, { recursive: true, mode: 0o700 });
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const out = yield* fs.open(partial, { flag: "w", mode: 0o600 });
-        let received = 0;
-        const accept = Effect.fnUntraced(function* (chunk: Uint8Array) {
-          received += chunk.length;
-          if (received > request.size) {
-            return yield* new QueueProtocolError({ message: "the upload is longer than its size" });
-          }
-          yield* out.writeAll(chunk);
-        });
-        yield* accept(first);
-        while (received < request.size) {
-          for (const chunk of yield* pull) yield* accept(chunk);
-        }
-      }),
-    ).pipe(Effect.tapError(() => fs.remove(partial, { force: true }).pipe(Effect.ignore)));
-    yield* fs.rename(partial, file);
-    const job = yield* store.enqueue({
-      command: "build",
-      repository: request.repository,
-      key: request.key,
-      spool,
-      memoryMaxMB: request.memoryMaxMB,
-    });
-    yield* tryStart();
-    return { _tag: "submitted" as const, id: job.id };
-  });
-
-/**
- * Remove spool files that no queued or running build job names: a canceled or interrupted
- * build never reaches its own cleanup.
- */
-export const sweepSpool = Effect.fn("queue.sweepSpool")(function* (paths: Paths) {
-  const fs = yield* FileSystem.FileSystem;
-  const store = yield* Store;
-  const builds = yield* Effect.forEach(
-    (yield* store.list()).filter(
-      (job) => job.command === "build" && ["queued", "starting", "running"].includes(job.state),
-    ),
-    (job) => store.load(job.id),
-  );
-  const live = new Set(
-    builds.flatMap((job) =>
-      Option.toArray(
-        Option.flatMap(legacySubmit(job), (submit) =>
-          submit.command === "build" ? Option.some(`${submit.spool}.tar`) : Option.none(),
-        ),
-      ),
-    ),
-  );
-  const names = yield* fs.readDirectory(paths.spool).pipe(Effect.orElseSucceed(() => []));
-  yield* Effect.forEach(
-    names.filter((name) => !live.has(name)),
-    (name) => fs.remove(`${paths.spool}/${name}`, { force: true }),
-    { discard: true },
-  );
-});
-
 /** What answering one request needs and may fail with; the connection turns any failure into an error response. */
 type Handled = Effect.Effect<Response, unknown, Store | Units | KvSecrets | FileSystem.FileSystem>;
 
@@ -230,8 +159,6 @@ const handleConnection = (paths: Paths, socket: Socket.Socket) =>
   Effect.scoped(
     Effect.gen(function* () {
       const pull = yield* Socket.readerBytes(socket);
-      // The request line is text; a build request is followed by raw tar bytes, so bytes are
-      // read and only the line is decoded.
       let buffered = new Uint8Array(0);
       while (!buffered.includes(10)) {
         const batch = yield* pull;
@@ -240,11 +167,7 @@ const handleConnection = (paths: Paths, socket: Socket.Socket) =>
       const end = buffered.indexOf(10);
       const line = new TextDecoder().decode(buffered.subarray(0, end));
       const response: Response = yield* decodeRequest(line).pipe(
-        Effect.flatMap((request): Handled =>
-          request._tag === "build"
-            ? receiveBuild(paths, request, buffered.subarray(end + 1), pull)
-            : fulfill(paths, request),
-        ),
+        Effect.flatMap((request): Handled => fulfill(paths, request)),
         Effect.catch((error: unknown) =>
           Effect.succeed({
             _tag: "error" as const,
@@ -277,7 +200,6 @@ const handleConnection = (paths: Paths, socket: Socket.Socket) =>
 export const serve = (paths: Paths) =>
   Effect.gen(function* () {
     yield* recover();
-    yield* sweepSpool(paths);
     yield* tryStart();
     yield* Effect.repeat(tryStart(), Schedule.spaced("30 seconds")).pipe(
       Effect.forkDetach,
@@ -301,11 +223,11 @@ export const layerServer = (paths: Paths) =>
   );
 
 /**
- * The rpc handlers: the gate's token hand-off, the registry's `operations` list, and one submit
- * rpc for each operation in the registry. A submit stores the payload as a row, starts the next
- * job as the line protocol's `submit` does, and answers with the row's id.
+ * The rpc handlers: the gate's token hand-off, the registry's `operations` list, one submit rpc
+ * for each job operation, and each direct operation's own handler. A submit stores the payload
+ * as a row, starts the next job, and answers with the row's id.
  */
-const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
+const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Registered>) =>
   Layer.mergeAll(
     HandOff.toLayer({
       token: ({ value }) =>
@@ -315,12 +237,18 @@ const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
     }),
     listingLayer(operations),
     ...operations.map((operation) =>
-      operation.serve((payload) =>
-        Effect.gen(function* () {
-          const job = yield* (yield* Store).enqueueRegistered(operation.name, payload);
-          yield* tryStart();
-          return job.id;
-        }).pipe(Effect.mapError((error) => new SubmitRefused({ message: error.message }))),
+      Match.value(operation).pipe(
+        Match.when({ executor: "direct" }, ({ serve }) => serve),
+        Match.when({ executor: "job" }, (job) =>
+          job.serve((payload) =>
+            Effect.gen(function* () {
+              const queued = yield* (yield* Store).enqueueRegistered(job.name, payload);
+              yield* tryStart();
+              return queued.id;
+            }).pipe(Effect.mapError((error) => new SubmitRefused({ message: error.message }))),
+          ),
+        ),
+        Match.exhaustive,
       ),
     ),
   );

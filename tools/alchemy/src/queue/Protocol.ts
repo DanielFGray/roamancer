@@ -4,9 +4,8 @@
  */
 import { Schema as S } from "effect";
 import { JobState } from "./Kinds.ts";
-import { BuildMemoryMB } from "../BuildLimits.ts";
 import { SecretKey, SecretPath } from "../Job.ts";
-import { Job, maxBuildBytes } from "./Schema.ts";
+import { Job } from "./Schema.ts";
 
 export const List = S.TaggedStruct("list", {});
 export const Show = S.TaggedStruct("show", { id: S.Number });
@@ -25,19 +24,6 @@ const ImageName = { repository: S.NonEmptyString, key: ImageKey };
  * credentials, so its tag proves nothing, but a recorded digest names fixed content.
  */
 export const FindImage = S.TaggedStruct("findImage", ImageName);
-
-/**
- * Build an app's tree. The request line is followed by exactly `size` bytes, a tar of the
- * exported tree. The front end stores the tar and queues a `build` job; the answer is
- * `submitted` with that job's id. A tar cannot ride in a JSON submit, which the queue keeps.
- */
-export const BuildUpload = S.TaggedStruct("build", {
-  repository: S.NonEmptyString,
-  key: ImageKey,
-  memoryMaxMB: BuildMemoryMB,
-  size: S.Int.check(S.isBetween({ minimum: 1, maximum: maxBuildBytes })),
-});
-export type BuildUpload = typeof BuildUpload.Type;
 
 const Hex40 = S.String.check(S.isPattern(/^[0-9a-f]{40}$/));
 const Hex64 = S.String.check(S.isPattern(/^[0-9a-f]{64}$/));
@@ -93,7 +79,6 @@ export const Request = S.Union([
   Signoffs,
   SetSecret,
   SecretKeys,
-  BuildUpload,
 ]);
 export type Request = typeof Request.Type;
 

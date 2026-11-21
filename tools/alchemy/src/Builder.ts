@@ -1,12 +1,12 @@
 /**
- * Build a commit's tree through the runner. The tree goes to the runner as git's archive over
- * ssh; the runner uploads it, builds it as a Nomad job on a worker node, checks the digest the
+ * Build a commit's tree through the runner. The tree goes to the runner's front end as git's
+ * archive; the runner builds it as a Nomad job on a worker node, checks the digest the
  * job prints against the registry, and records it. Every image, from `ops stage` or from a
  * push, comes from that one build path with one set of limits. This returns the pinned
  * reference `repository:key@digest`; the tag only names the tree for people, and a deploy pins
  * the digest.
  */
-import { Console, Context, Effect, FileSystem, Layer, Option, Stream } from "effect";
+import { Console, Context, Effect, Layer, Option } from "effect";
 import { OpsError } from "./Exec.ts";
 import { imageDigest } from "./ReleaseImage.ts";
 import { Remote } from "./Remote.ts";
@@ -23,7 +23,6 @@ export interface BuildImage {
 export class Builder extends Context.Service<Builder>()("ops/Builder", {
   make: Effect.gen(function* () {
     const remote = yield* Remote;
-    const fs = yield* FileSystem.FileSystem;
 
     /**
      * Send `archive`, the commit's tree as `Git.exportArchive` writes it, and wait for the build
@@ -36,19 +35,7 @@ export class Builder extends Context.Service<Builder>()("ops/Builder", {
       image: BuildImage,
       memoryMaxMB: number,
     ) {
-      const { size } = yield* fs.stat(archive);
-      // One request line, then the tar it counts: the runner's front end stores the tar and
-      // queues the build.
-      const request = JSON.stringify({
-        _tag: "build",
-        repository: image.repository,
-        key: image.key,
-        memoryMaxMB,
-        size: Number(size),
-      });
-      const id = yield* remote.build(
-        Stream.concat(Stream.make(new TextEncoder().encode(`${request}\n`)), fs.stream(archive)),
-      );
+      const id = yield* remote.build(archive, { ...image, memoryMaxMB });
       yield* remote.direct(["wait", `${id}`]);
       const digest = yield* remote.findImage(image);
       return yield* Option.match(digest, {

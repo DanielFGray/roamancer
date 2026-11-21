@@ -11,6 +11,7 @@ import { under, type Paths } from "../queue/Paths.ts";
 import { layerRpcServer } from "../queue/Serve.ts";
 import { layer as storeLayer } from "../queue/Store.ts";
 import { Operations } from "../queue/Operations.ts";
+import { Spool } from "../queue/Spool.ts";
 import { Units } from "../queue/Units.ts";
 import { HandOff, handOffToken } from "./HandOff.ts";
 
@@ -37,7 +38,7 @@ const withServer = async <A>(
         }),
       ).pipe(
         Effect.provide(
-          Layer.mergeAll(storeLayer(paths.database), idleUnits).pipe(
+          Layer.mergeAll(storeLayer(paths.database), idleUnits, Spool.layer(paths)).pipe(
             Layer.provideMerge(Operations.layer([])),
             Layer.provideMerge(BunServices.layer),
           ),

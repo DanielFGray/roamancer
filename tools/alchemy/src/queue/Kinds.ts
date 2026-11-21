@@ -1,11 +1,8 @@
 /**
- * The queue's two closed vocabularies: what a job does and where it stands. This module
- * imports only Schema, so the fleet page can decode runner jobs in a browser.
+ * The queue's closed vocabularies: where a job stands, and what reconcile and the mirror left.
+ * This module imports only Schema, so the fleet page can decode runner jobs in a browser.
  */
 import { Schema as S } from "effect";
-
-export const JobCommand = S.Literals(["build"]);
-export type JobCommand = typeof JobCommand.Type;
 
 export const JobState = S.Literals([
   "queued",

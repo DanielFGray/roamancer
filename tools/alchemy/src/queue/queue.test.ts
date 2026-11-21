@@ -25,6 +25,7 @@ import {
   FileSystem as FileSystemModule,
   Layer,
   Option,
+  Queue,
   Redacted,
   Schedule,
   Schema as S,
@@ -32,9 +33,11 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
+import { RpcGroup } from "effect/rpc";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
-import { stdioSocket, submitOperation } from "../Remote.ts";
+import * as Build from "../BuildOperations.ts";
+import { rpcClient, stdioSocket, submitOperation, uploadBuild } from "../Remote.ts";
 import { dial } from "../gate/Dial.ts";
 import { ReconcileStage } from "../ReconcileOperation.ts";
 import * as Stage from "../StageOperations.ts";
@@ -43,14 +46,15 @@ import { spoolFile, under, type Paths } from "./Paths.ts";
 import { decodeRequest } from "./Protocol.ts";
 import * as Mirror from "../Mirror.ts";
 import { runJob } from "./Run.ts";
-import { legacySubmit, unitName } from "./Schema.ts";
+import { unitName } from "./Schema.ts";
 import { handOffToken } from "../gate/HandOff.ts";
-import { layerRpcServer, layerServer, recover, serve, sweepSpool } from "./Serve.ts";
+import { layerRpcServer, layerServer, recover, serve } from "./Serve.ts";
 import { KvSecrets, pipedValue } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
 import { operations } from "../operations.ts";
 import { Operations } from "./Operations.ts";
+import { Spool } from "./Spool.ts";
 import { recordSignoff } from "./Signoff.ts";
 import { waitJob } from "./Submit.ts";
 import { Units } from "./Units.ts";
@@ -129,7 +133,7 @@ const fakeUnits = (options?: {
 };
 
 const storeUnits = (paths: Paths, units: Layer.Layer<Units>) =>
-  Layer.mergeAll(storeLayer(paths.database), units).pipe(
+  Layer.mergeAll(storeLayer(paths.database), units, Spool.layer(paths)).pipe(
     Layer.provideMerge(Operations.layer(operations)),
     Layer.provideMerge(BunServices.layer),
   );
@@ -372,7 +376,10 @@ describe("queue signoffs", () => {
           const first = yield* store.recordSignoff(sample);
           assert.equal(first.id, 1);
           assert.equal(first.app, "shop");
-          const second = yield* store.recordSignoff({ ...sample, summary: "newer" });
+          const second = yield* store.recordSignoff({
+            ...sample,
+            summary: "newer",
+          });
           assert.equal(second.id, 2);
           const listed = yield* store.listSignoffs("shop");
           assert.deepEqual(
@@ -761,7 +768,10 @@ describe("queue socket", () => {
   it("finds the digest the store recorded for an image key, and a later record replaces it", async () => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
-    const image = { repository: "registry.cluster:5000/shop", key: "c".repeat(40) };
+    const image = {
+      repository: "registry.cluster:5000/shop",
+      key: "c".repeat(40),
+    };
     const find = () => Effect.runPromise(request(paths.socket, { _tag: "findImage", ...image }));
     try {
       assert.deepEqual(await find(), { _tag: "imageFound", digest: null });
@@ -774,7 +784,11 @@ describe("queue socket", () => {
         assert.deepEqual(await find(), { _tag: "imageFound", digest });
       }
       const other = await Effect.runPromise(
-        request(paths.socket, { _tag: "findImage", ...image, key: "d".repeat(40) }),
+        request(paths.socket, {
+          _tag: "findImage",
+          ...image,
+          key: "d".repeat(40),
+        }),
       );
       assert.deepEqual(other, { _tag: "imageFound", digest: null });
     } finally {
@@ -1093,7 +1107,7 @@ describe("queue migration", () => {
             ["shop-staged"],
           );
           assert.deepEqual(
-            listed.map((job) => (job._tag === "Registered" ? JSON.parse(job.payload) : job._tag)),
+            listed.map((job) => JSON.parse(job.payload)),
             [
               {
                 command: "exec",
@@ -1150,7 +1164,11 @@ describe("stage rows a runner before the registry stored", () => {
     const { root, paths } = tempRoot();
     try {
       await createStore(paths);
-      const deploy = { ...Stage.recorded("shop"), cartridge: "{}", planJobId: 1 };
+      const deploy = {
+        ...Stage.recorded("shop"),
+        cartridge: "{}",
+        planJobId: 1,
+      };
       seedRow(paths, {
         command: "deploy",
         payload: storedBefore("deploy", deploy),
@@ -1172,7 +1190,7 @@ describe("stage rows a runner before the registry stored", () => {
         ),
       );
       assert.deepEqual(
-        enqueued.map((job) => [job.command, job.subject, job._tag === "Registered" && job.payload]),
+        enqueued.map((job) => [job.command, job.subject, job.payload]),
         [["plan", "shop", JSON.stringify(Stage.recorded("shop"))]],
       );
     } finally {
@@ -1184,8 +1202,16 @@ describe("stage rows a runner before the registry stored", () => {
     const { root, paths } = tempRoot();
     try {
       await createStore(paths);
-      const planned = { ...Stage.recorded("shop"), cartridge: '{"name":"shop"}', revision: "r" };
-      seedRow(paths, { command: "plan", payload: storedBefore("plan", planned), state: "queued" });
+      const planned = {
+        ...Stage.recorded("shop"),
+        cartridge: '{"name":"shop"}',
+        revision: "r",
+      };
+      seedRow(paths, {
+        command: "plan",
+        payload: storedBefore("plan", planned),
+        state: "queued",
+      });
       await withStore(
         paths,
         fakeUnits().layer,
@@ -1215,7 +1241,11 @@ describe("queue lazy decode of stored rows", () => {
         payload: '{"command":"retired-op"}',
         state: "running",
       });
-      seedRow(paths, { command: "plan", payload: "not json", state: "succeeded" });
+      seedRow(paths, {
+        command: "plan",
+        payload: "not json",
+        state: "succeeded",
+      });
       const server = await runServe(paths, fakeUnits().layer);
       try {
         const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
@@ -1244,7 +1274,11 @@ describe("queue lazy decode of stored rows", () => {
     const { root, paths } = tempRoot();
     try {
       await createStore(paths);
-      seedRow(paths, { command: "retired-op", payload: "{}", state: "starting" });
+      seedRow(paths, {
+        command: "retired-op",
+        payload: "{}",
+        state: "starting",
+      });
       const error = await Effect.runPromise(
         runJob(1, paths, () => Effect.void).pipe(
           Effect.flip,
@@ -1270,7 +1304,11 @@ describe("queue lazy decode of stored rows", () => {
     const { root, paths } = tempRoot();
     try {
       await createStore(paths);
-      seedRow(paths, { command: "retired-op", payload: "{}", state: "running" });
+      seedRow(paths, {
+        command: "retired-op",
+        payload: "{}",
+        state: "running",
+      });
       await withStore(
         paths,
         fakeUnits().layer,
@@ -1304,14 +1342,12 @@ describe("queue lazy decode of stored rows", () => {
         fakeUnits().layer,
         Effect.flatMap(Store, (store) => store.load(1)),
       );
-      assert.equal(job._tag === "Registered" && job.operation.name, ReconcileStage.name);
+      assert.equal(job.operation.name, ReconcileStage.name);
       assert.equal(job.subject, "shop");
-      assert.deepEqual(
-        S.decodeUnknownSync(S.fromJsonString(ReconcileStage.payload))(
-          job._tag === "Registered" ? job.payload : "",
-        ),
-        { stage: "shop", retry: false },
-      );
+      assert.deepEqual(S.decodeUnknownSync(S.fromJsonString(ReconcileStage.payload))(job.payload), {
+        stage: "shop",
+        retry: false,
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1397,7 +1433,11 @@ describe("queue plan gate", () => {
           const store = yield* Store;
           const drift = yield* store.enqueueRegistered(
             "drift",
-            JSON.stringify({ ...Stage.recorded("shop"), cartridge: "{}", revision: "r" }),
+            JSON.stringify({
+              ...Stage.recorded("shop"),
+              cartridge: "{}",
+              revision: "r",
+            }),
           );
           yield* store.reserveNext();
           yield* store.claim(drift.id, "rev");
@@ -1657,74 +1697,146 @@ describe("queue wait client", () => {
 });
 
 describe("build upload", () => {
-  const upload = {
-    _tag: "build",
+  const request = {
     repository: "registry.cluster:5000/shop",
     key: "e".repeat(40),
     memoryMaxMB: 2048,
   };
+  const decodeBuild = S.decodeUnknownSync(S.fromJsonString(Build.Build.payload));
 
-  it("stores the tar byte for byte under the spool id and queues a build job that names it", async () => {
+  /** Upload `tree` as `ops` does, over the rpc socket through `connect`'s stdio; the job id. */
+  const upload = (paths: Paths, tree: Uint8Array) => {
+    const archive = join(paths.spool, "..", "tree.tar");
+    writeFileSync(archive, tree);
+    return Effect.runPromise(
+      uploadBuild(archive, request, viaRpc(paths)).pipe(Effect.provide(BunServices.layer)),
+    );
+  };
+
+  /** The spool's file names once no upload holds a partial file, within five seconds. */
+  const settledSpool = async (paths: Paths) => {
+    for (let tries = 0; tries < 50; tries++) {
+      const names = existsSync(paths.spool) ? readdirSync(paths.spool) : [];
+      if (!names.some((name) => name.endsWith(".partial"))) return names.sort();
+      await delay(100);
+    }
+    assert.fail(`a partial upload stayed in ${paths.spool}`);
+  };
+
+  it("stores a tree of several chunks byte for byte under an id the front end picks, then queues and starts its build", async () => {
     const { root, paths } = tempRoot();
-    const server = await runServe(paths, fakeUnits().layer);
-    // Every byte value, so a text decoder anywhere on the path would change the file.
-    const tar = Buffer.from(Array.from({ length: 70_000 }, (_, index) => index % 256));
+    const units = fakeUnits();
+    const server = await runServe(paths, units.layer);
+    // Every byte value, past two chunk boundaries, so a lost or text-decoded chunk shows.
+    const tree = Uint8Array.from({ length: 2 * 1024 * 1024 + 70_000 }, (_, index) => index % 256);
     try {
-      const answer = await send(paths, { ...upload, size: tar.length }, tar);
-      assert.equal(answer._tag, "submitted");
+      const id = await upload(paths, tree);
       const job = await withStore(
         paths,
         fakeUnits().layer,
-        Effect.flatMap(Store, (store) => store.load(answer.id!)),
+        Effect.flatMap(Store, (store) => store.load(id)),
       );
-      const submit = legacySubmit(job);
-      assert.ok(Option.isSome(submit) && submit.value.command === "build");
-      assert.equal(submit.value.repository, upload.repository);
-      assert.deepEqual(readFileSync(spoolFile(paths, submit.value.spool)), tar);
+      const queued = decodeBuild(job.payload);
+      assert.deepEqual(
+        [job.command, queued.repository, queued.key, queued.memoryMaxMB, units.starts],
+        ["build", request.repository, request.key, request.memoryMaxMB, [id]],
+      );
+      assert.deepEqual(readFileSync(spoolFile(paths, queued.spool)), Buffer.from(tree));
+      assert.deepEqual(await settledSpool(paths), [`${queued.spool}.tar`]);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("refuses an upload longer than its size, and leaves no file in the spool", async () => {
+  /**
+   * Open an upload of 100 bytes, send 10 of them, then `leave`: the partial file must go and no
+   * build may be queued.
+   */
+  const leaveMidUpload = async (leave: (paths: Paths) => Effect.Effect<void>) => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
     try {
-      const answer = await send(paths, { ...upload, size: 10 }, Buffer.alloc(50, 1));
-      assert.equal(answer._tag, "error");
-      assert.deepEqual(readdirSync(paths.spool), []);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* rpcClient(
+            RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc),
+            viaRpc(paths),
+          );
+          // The upload stays open while its events are read: ending the stream would end it.
+          const events = yield* Queue.unbounded<typeof Build.UploadEvent.Type>();
+          yield* client["build-upload"]({ ...request, size: 100 }).pipe(
+            Stream.runForEach((event) => Queue.offer(events, event)),
+            Effect.forkScoped,
+          );
+          const opened = yield* Queue.take(events);
+          assert.equal(opened._tag, "Opened");
+          if (opened._tag !== "Opened") return;
+          yield* client["build-chunk"]({
+            spool: opened.spool,
+            offset: 0,
+            bytes: new Uint8Array(10),
+          });
+          yield* leave(paths);
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      );
+      assert.deepEqual(await settledSpool(paths), []);
+      const jobs = await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.flatMap(Store, (store) => store.list()),
+      );
+      assert.deepEqual(jobs, []);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
+  };
+
+  it("drops a partial upload and queues nothing when the client ends its connection mid-upload", async () => {
+    await leaveMidUpload(() => Effect.void);
   });
 
-  it("sweeps spool files that no live build job names", async () => {
+  it("drops a partial upload and queues nothing when the connection dies mid-upload", async () => {
+    // Kill the stdio bridge, as a dropped ssh would end, so the client sends no interrupt.
+    await leaveMidUpload((paths) =>
+      Effect.sync(() => void spawnSync("pkill", ["-KILL", "-f", paths.rpcSocket])),
+    );
+  });
+
+  it("sweeps spool files no live build names at the next upload, and keeps one a build queued before the registry names", async () => {
     const { root, paths } = tempRoot();
-    mkdirSync(paths.spool, { recursive: true });
-    const live = "11111111-1111-1111-1111-111111111111";
+    const server = await runServe(paths, fakeUnits({ active: new Set([99]) }).layer);
+    const older = "11111111-1111-1111-1111-111111111111";
     const orphan = "22222222-2222-2222-2222-222222222222";
-    writeFileSync(spoolFile(paths, live), "x");
+    mkdirSync(paths.spool, { recursive: true });
+    writeFileSync(spoolFile(paths, older), "x");
     writeFileSync(spoolFile(paths, orphan), "x");
+    writeFileSync(`${spoolFile(paths, orphan)}.partial`, "x");
     try {
       await withStore(
         paths,
         fakeUnits().layer,
-        Effect.gen(function* () {
-          const store = yield* Store;
-          yield* store.enqueue({
-            command: "build",
-            repository: upload.repository,
-            key: upload.key,
-            spool: live,
-            memoryMaxMB: 2048,
-          });
-          yield* sweepSpool(paths);
-        }),
+        // The line protocol's build stored `command` in its payload.
+        Effect.flatMap(Store, (store) =>
+          store.enqueueRegistered(
+            "build",
+            JSON.stringify({ command: "build", ...request, spool: older }),
+          ),
+        ),
       );
-      assert.deepEqual(readdirSync(paths.spool), [`${live}.tar`]);
+      const id = await upload(paths, new Uint8Array(5));
+      const job = await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.flatMap(Store, (store) => store.load(id)),
+      );
+      assert.deepEqual(
+        await settledSpool(paths),
+        [`${older}.tar`, `${decodeBuild(job.payload).spool}.tar`].sort(),
+      );
     } finally {
+      await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1949,11 +2061,21 @@ describe("queue reconcile jobs", () => {
  * answers each key read from `stored`, with the token it was given as the last key.
  */
 const recordingWriter = (stored: Record<string, ReadonlyArray<string>> = {}) => {
-  const writes: Array<{ token: string; path: string; key: string; value: string }> = [];
+  const writes: Array<{
+    token: string;
+    path: string;
+    key: string;
+    value: string;
+  }> = [];
   const layer = Layer.succeed(KvSecrets, {
     write: (token, path, key, value) =>
       Effect.sync(() => {
-        writes.push({ token: Redacted.value(token), path, key, value: Redacted.value(value) });
+        writes.push({
+          token: Redacted.value(token),
+          path,
+          key,
+          value: Redacted.value(value),
+        });
       }),
     keys: (token, path) => Effect.succeed([...(stored[path] ?? []), Redacted.value(token)]),
   });
@@ -1970,10 +2092,16 @@ describe("secret keys on the socket", () => {
     );
     const keys = () =>
       Effect.runPromise(
-        request(paths.socket, { _tag: "secretKeys", paths: ["secret/data/shop", "secret/data/b"] }),
+        request(paths.socket, {
+          _tag: "secretKeys",
+          paths: ["secret/data/shop", "secret/data/b"],
+        }),
       );
     try {
-      assert.deepEqual(await keys(), { _tag: "error", message: "run ops login" });
+      assert.deepEqual(await keys(), {
+        _tag: "error",
+        message: "run ops login",
+      });
       await sendToken(paths, "minted-token");
       assert.deepEqual(await keys(), {
         _tag: "secretKeysListed",
@@ -1996,20 +2124,38 @@ describe("secret set on the socket", () => {
     const server = await runServe(paths, fakeUnits().layer, writer.layer);
     const set = (path = "secret/data/shop") =>
       Effect.runPromise(
-        request(paths.socket, { _tag: "setSecret", path, key: "api_key", value: "v 1" }),
+        request(paths.socket, {
+          _tag: "setSecret",
+          path,
+          key: "api_key",
+          value: "v 1",
+        }),
       );
     // A platform stage's own secrets sit on the runner-owned mount.
     const platformPath = "platform/data/stages/platform-observability/openobserve";
     try {
-      assert.deepEqual(await set(), { _tag: "error", message: "run ops login" });
+      assert.deepEqual(await set(), {
+        _tag: "error",
+        message: "run ops login",
+      });
       assert.deepEqual(writer.writes, []);
 
       await sendToken(paths, "minted-token");
       assert.deepEqual(await set(), { _tag: "secretSet" });
       assert.deepEqual(await set(platformPath), { _tag: "secretSet" });
       assert.deepEqual(writer.writes, [
-        { token: "minted-token", path: "secret/data/shop", key: "api_key", value: "v 1" },
-        { token: "minted-token", path: platformPath, key: "api_key", value: "v 1" },
+        {
+          token: "minted-token",
+          path: "secret/data/shop",
+          key: "api_key",
+          value: "v 1",
+        },
+        {
+          token: "minted-token",
+          path: platformPath,
+          key: "api_key",
+          value: "v 1",
+        },
       ]);
       // The value is written at once, never queued.
       assert.deepEqual(await Effect.runPromise(request(paths.socket, { _tag: "list" })), {

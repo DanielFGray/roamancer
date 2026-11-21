@@ -3,10 +3,11 @@
  * that needs the host's state or tokens is a registered operation (operations.ts): `ops` submits
  * it through the front end's rpc socket (`call`), then follows the job with
  * `alchemy-runner wait`. The host runs only the runner its last `ops switch` or `ops rebuild`
- * installed. That runner refuses a request with a key it does not know, so a checkout newer
- * than the runner cannot send a request it would misread; before the first job, `ops` only notes that runner code here is
- * not live. A job answers with its exit code: its output is for the operator to read, because
- * the journal holds the job's stdout and stderr as one stream.
+ * installed. On each connection `ops` first reads that runner's operation list and stops a call
+ * the runner lacks, or whose key it does not know, before the runner sees it (`checkOffered`);
+ * before the first job, `ops` notes that runner code here is not live. A job answers with its
+ * exit code: its output is for the operator to read, because the journal holds the job's stdout
+ * and stderr as one stream.
  */
 import {
   Array as Arr,
@@ -14,7 +15,9 @@ import {
   Console,
   Context,
   Effect,
+  FileSystem,
   Layer,
+  Match,
   Option,
   Queue,
   Redacted,
@@ -35,6 +38,7 @@ import * as Mirror from "./Mirror.ts";
 import { production, repositoryOf } from "./queue/Paths.ts";
 import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
 import { needsRebuild } from "./gate/Rules.ts";
+import * as Build from "./BuildOperations.ts";
 import { type Entry, type JobOperation, Listing } from "./Operation.ts";
 import { Site } from "./Site.ts";
 
@@ -61,20 +65,10 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       }),
     );
 
-    /**
-     * Queue a build: `request` is one build request line and then the tar it counts (see
-     * `Builder`). Returns the build job's id.
-     */
-    const build = Effect.fn("Remote.build")(function* (
-      request: Stream.Stream<Uint8Array, PlatformError>,
-    ) {
+    /** Upload `archive` and queue its build (see `uploadBuild`). Returns the build job's id. */
+    const build = Effect.fn("Remote.build")(function* (archive: string, request: BuildRequest) {
       yield* noteRevision;
-      const printed = yield* Exec.output("ssh", [yield* site.host, `${runner} build`], request);
-      return yield* S.decodeUnknownEffect(S.NumberFromString)(printed.trim()).pipe(
-        Effect.mapError(
-          () => new Exec.OpsError({ message: `build printed no job id: ${printed}` }),
-        ),
-      );
+      return yield* uploadBuild(archive, request, frontEndSocket(yield* site.host));
     });
 
     /** Record a signoff on the host (not a job) and return its id. */
@@ -99,7 +93,9 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       ).pipe(
         Effect.mapError(
           (error) =>
-            new Exec.OpsError({ message: `signoffs printed invalid JSON: ${error.message}` }),
+            new Exec.OpsError({
+              message: `signoffs printed invalid JSON: ${error.message}`,
+            }),
         ),
       );
     });
@@ -116,7 +112,10 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const createRepository = Effect.fn("Remote.createRepository")(function* (app: string) {
       const host = yield* site.host;
       const printed = yield* Exec.output("ssh", [host, `${runner} repository ${Exec.quote(app)}`]);
-      return { created: printed.trim() === "created", url: yield* repositoryUrl(app) };
+      return {
+        created: printed.trim() === "created",
+        url: yield* repositoryUrl(app),
+      };
     });
 
     /**
@@ -384,7 +383,11 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
       RpcClient.make(Listing, { flatten: true }),
       RpcClient.make(RpcGroup.make(operation.rpc), { flatten: true }),
     ]).pipe(Effect.provideContext(context));
-    yield* checkOffered(yield* listing("operations", undefined), operation.name, payload);
+    yield* checkOffered(
+      yield* listing("operations", undefined),
+      operation.name,
+      Object.keys(payload),
+    );
     return yield* submit(operation.name, payload);
   },
   Effect.scoped,
@@ -395,26 +398,102 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
         RpcClientError: (error) => refused(operation, error),
         SubmitRefused: (error) => refused(operation, error),
       }),
-      // Only a runner from before the list lacks a tag here: checkOffered stops the rest.
-      Effect.catchDefect((defect) =>
-        S.is(UnknownRequestTag)(defect)
-          ? runnerOlder("it has no operation list")
-          : Effect.die(defect),
-      ),
+      olderWithoutList,
     ),
 );
 
+/** What a build needs besides its tree: the image it makes and the memory it may use. */
+export interface BuildRequest {
+  readonly repository: string;
+  readonly key: string;
+  readonly memoryMaxMB: number;
+}
+
+/** The most bytes one `build-chunk` carries, well under the rpc's 16 MiB frame. */
+const chunkBytes = 1024 * 1024;
+
 /**
- * Fail unless the runner's list has `name` with every key `payload` sets. A key the runner
- * does not know would make it refuse the request, so ops says why first.
+ * Upload `archive` through the front end that `connection` reaches, and return the id of the
+ * build job it queues. After the ops check, a `build-upload` request opens the upload and stays
+ * open; the tree goes as `build-chunk` requests, one at a time, on the same connection; the
+ * upload then answers with the job. Ending this scope early ends the connection, and the front
+ * end drops the partial upload with it.
  */
-const checkOffered = (offered: ReadonlyArray<Entry>, name: string, payload: object) =>
+export const uploadBuild = Effect.fn("Remote.uploadBuild")(
+  function* <R>(archive: string, request: BuildRequest, connection: Connection<R>) {
+    const fs = yield* FileSystem.FileSystem;
+    const size = Number((yield* fs.stat(archive)).size);
+    const payload = { ...request, size };
+    const context = yield* protocolOver(connection);
+    const [listing, client] = yield* Effect.all([
+      RpcClient.make(Listing, { flatten: true }),
+      RpcClient.make(RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc), {
+        flatten: true,
+      }),
+    ]).pipe(Effect.provideContext(context));
+    const offered = yield* listing("operations", undefined);
+    yield* checkOffered(offered, Build.Upload.name, Object.keys(payload));
+    yield* checkOffered(offered, Build.Chunk.name, Build.Chunk.keys);
+
+    const sendTree = (spool: string) =>
+      fs.stream(archive, { chunkSize: chunkBytes }).pipe(
+        Stream.runFoldEffect(
+          () => 0,
+          (offset, bytes) =>
+            client("build-chunk", { spool, offset, bytes }).pipe(Effect.as(offset + bytes.length)),
+        ),
+        // The front end waits for `size` bytes; a shorter file would leave it waiting.
+        Effect.flatMap((sent) =>
+          sent === size
+            ? Effect.void
+            : new Exec.OpsError({
+                message: `${archive} changed while it was sent: ${sent} of ${size} bytes`,
+              }),
+        ),
+      );
+    const queued = yield* client("build-upload", payload).pipe(
+      Stream.runFoldEffect(
+        () => Option.none<number>(),
+        (job, event) =>
+          Match.valueTags(event, {
+            Opened: ({ spool }) => Effect.as(sendTree(spool), job),
+            Queued: ({ id }) => Effect.succeed(Option.some(id)),
+          }),
+      ),
+    );
+    return yield* Option.match(queued, {
+      onNone: () => Effect.fail(new Exec.OpsError({ message: "the upload queued no build" })),
+      onSome: Effect.succeed,
+    });
+  },
+  Effect.scoped,
+  (effect) =>
+    effect.pipe(
+      Effect.catchTags({
+        RpcClientError: (error) => refused(Build.Upload, error),
+        UploadRefused: (error) => refused(Build.Upload, error),
+      }),
+      olderWithoutList,
+    ),
+);
+
+/** Only a runner from before the list lacks a tag here: checkOffered stops the rest. */
+const olderWithoutList = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catchDefect(effect, (defect) =>
+    S.is(UnknownRequestTag)(defect) ? runnerOlder("it has no operation list") : Effect.die(defect),
+  );
+
+/**
+ * Fail unless the runner's list has `name` with every key in `keys`. The runner skips a key it
+ * does not know, so ops says why first.
+ */
+const checkOffered = (offered: ReadonlyArray<Entry>, name: string, keys: ReadonlyArray<string>) =>
   Option.match(
     Arr.findFirst(offered, (entry) => entry.name === name),
     {
       onNone: () => runnerOlder(`it has no ${name}`),
       onSome: (entry) => {
-        const missing = Object.keys(payload).filter((key) => !entry.keys.includes(key));
+        const missing = keys.filter((key) => !entry.keys.includes(key));
         return missing.length === 0
           ? Effect.void
           : runnerOlder(`its ${name} has no ${missing.join(", ")}`);
@@ -457,7 +536,9 @@ export const stdioSocket = Effect.fn("Remote.stdioSocket")(function* (
   const spawner = yield* ChildProcessSpawner;
   // stderr stays on this terminal, so ssh's own messages (host key, refused login) show.
   const child = yield* spawner.spawn(ChildProcess.make(command, args, { stderr: "inherit" }));
-  const closed = new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1000 }) });
+  const closed = new Socket.SocketError({
+    reason: new Socket.SocketCloseError({ code: 1000 }),
+  });
 
   const inbox = yield* Queue.unbounded<Uint8Array, Socket.SocketError>();
   yield* Effect.addFinalizer(() => Queue.fail(inbox, closed));
@@ -479,7 +560,10 @@ export const stdioSocket = Effect.fn("Remote.stdioSocket")(function* (
   const outbox = yield* Queue.bounded<Uint8Array, Cause.Done>(16);
   yield* Stream.fromQueue(outbox).pipe(
     Stream.run(child.stdin),
-    Effect.ignoreCause({ log: true, message: "writing to the child's stdin failed" }),
+    Effect.ignoreCause({
+      log: true,
+      message: "writing to the child's stdin failed",
+    }),
     Effect.forkScoped,
   );
 
