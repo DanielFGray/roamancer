@@ -58,6 +58,29 @@ pkgs.testers.runNixOSTest {
         front_end_runs("${package}")
         control.succeed("alchemy-runner --help | grep -q submit")
 
+    with subtest("the operator reaches the rpc socket through alchemy-runner connect"):
+        # `ops` speaks rpc to the front end through `ssh <host> alchemy-runner connect`; the
+        # gate hands the token over on the same socket.
+        control.wait_for_file("/run/alchemy/rpc.sock")
+        control.succeed(
+            "test \"$(stat -c '%U %G %a' /run/alchemy/rpc.sock)\""
+            " = \"$(stat -c '%U %G %a' /run/alchemy/submit.sock)\""
+        )
+
+        def rpc(tag, payload):
+            request = '{"_tag":"Request","id":"1","tag":"%s","payload":%s,"headers":[]}' % (tag, payload)
+            control.succeed(f"echo '{request}' > /tmp/request.ndjson && chmod 644 /tmp/request.ndjson")
+            # connect ends when its stdin does, so stdin stays open until the answer is back.
+            return control.succeed(
+                as_login("${operator}", "(cat /tmp/request.ndjson; sleep 2) | alchemy-runner connect")
+            )
+
+        stored = rpc("token", '{"value":"vm-token"}')
+        assert '"Success"' in stored, stored
+        control.succeed("test \"$(cat /run/alchemy/openbao.token)\" = vm-token")
+        unknown = rpc("no-such-operation", "{}")
+        assert "Unknown request tag" in unknown, unknown
+
     with subtest("only alchemy-switch moves the profile"):
         control.fail(f"runuser -u alchemy -- nix-env --profile {profile} --set ${other}")
         control.succeed(as_switch(f"nix-env --profile {profile} --set ${other}"))
