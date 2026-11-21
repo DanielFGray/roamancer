@@ -218,7 +218,7 @@ const readers = (operations: ReadonlyArray<Operation>) => {
     return { ...toJob(row), _tag: "Legacy", submit } satisfies RunnableJob;
   });
 
-  return { toJob, toRunnableJob };
+  return { operationOf, toJob, toRunnableJob };
 };
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -226,7 +226,7 @@ const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
   make: Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { toJob, toRunnableJob } = readers(yield* Operations);
+    const { operationOf, toJob, toRunnableJob } = readers(yield* Operations);
 
     yield* sql`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -285,44 +285,54 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       );
     });
 
-    /**
-     * Queue a job. A stage has at most one reconcile job of each kind (timer or retry) waiting or
-     * running, so a second request returns that job: the timer fires every minute whatever a
-     * release takes. A retry never merges into a timer job, which would skip the tried tree. A new
-     * reconcile also removes the stage's finished reconcile jobs that tried nothing, so a minute
-     * timer does not fill the queue's list; the journal keeps their output.
-     */
+    /** Queue a job of a hand-written kind. */
     const enqueue = Effect.fn("Store.enqueue")(function* (submit: JobSubmitT) {
-      const payload = yield* encodePayload(submit).pipe(Effect.orDie);
-      if (submit.command !== "reconcile") return yield* insert(submit.command, payload);
-      const stage = submit.stage;
+      return yield* insert(submit.command, yield* encodePayload(submit).pipe(Effect.orDie));
+    });
+
+    /**
+     * Queue a registered operation's job; `payload` is the text its schema encoded. An operation
+     * that declares `reuseActive` gets back the job with the same payload that is queued,
+     * starting or running, if there is one.
+     */
+    const enqueueRegistered = Effect.fn("Store.enqueueRegistered")(function* (
+      name: string,
+      payload: string,
+    ) {
+      const reuse = Option.exists(operationOf(name), (operation) => operation.reuseActive);
+      if (!reuse) return yield* insert(name, payload);
       return yield* sql.withTransaction(
         Effect.gen(function* () {
           const active = yield* sql<{ id: number }>`
             SELECT id FROM jobs
-            WHERE command = 'reconcile'
-              AND json_extract(payload, '$.stage') = ${stage}
-              AND coalesce(json_extract(payload, '$.retry'), 0) = ${submit.retry ? 1 : 0}
+            WHERE command = ${name}
+              AND payload = ${payload}
               AND state IN ('queued', 'starting', 'running')
             LIMIT 1
           `;
           if (active[0] !== undefined) return yield* get(active[0].id);
-          yield* sql`
-            DELETE FROM jobs
-            WHERE command = 'reconcile'
-              AND json_extract(payload, '$.stage') = ${stage}
-              AND state IN ('succeeded', 'canceled')
-              AND id NOT IN (SELECT tried_job FROM reconciles WHERE tried_job IS NOT NULL)
-          `;
-          return yield* insert(submit.command, payload);
+          return yield* insert(name, payload);
         }),
       );
     });
 
     /**
-     * Store a row of any kind; `payload` is the text the kind's own schema reads. A registered
-     * operation's rpc handler calls this as `enqueueRegistered`, with the bare payload.
+     * Remove the stage's finished reconcile jobs that tried nothing, so a minute timer does not
+     * fill the queue's list; the journal keeps their output. A reconcile job runs this first.
      */
+    const forgetUntriedReconciles = Effect.fn("Store.forgetUntriedReconciles")(function* (
+      stage: string,
+    ) {
+      yield* sql`
+        DELETE FROM jobs
+        WHERE command = 'reconcile'
+          AND json_extract(payload, '$.stage') = ${stage}
+          AND state IN ('succeeded', 'canceled')
+          AND id NOT IN (SELECT tried_job FROM reconciles WHERE tried_job IS NOT NULL)
+      `;
+    });
+
+    /** Store a row of any kind; `payload` is the text the kind's own schema reads. */
     const insert = Effect.fn("Store.insert")(function* (command: string, payload: string) {
       const rows = yield* sql<{ id: number }>`
         INSERT INTO jobs (command, payload, state, created_at)
@@ -649,7 +659,8 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       recordImage,
       findImage,
       enqueue,
-      enqueueRegistered: insert,
+      enqueueRegistered,
+      forgetUntriedReconciles,
       get,
       getOption,
       load,

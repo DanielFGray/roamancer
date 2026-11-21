@@ -6,7 +6,7 @@ import { Config, Effect, FileSystem, Option, Path, Schema as S } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { JobNotFound, JobNotStarting, LoginRequired } from "./Errors.ts";
 import type { Paths } from "./Paths.ts";
-import { legacySubmit, type RunnableJob } from "./Schema.ts";
+import type { RunnableJob } from "./Schema.ts";
 import { Store } from "./Store.ts";
 
 /** Exit code from a failed Alchemy run; matched by `_tag` only. */
@@ -109,13 +109,12 @@ export const runJob = Effect.fn("queue.runJob")(function* (
     ),
   );
 
-  // A reconcile job decides for itself what a missing token means: it records "run ops login"
-  // and exits 0, so the timer does not fill the queue with failed rows while nobody is logged in.
-  const submit = legacySubmit(queued);
+  // An operation that runs without a login decides for itself what a missing token means.
+  const needsLogin = queued._tag === "Legacy" || queued.operation.needsLogin;
   const token = yield* readToken(paths).pipe(
-    Option.exists(submit, (legacy) => legacy.command === "reconcile")
-      ? Effect.catchTag("LoginRequired", () => Effect.succeed(""))
-      : Effect.tapErrorTag("LoginRequired", () => store.abandon(id, "failed", 1)),
+    needsLogin
+      ? Effect.tapErrorTag("LoginRequired", () => store.abandon(id, "failed", 1))
+      : Effect.catchTag("LoginRequired", () => Effect.succeed("")),
   );
 
   const runnerRevision = yield* Config.option(Config.String("ALCHEMY_RUNNER_REVISION")).pipe(

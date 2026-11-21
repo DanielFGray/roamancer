@@ -12,6 +12,7 @@ import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
 import * as Stage from "./StageOperations.ts";
 import * as Git from "./Git.ts";
+import { ReconcileStage } from "./ReconcileOperation.ts";
 import { Remote } from "./Remote.ts";
 
 /** What a stage job carries besides the stage. */
@@ -268,7 +269,7 @@ const reconcile = Command.make(
     ),
   },
   Effect.fn(function* ({ stage }) {
-    yield* (yield* Remote).reconcile(stage);
+    yield* (yield* Remote).call(ReconcileStage, { stage, retry: true });
   }),
 ).pipe(
   Command.withDescription(

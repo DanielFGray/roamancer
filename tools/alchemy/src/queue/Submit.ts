@@ -1,7 +1,6 @@
 /**
- * `alchemy-runner submit` queues one request and prints its id; `alchemy-runner wait <id>`
- * streams the job unit's journal until the job ends and exits with its code. SIGINT during
- * wait cancels a job that is still queued or starting.
+ * `alchemy-runner wait <id>` streams the job unit's journal until the job ends and exits with
+ * its code. SIGINT during wait cancels a job that is still queued or starting.
  */
 import { Console, Effect, Fiber, Option, Ref, Runtime, Schema as S, Stream } from "effect";
 import { ChildProcess } from "effect/process";
@@ -9,7 +8,6 @@ import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
 import { QueueProtocolError } from "./Errors.ts";
 import { production } from "./Paths.ts";
-import { decodeRequestLine, newerRequestHint, Submit } from "./Protocol.ts";
 import { unitName } from "./Schema.ts";
 
 /** Process exit for a finished job; 1 when the terminal state has no exit code. */
@@ -21,30 +19,6 @@ export class SubmitExit extends S.TaggedError<SubmitExit>()("SubmitExit", {
     return this.code;
   }
 }
-
-const decodeSubmit = decodeRequestLine(Submit);
-
-/** Queue the job that `text`, one JSON submit request, describes; return its id. */
-export const submitJob = Effect.fn("queue.submitJob")(function* (
-  text: string,
-  socketPath: string = production.socket,
-) {
-  const body = yield* decodeSubmit(text).pipe(
-    Effect.mapError(
-      (error) =>
-        new QueueProtocolError({
-          message: `invalid submit request: ${error.message}${newerRequestHint}`,
-        }),
-    ),
-  );
-  const submitted = yield* request(socketPath, body);
-  if (submitted._tag === "error")
-    return yield* new QueueProtocolError({ message: submitted.message });
-  if (submitted._tag !== "submitted") {
-    return yield* new QueueProtocolError({ message: `unexpected response ${submitted._tag}` });
-  }
-  return submitted.id;
-});
 
 const exitCodeOf = (state: string, exitCode: number | null): number => {
   if (exitCode !== null) return exitCode;

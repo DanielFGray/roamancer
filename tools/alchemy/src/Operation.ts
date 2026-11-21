@@ -9,6 +9,8 @@ import type { FileSystem, Layer, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { jobServices } from "./JobServices.ts";
+import { OpenBao } from "./OpenBao.ts";
+import { LoginRequired } from "./queue/Errors.ts";
 import type { Store } from "./queue/Store.ts";
 import { type Failure, type JobFailure, JobCommandError, mapQueuedFailure } from "./queue/Run.ts";
 
@@ -35,11 +37,24 @@ export interface Operation {
   readonly rpc: Rpc.Any;
   /** The payload's key names, which the `operations` rpc publishes for the ops check. */
   readonly keys: ReadonlyArray<string>;
+  /**
+   * False when a job runs without a login and its `run` checks the token itself. Otherwise the
+   * job fails with "run ops login" before `run` when the token is missing or no longer valid.
+   */
+  readonly needsLogin: boolean;
+  /**
+   * True when a submit with the same payload as a job that is queued, starting or running gets
+   * that job back instead of a new one.
+   */
+  readonly reuseActive: boolean;
   /** The row's subject for the fleet page; none when the stored payload does not decode. */
   readonly subjectOf: (payload: string) => Option.Option<string>;
   /** The job crash recovery queues after this one is interrupted; none when it queues nothing. */
   readonly recoveryOf: (payload: string) => Effect.Effect<Option.Option<Followup>>;
-  /** Decode the stored payload, then run. A payload that does not decode fails the job. */
+  /**
+   * Decode the stored payload, check the login (`needsLogin`), then run. A payload that does not
+   * decode fails the job.
+   */
   readonly start: (
     payload: string,
     job: JobContext,
@@ -118,6 +133,10 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     readonly payload: PayloadSchema<Payload, Encoded>;
     readonly subject: (payload: Payload) => string;
     readonly recovery: (payload: Payload) => Effect.Effect<Option.Option<Followup>>;
+    /** Default true; see `Operation.needsLogin`. */
+    readonly needsLogin?: boolean;
+    /** Default false; see `Operation.reuseActive`. */
+    readonly reuseActive?: boolean;
     readonly run: (payload: Payload, job: JobContext) => Effect.Effect<void, Failed, JobServices>;
   },
 ): JobOperation<Payload, Encoded> => {
@@ -143,6 +162,8 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     payload: spec.payload,
     rpc,
     keys: Object.keys(spec.payload.fields),
+    needsLogin: spec.needsLogin ?? true,
+    reuseActive: spec.reuseActive ?? false,
     subjectOf: (payload) => Option.map(decodeOption(payload), spec.subject),
     followup,
     recoveryOf: (payload) =>
@@ -158,6 +179,7 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
               message: `${name}: the stored payload is unreadable: ${error.message}`,
             }),
         ),
+        Effect.tap(() => (spec.needsLogin === false ? Effect.void : checkLogin)),
         Effect.flatMap((decoded) => mapQueuedFailure(spec.run(decoded, job))),
       ),
     serve: (enqueue) =>
@@ -166,3 +188,9 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
       ),
   };
 };
+
+/** Fail with "run ops login" unless the job's token is valid. */
+const checkLogin = Effect.gen(function* () {
+  const bao = yield* OpenBao;
+  yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
+});

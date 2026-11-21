@@ -18,7 +18,7 @@ import { JobCommandError, runJob } from "./queue/Run.ts";
 import { layerRpcServer } from "./queue/Serve.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
 import { Units } from "./queue/Units.ts";
-import { rpcClient, submitOperation } from "./Remote.ts";
+import { rpcClient, stdioSocket, submitOperation } from "./Remote.ts";
 import { executeQueuedJob } from "./cli.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";
 import { unusedJobServices, unusedOpenBao } from "./testing/unused.ts";
@@ -65,7 +65,7 @@ const withFrontEnd = async <A, E>(
   }
 };
 
-const viaStdio = (paths: Paths) => ["bun", [stdioConnect, paths.rpcSocket]] as const;
+const viaStdio = (paths: Paths) => stdioSocket("bun", [stdioConnect, paths.rpcSocket]);
 
 /**
  * Send one raw ndjson line and read the answer line. It bypasses the client, whose own
@@ -90,8 +90,7 @@ describe("postgres-forget through the registry", () => {
   it("submits over the rpc socket, as ssh reaches it, and stores the bare payload", async () => {
     await withFrontEnd(operations, (paths, started) =>
       Effect.gen(function* () {
-        const [command, args] = viaStdio(paths);
-        const id = yield* submitOperation(Postgres.Forget, { major: 16 }, command, args);
+        const id = yield* submitOperation(Postgres.Forget, { major: 16 }, viaStdio(paths));
         const job = yield* (yield* Store).load(id);
         assert.ok(job._tag === "Registered");
         assert.deepEqual(
@@ -136,9 +135,8 @@ describe("postgres-forget through the registry", () => {
   it("tells the operator to switch when the runner has no such operation", async () => {
     await withFrontEnd([], (paths) =>
       Effect.gen(function* () {
-        const [command, args] = viaStdio(paths);
         const error = yield* Effect.flip(
-          submitOperation(Postgres.Forget, { major: 16 }, command, args),
+          submitOperation(Postgres.Forget, { major: 16 }, viaStdio(paths)),
         );
         assert.equal(error._tag, "OpsError");
         assert.match(error.message, /older than ops.*ops switch <commit>/);
@@ -185,7 +183,7 @@ describe("the runner's operation list and the ops check", () => {
   it("answers each registered operation's name and payload keys", async () => {
     await withFrontEnd([Postgres.Forget, Older], (paths) =>
       Effect.gen(function* () {
-        const client = yield* rpcClient(Operation.Listing, ...viaStdio(paths));
+        const client = yield* rpcClient(Operation.Listing, viaStdio(paths));
         assert.deepEqual(yield* client.operations(), [
           { name: "postgres-forget", keys: ["major"] },
           { name: "stub-kind", keys: ["n"] },
@@ -197,9 +195,7 @@ describe("the runner's operation list and the ops check", () => {
   it("stops a call that sets a key the runner lacks, and queues nothing", async () => {
     await withFrontEnd([Older], (paths) =>
       Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          submitOperation(Newer, { n: 1, m: 2 }, ...viaStdio(paths)),
-        );
+        const error = yield* Effect.flip(submitOperation(Newer, { n: 1, m: 2 }, viaStdio(paths)));
         assert.match(
           error.message,
           /older than ops \(its stub-kind has no m\).*ops switch <commit>/,
@@ -212,7 +208,7 @@ describe("the runner's operation list and the ops check", () => {
   it("sends a call whose keys the runner knows", async () => {
     await withFrontEnd([Older], (paths) =>
       Effect.gen(function* () {
-        const id = yield* submitOperation(Older, { n: 1 }, ...viaStdio(paths));
+        const id = yield* submitOperation(Older, { n: 1 }, viaStdio(paths));
         assert.equal((yield* (yield* Store).get(id)).command, "stub-kind");
       }),
     );
@@ -235,7 +231,7 @@ describe("the runner's operation list and the ops check", () => {
         Effect.gen(function* () {
           yield* Layer.build(server);
           return yield* Effect.flip(
-            submitOperation(Postgres.Forget, { major: 16 }, ...viaStdio(paths)),
+            submitOperation(Postgres.Forget, { major: 16 }, viaStdio(paths)),
           );
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       );

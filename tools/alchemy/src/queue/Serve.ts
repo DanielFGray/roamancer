@@ -65,12 +65,6 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
   Effect.gen(function* () {
     const store = yield* Store;
     switch (request._tag) {
-      case "submit": {
-        const { _tag, ...submit } = request;
-        const job = yield* store.enqueue(submit);
-        yield* tryStart();
-        return { _tag: "submitted" as const, id: job.id };
-      }
       case "list":
         return { _tag: "listed" as const, jobs: yield* store.list() };
       case "show": {

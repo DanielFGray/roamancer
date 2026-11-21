@@ -62,13 +62,8 @@ describe("HostName", () => {
   });
 });
 
-/** What the fake control host prints: the runner's revision and each submitted job's id. */
-const host = (line: string) =>
-  line.endsWith("alchemy-runner version")
-    ? "abc123\n"
-    : line.endsWith("alchemy-runner submit")
-      ? "7\n"
-      : "";
+/** What the fake control host prints: the runner's revision. */
+const host = (line: string) => (line.endsWith("alchemy-runner version") ? "abc123\n" : "");
 
 describe("Remote", () => {
   it("checks the runner revision once, submits over the rpc connection, then waits", async () => {

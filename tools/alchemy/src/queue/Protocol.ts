@@ -1,18 +1,13 @@
 /**
  * One JSON-line request and response per socket connection. Every request is validated
- * with Schema before the store or starter runs. Submit carries command-specific data only.
+ * with Schema before the store or starter runs.
  */
 import { Schema as S } from "effect";
 import { JobState } from "./Kinds.ts";
 import { BuildMemoryMB } from "../BuildLimits.ts";
 import { SecretKey, SecretPath } from "../Job.ts";
-import { Job, JobSubmit, maxBuildBytes } from "./Schema.ts";
+import { Job, maxBuildBytes } from "./Schema.ts";
 
-/** A submit is a job payload under the `submit` tag; the front end stores it as sent. */
-export const Submit = S.Union(
-  JobSubmit.members.map((member) => S.TaggedStruct("submit", member.fields)),
-);
-export type Submit = typeof Submit.Type;
 export const List = S.TaggedStruct("list", {});
 export const Show = S.TaggedStruct("show", { id: S.Number });
 export const Wait = S.TaggedStruct("wait", { id: S.Number });
@@ -88,7 +83,6 @@ export const SignoffRecord = S.Struct({
 export type SignoffRecord = typeof SignoffRecord.Type;
 
 export const Request = S.Union([
-  Submit,
   List,
   Show,
   Wait,

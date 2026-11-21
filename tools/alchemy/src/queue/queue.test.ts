@@ -27,13 +27,15 @@ import {
   Option,
   Redacted,
   Schedule,
+  Schema as S,
   Sink,
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
-import { submitOperation } from "../Remote.ts";
+import { stdioSocket, submitOperation } from "../Remote.ts";
+import { ReconcileStage } from "../ReconcileOperation.ts";
 import * as Stage from "../StageOperations.ts";
 import { finished } from "./Finished.ts";
 import { spoolFile, under, type Paths } from "./Paths.ts";
@@ -49,7 +51,7 @@ import { layer as storeLayer, Store } from "./Store.ts";
 import { operations } from "../operations.ts";
 import { Operations } from "./Operations.ts";
 import { recordSignoff } from "./Signoff.ts";
-import { submitJob, waitJob } from "./Submit.ts";
+import { waitJob } from "./Submit.ts";
 import { Units } from "./Units.ts";
 
 const tempRoot = (): { root: string; paths: Paths } => {
@@ -81,20 +83,15 @@ const send = (paths: Paths, header: object, bytes: Buffer = Buffer.alloc(0)) =>
 const sendToken = (paths: Paths, value: string) =>
   Effect.runPromise(handOffToken(paths.rpcSocket, Redacted.make(value)));
 
-/** A submit the line socket still takes, for tests of the socket itself. */
-const lineSubmit = {
-  _tag: "submit" as const,
-  command: "reconcile" as const,
-  stage: "shop",
-  retry: false,
-};
-
 const stdioConnect = join(import.meta.dirname, "../testing/stdioConnect.ts");
+
+/** The front end's rpc socket through `connect`'s stdio, as `ops` reaches it over ssh. */
+const viaRpc = (paths: Paths) => stdioSocket("bun", [stdioConnect, paths.rpcSocket]);
 
 /** Submit a plan of `stage` over the rpc socket, as `ops` reaches it; the job's id. */
 const submitPlan = (paths: Paths, stage = "shop") =>
   Effect.runPromise(
-    submitOperation(Stage.Plan, Stage.recorded(stage), "bun", [stdioConnect, paths.rpcSocket]).pipe(
+    submitOperation(Stage.Plan, Stage.recorded(stage), viaRpc(paths)).pipe(
       Effect.scoped,
       Effect.provide(BunServices.layer),
     ),
@@ -224,11 +221,8 @@ describe("queue protocol", () => {
   it("rejects invalid requests and free args", () => {
     assert.throws(() => decodeRequest({ _tag: "submit" }));
     assert.throws(() => decodeRequest({ _tag: "show", id: "nope" }));
-    assert.throws(() => decodeRequest({ ...lineSubmit, args: ["-c", "evil.ts"] }));
+    assert.throws(() => decodeRequest({ _tag: "show", id: 1, args: ["-c", "evil.ts"] }));
     assert.deepEqual(decodeRequest({ _tag: "list" }), { _tag: "list" });
-    const submitted = decodeRequest(lineSubmit);
-    assert.equal(submitted._tag, "submit");
-    if (submitted._tag === "submit") assert.equal(submitted.command, "reconcile");
     assert.throws(() =>
       decodeRequest({
         _tag: "signoff",
@@ -271,7 +265,7 @@ describe("queue undeclared request keys", () => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
     try {
-      const refused = await send(paths, { ...lineSubmit, dryRun: true });
+      const refused = await send(paths, { _tag: "show", id: 1, dryRun: true });
       assert.equal(refused._tag, "error");
       assert.match(refused.message ?? "", /dryRun/);
       const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
@@ -319,15 +313,11 @@ describe("queue undeclared request keys", () => {
     }
   });
 
-  it("submit and signoff refuse before they reach the socket, and name ops switch", async () => {
+  it("signoff refuses before it reaches the socket, and names ops switch", async () => {
     const unreachable = join(tmpdir(), "no-such-socket");
-    const submitted = await Effect.runPromise(
-      Effect.flip(submitJob(JSON.stringify({ ...lineSubmit, dryRun: true }), unreachable)),
-    );
     const signedOff = await Effect.runPromise(
       Effect.flip(recordSignoff(JSON.stringify({ ...signoff, verdict: "ok" }), unreachable)),
     );
-    assert.match(submitted.message, /dryRun.*ops switch/s);
     assert.match(signedOff.message, /verdict.*ops switch/s);
   });
 });
@@ -673,16 +663,16 @@ describe("queue socket", () => {
     }
   });
 
-  it("a request sent while a cleanly stopped front end restarts waits for it", async () => {
+  it("a submit sent while a cleanly stopped front end restarts waits for it", async () => {
     const { root, paths } = tempRoot();
     const fake = fakeUnits();
     await (await runServe(paths, fake.layer)).stop();
-    assert.equal(existsSync(paths.socket), false, "a clean stop removes the socket file");
-    const submitted = Effect.runPromise(request(paths.socket, lineSubmit));
+    assert.equal(existsSync(paths.rpcSocket), false, "a clean stop removes the socket file");
+    const submitted = submitPlan(paths);
     await delay(1500);
     const server = await runServe(paths, fake.layer);
     try {
-      assert.deepEqual(await submitted, { _tag: "submitted", id: 1 });
+      assert.equal(await submitted, 1);
       assert.deepEqual(fake.starts, [1]);
     } finally {
       await server.stop();
@@ -690,20 +680,20 @@ describe("queue socket", () => {
     }
   });
 
-  it("a request sent while a crashed front end restarts waits for it and is queued once", async () => {
+  it("a submit sent while a crashed front end restarts waits for it and is queued once", async () => {
     const { root, paths } = tempRoot();
     // A crash leaves the socket file, which refuses connections until the next bind.
     const stopped = spawnSync(process.execPath, [
       "-e",
-      `require("node:net").createServer().listen(${JSON.stringify(paths.socket)}, () => process.exit(0))`,
+      `require("node:net").createServer().listen(${JSON.stringify(paths.rpcSocket)}, () => process.exit(0))`,
     ]);
     assert.equal(stopped.status, 0);
     const fake = fakeUnits();
-    const submitted = Effect.runPromise(request(paths.socket, lineSubmit));
+    const submitted = submitPlan(paths);
     await delay(1500);
     const server = await runServe(paths, fake.layer);
     try {
-      assert.deepEqual(await submitted, { _tag: "submitted", id: 1 });
+      assert.equal(await submitted, 1);
       assert.deepEqual(fake.starts, [1]);
     } finally {
       await server.stop();
@@ -778,25 +768,22 @@ describe("queue socket", () => {
     const fake = fakeUnits();
     const server = await runServe(paths, fake.layer);
     try {
-      const submitted = await Effect.runPromise(request(paths.socket, lineSubmit));
-      assert.equal(submitted._tag, "submitted");
-      if (submitted._tag !== "submitted") return;
-
-      const waiting = Effect.runPromise(request(paths.socket, { _tag: "wait", id: submitted.id }));
+      const id = await submitPlan(paths);
+      const waiting = Effect.runPromise(request(paths.socket, { _tag: "wait", id }));
       await delay(80);
       await withStore(
         paths,
         fake.layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          yield* store.claim(submitted.id, null);
-          yield* store.finish(submitted.id, 0);
+          yield* store.claim(id, null);
+          yield* store.finish(id, 0);
         }),
       );
       const waited = await waiting;
       assert.deepEqual(waited, {
         _tag: "waited",
-        id: submitted.id,
+        id,
         state: "succeeded",
         exitCode: 0,
       });
@@ -1286,7 +1273,7 @@ describe("queue lazy decode of stored rows", () => {
     const { root, paths } = tempRoot();
     try {
       await createStore(paths);
-      // `retry` came after reconcile jobs existed; the stored payload has no such key.
+      // `retry` came after reconcile jobs existed, and the payload once held its kind.
       seedRow(paths, {
         command: "reconcile",
         payload: '{"command":"reconcile","stage":"shop"}',
@@ -1297,9 +1284,13 @@ describe("queue lazy decode of stored rows", () => {
         fakeUnits().layer,
         Effect.flatMap(Store, (store) => store.load(1)),
       );
+      assert.equal(job._tag === "Registered" && job.operation.name, ReconcileStage.name);
+      assert.equal(job.subject, "shop");
       assert.deepEqual(
-        legacySubmit(job),
-        Option.some({ command: "reconcile", stage: "shop", retry: false }),
+        S.decodeUnknownSync(S.fromJsonString(ReconcileStage.payload))(
+          job._tag === "Registered" ? job.payload : "",
+        ),
+        { stage: "shop", retry: false },
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1549,19 +1540,16 @@ describe("queue plan gate", () => {
   });
 });
 
-/** What `alchemy-runner submit` then `wait` do, in one effect. */
-const submitThenWait = (body: object, socket: string) =>
-  submitJob(JSON.stringify(body), socket).pipe(Effect.flatMap((id) => waitJob(id, socket)));
-
-describe("queue submit client", () => {
-  it("submits from a request, waits, and exits with the job code", async () => {
+describe("queue wait client", () => {
+  it("follows a job's journal and exits with the job code", async () => {
     const { root, paths } = tempRoot();
     const fake = fakeUnits();
     const journalLog: Array<string> = [];
     const server = await runServe(paths, fake.layer);
     try {
+      const id = await submitPlan(paths);
       const running = Effect.runPromise(
-        submitThenWait(lineSubmit, paths.socket).pipe(
+        waitJob(id, paths.socket).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
           Effect.flip,
@@ -1609,9 +1597,9 @@ describe("queue submit client", () => {
           yield* (yield* Store).claim(1, null);
         }),
       );
-      const body = { ...lineSubmit, stage: "other" };
+      const id = await submitPlan(paths, "other");
       const fiber = Effect.runFork(
-        submitThenWait(body, paths.socket).pipe(
+        waitJob(id, paths.socket).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
         ) as Effect.Effect<never, unknown>,
@@ -1723,11 +1711,12 @@ describe("build upload", () => {
 });
 
 describe("queue reconcile jobs", () => {
-  const reconcileOf = (stage: string, retry = false) => ({
-    command: "reconcile" as const,
-    stage,
-    retry,
-  });
+  const encodeReconcile = S.encodeSync(S.fromJsonString(ReconcileStage.payload));
+  /** Queue a reconcile of `stage` as its rpc does: the timer's, or a retry. */
+  const enqueueReconcile = (stage: string, retry = false) =>
+    Effect.flatMap(Store, (store) =>
+      store.enqueueRegistered(ReconcileStage.name, encodeReconcile({ stage, retry })),
+    );
   const state = (
     stage: string,
     patch: Partial<Parameters<Context.Service.Shape<typeof Store>["saveReconcile"]>[0]> = {},
@@ -1791,7 +1780,7 @@ describe("queue reconcile jobs", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          return (yield* (yield* Store).enqueue(reconcileOf("shop"))).id;
+          return (yield* enqueueReconcile("shop")).id;
         }),
       );
       const reset = spawnSync(
@@ -1831,7 +1820,7 @@ describe("queue reconcile jobs", () => {
           );
           const blog = Option.getOrThrow(yield* store.getReconcile("blog"));
           assert.equal(blog.status, "no-branch");
-          assert.deepEqual(legacySubmit(yield* store.load(id)), Option.some(reconcileOf("shop")));
+          assert.equal((yield* store.load(id)).subject, "shop");
           yield* store.saveReconcile(state("shop-staged", { status: "staged", triedTree: "t2" }));
           assert.deepEqual(
             (yield* store.listReconciles()).map((row) => row.stage),
@@ -1852,26 +1841,26 @@ describe("queue reconcile jobs", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const first = yield* store.enqueue(reconcileOf("shop"));
-          const again = yield* store.enqueue(reconcileOf("shop"));
+          const first = yield* enqueueReconcile("shop");
+          const again = yield* enqueueReconcile("shop");
           assert.equal(again.id, first.id);
-          const other = yield* store.enqueue(reconcileOf("blog"));
+          const other = yield* enqueueReconcile("blog");
           assert.notEqual(other.id, first.id);
 
           // A job that is starting or running still counts.
           yield* store.reserveNext();
-          assert.equal((yield* store.enqueue(reconcileOf("shop"))).id, first.id);
+          assert.equal((yield* enqueueReconcile("shop")).id, first.id);
           yield* store.claim(first.id, null);
-          assert.equal((yield* store.enqueue(reconcileOf("shop"))).id, first.id);
+          assert.equal((yield* enqueueReconcile("shop")).id, first.id);
 
           // A retry is its own job: merged into the timer's, it would skip the tried tree.
-          const retry = yield* store.enqueue(reconcileOf("shop", true));
+          const retry = yield* enqueueReconcile("shop", true);
           assert.notEqual(retry.id, first.id);
-          assert.equal((yield* store.enqueue(reconcileOf("shop", true))).id, retry.id);
+          assert.equal((yield* enqueueReconcile("shop", true)).id, retry.id);
 
           // Once it ends, the next request queues a new job.
           yield* store.finish(first.id, 0);
-          const next = yield* store.enqueue(reconcileOf("shop"));
+          const next = yield* enqueueReconcile("shop");
           assert.notEqual(next.id, first.id);
           assert.equal(next.state, "queued");
         }),
@@ -1881,7 +1870,7 @@ describe("queue reconcile jobs", () => {
     }
   });
 
-  it("drops finished reconcile jobs that tried nothing, and keeps the one that tried", async () => {
+  it("forgets a stage's finished reconcile jobs that tried nothing, and keeps the one that tried", async () => {
     const { root, paths } = tempRoot();
     try {
       await withStore(
@@ -1890,7 +1879,7 @@ describe("queue reconcile jobs", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const finishNext = Effect.fn(function* (app: string, exitCode: number) {
-            const job = yield* store.enqueue(reconcileOf(app));
+            const job = yield* enqueueReconcile(app);
             yield* store.reserveNext();
             yield* store.claim(job.id, null);
             yield* store.finish(job.id, exitCode);
@@ -1902,7 +1891,7 @@ describe("queue reconcile jobs", () => {
           const blog = yield* finishNext("blog", 0);
           yield* store.saveReconcile(state("shop", { triedJob: tried, status: "released" }));
 
-          yield* store.enqueue(reconcileOf("shop"));
+          yield* store.forgetUntriedReconciles("shop");
           const kept = (yield* store.list()).map((job) => job.id);
           assert.equal(kept.includes(idle), false);
           assert.equal(kept.includes(failed), true);
@@ -1915,26 +1904,19 @@ describe("queue reconcile jobs", () => {
     }
   });
 
-  it("accepts a reconcile submit over the socket and returns the waiting job on a repeat", async () => {
+  it("answers a repeated reconcile submit over rpc with the waiting job", async () => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits({ active: new Set([99]) }).layer);
     try {
-      const body = {
-        _tag: "submit" as const,
-        command: "reconcile" as const,
-        stage: "shop",
-        retry: false,
-      };
-      const first = await Effect.runPromise(request(paths.socket, body));
-      const second = await Effect.runPromise(request(paths.socket, body));
-      assert.equal(first._tag, "submitted");
-      assert.deepEqual(second, first);
-      assert.equal(decodeRequest(body)._tag, "submit");
-      // The queue holds reconcile jobs stored before `retry` existed; they read as the timer's.
-      assert.deepEqual(
-        decodeRequest({ _tag: "submit", command: "reconcile", stage: "shop" }),
-        body,
-      );
+      const submit = () =>
+        Effect.runPromise(
+          submitOperation(ReconcileStage, { stage: "shop", retry: false }, viaRpc(paths)).pipe(
+            Effect.scoped,
+            Effect.provide(BunServices.layer),
+          ),
+        );
+      const first = await submit();
+      assert.equal(await submit(), first);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });

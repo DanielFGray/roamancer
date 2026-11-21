@@ -25,22 +25,7 @@ export const BuildSubmit = S.Struct({
 });
 export type BuildSubmit = typeof BuildSubmit.Type;
 
-/**
- * reconcile: deploy the tree at the head of one stage's branch when the tree is signed off.
- * The stage is an app's name, for its `main`, or `<app>-staged`, for its `develop`; the app's
- * name names its repository on the host (queue/Paths.ts). `retry` deploys a tree that
- * reconcile already tried: the operator sets it (`ops reconcile`), and the timer never
- * does, so a failed tree waits for the next push unless a person asks again. Jobs queued
- * before the field existed are the timer's.
- */
-export const ReconcileSubmit = S.Struct({
-  command: S.Literals(["reconcile"]),
-  stage: S.NonEmptyString,
-  retry: S.Boolean.pipe(S.withDecodingDefaultKey(Effect.succeed(false))),
-});
-export type ReconcileSubmit = typeof ReconcileSubmit.Type;
-
-export const JobSubmit = S.Union([BuildSubmit, ReconcileSubmit]);
+export const JobSubmit = BuildSubmit;
 export type JobSubmit = typeof JobSubmit.Type;
 
 /**
@@ -95,18 +80,11 @@ export const legacySubmit = (job: RunnableJob): Option.Option<JobSubmit> =>
 export const unitName = (id: number) => `alchemy-job@${id}.service`;
 
 /** The stage, app or state path a job acts on, for a person reading the queue. */
-export const subject = (submit: JobSubmit): string => {
-  switch (submit.command) {
-    case "reconcile":
-      return submit.stage;
-    case "build":
-      return submit.repository;
-  }
-};
+export const subject = (submit: JobSubmit): string => submit.repository;
 
 /**
- * The job crash recovery queues after this one is interrupted. A build or a reconcile queues
- * nothing: the next push or timer tick runs it again.
+ * The job crash recovery queues after this one is interrupted. A build queues nothing: the
+ * push that wanted it builds again.
  */
 export const recoveryOf = (job: RunnableJob): Effect.Effect<Option.Option<Followup>> =>
   Match.value(job).pipe(

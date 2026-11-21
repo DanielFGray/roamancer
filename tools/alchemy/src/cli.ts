@@ -8,6 +8,7 @@
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
+import * as BunSocket from "@effect/platform-bun/BunSocket";
 import {
   Array as Arr,
   Config,
@@ -25,18 +26,17 @@ import {
 import { Schema as S } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
-import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as path from "node:path";
 import * as BuildJobs from "./BuildJob.ts";
 import * as Repositories from "./Repositories.ts";
-import * as Mirror from "./Mirror.ts";
 import * as Reconcile from "./Reconcile.ts";
+import { ReconcileStage } from "./ReconcileOperation.ts";
+import { submitOperation } from "./Remote.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
-import { AlchemyFailed, planOrDeploy, requireSecrets } from "./Deploy.ts";
+import { AlchemyFailed, requireSecrets } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
-import type { Operation } from "./Operation.ts";
 import { operations } from "./operations.ts";
 import * as FleetApi from "./fleet/Api.ts";
 import * as FleetServer from "./fleet/Server.ts";
@@ -54,7 +54,7 @@ import * as QueuePaths from "./queue/Paths.ts";
 import * as QueueProtocol from "./queue/Protocol.ts";
 import * as QueueRun from "./queue/Run.ts";
 import * as QueueSignoff from "./queue/Signoff.ts";
-import type { BuildSubmit, JobSubmit, ReconcileSubmit } from "./queue/Schema.ts";
+import type { BuildSubmit, JobSubmit } from "./queue/Schema.ts";
 import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
 import { Operations } from "./queue/Operations.ts";
@@ -130,7 +130,6 @@ const makeCli = () =>
       "Submit Alchemy jobs, log in to OpenBao for them, set their KV secrets, and read the fleet's Nomad health and logs",
     ),
     Command.withSubcommands([
-      submit,
       wait,
       connect,
       signoff,
@@ -148,19 +147,6 @@ const makeCli = () =>
       reconcile,
     ]),
   );
-
-const submit = Command.make(
-  "submit",
-  {},
-  Effect.fn(function* () {
-    const stdio = yield* Stdio.Stdio;
-    const text = yield* Stream.mkString(Stream.decodeText(stdio.stdin));
-    const id = yield* QueueSubmit.submitJob(text, QueuePaths.production.socket).pipe(
-      Effect.mapError((error) => new CliError({ message: error.message })),
-    );
-    yield* Console.log(id);
-  }),
-).pipe(Command.withDescription("Queue the job one JSON request on stdin describes; print its id"));
 
 const signoff = Command.make(
   "signoff",
@@ -575,8 +561,7 @@ const runnerHost: JobHost = {
 
 /**
  * A queued job's body, as the runner user with the controller Nomad token. `env` carries the
- * OpenBao token and any sent CARTRIDGE_FILE, ORIGIN and REVISION; it wins over the controller
- * env on a shared key.
+ * OpenBao token; it wins over the controller env on a shared key.
  */
 export const executeQueuedJob =
   (host: JobHost): QueueRun.Execute =>
@@ -588,44 +573,24 @@ export const executeQueuedJob =
       const jobEnv = { ...controller, ...env };
       yield* Match.value(job).pipe(
         Match.tag("Registered", ({ operation, payload }) =>
-          registeredJob(operation, payload, job.id, jobEnv).pipe(
-            Effect.provide(host.services(jobEnv)),
-          ),
+          operation
+            .start(payload, { id: job.id, env: jobEnv })
+            .pipe(Effect.provide(host.services(jobEnv))),
         ),
         // ts-2b4735 moves the remaining kinds into the registry and deletes this branch.
         Match.tag("Legacy", ({ submit }) =>
-          legacyJob(submit, job.id, jobEnv).pipe(Effect.provide(host.services(jobEnv))),
+          legacyJob(submit, job.id).pipe(Effect.provide(host.services(jobEnv))),
         ),
         Match.exhaustive,
         QueueRun.mapQueuedFailure,
       );
     });
 
-/** A registered operation's body, after the same token check every job but reconcile makes. */
-const registeredJob = (
-  operation: Operation,
-  payload: string,
-  jobId: number,
-  env: Record<string, string>,
-) =>
+const legacyJob = (submit: JobSubmit, jobId: number) =>
   Effect.gen(function* () {
     const bao = yield* OpenBao;
     yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
-    yield* operation.start(payload, { id: jobId, env });
-  });
-
-const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, string>) =>
-  Effect.gen(function* () {
-    // Reconcile records a missing login as its outcome, so it checks the token itself.
-    if (submit.command === "reconcile") return yield* reconcileJob(submit, jobId, jobEnv);
-    const bao = yield* OpenBao;
-    yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
-    switch (submit.command) {
-      case "build":
-        return yield* buildJob(submit, jobId);
-      default:
-        return submit satisfies never;
-    }
+    return yield* buildJob(submit, jobId);
   });
 
 /**
@@ -652,48 +617,6 @@ const decodeReferences = (text: string) =>
     ),
   );
 
-/** The registry's name and CA folder, which the job unit's environment carries (nixos/modules/alchemy-runner.nix). */
-const buildSite = Effect.all({
-  registry: Config.String("REGISTRY"),
-  registryCaDir: Config.String("REGISTRY_CA_DIR"),
-});
-
-/**
- * A `reconcile` job: release the head of the app's `main` when Reconcile.decide allows it.
- * It deploys through `planOrDeploy` with the job's `env` plus the
- * pinned cartridge and the commit.
- */
-const reconcileJob = Effect.fn("reconcileJob")(function* (
-  submit: ReconcileSubmit,
-  jobId: number,
-  env: Record<string, string>,
-) {
-  const paths = QueuePaths.production;
-  const bao = yield* OpenBao;
-  const context = yield* Effect.context<
-    ChildProcessSpawner | FileSystem.FileSystem | OpenBao | Deployments.Deployments | Nomad
-  >();
-  yield* Reconcile.reconcileStage(submit.stage, {
-    jobId,
-    retry: submit.retry,
-    repositories: paths.repositories,
-    site: yield* buildSite,
-    // An absent, expired or revoked token all read as "run ops login".
-    tokenValid: bao.checkToken().pipe(
-      Effect.exit,
-      Effect.map((exit) => exit._tag === "Success"),
-    ),
-    mirrorKey: (app) => bao.readKv(Mirror.keyPath(app), Mirror.keyName),
-    stage: (command, stage, extra) =>
-      planOrDeploy(command, stage, { ...env, ...extra }).pipe(
-        Effect.provide(context),
-        Effect.mapError(
-          (error) => new Reconcile.DeployFailed({ message: Reconcile.describeFailure(error) }),
-        ),
-      ),
-  });
-});
-
 const reconcileEnqueue = Command.make(
   "enqueue",
   {},
@@ -707,9 +630,10 @@ const reconcileEnqueue = Command.make(
     yield* Effect.forEach(
       apps.flatMap((app) => Reconcile.targets(app).map((target) => target.stage)),
       (stage) =>
-        QueueSubmit.submitJob(
-          JSON.stringify({ _tag: "submit", command: "reconcile", stage, retry: false }),
-          QueuePaths.production.socket,
+        submitOperation(
+          ReconcileStage,
+          { stage, retry: false },
+          BunSocket.makeNet({ path: QueuePaths.production.rpcSocket }),
         ).pipe(
           Effect.flatMap((id) => Console.log(`${stage}: job ${id}`)),
           Effect.mapError((error) => new CliError({ message: `${stage}: ${error.message}` })),
@@ -742,7 +666,7 @@ if (import.meta.main) main.pipe(BunRuntime.runMain);
  * unit's environment carries.
  */
 const buildJob = Effect.fn("buildJob")(function* (submit: BuildSubmit, jobId: number) {
-  const site = yield* buildSite;
+  const site = yield* BuildJobs.siteFromEnv;
   const fs = yield* FileSystem.FileSystem;
   const tarFile = QueuePaths.spoolFile(QueuePaths.production, submit.spool);
   yield* BuildJobs.runBuild(

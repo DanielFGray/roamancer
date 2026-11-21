@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job`, and every job kind but `build` and `reconcile` (ts-2b4735). `Operation.direct` and `Operation.operator` are not built.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job`, and every job kind but `build` (ts-2b4735). `Operation.direct` and `Operation.operator` are not built.
 
 ## Summary
 
@@ -47,6 +47,8 @@ An operation has:
   - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
 - `subject` (jobs): the stage or resource that the fleet page shows.
 - `recovery` (jobs): the job crash recovery queues after an interruption, as a followup: an operation's name and its encoded payload, which `followup(payload)` on a job operation builds. `Recovery.none` queues nothing. The stage operations (`src/StageOperations.ts`) queue a plan of the stage's recorded cartridge. The store queues each distinct followup once, and skips one when a queued row has the same kind and payload text. The store cannot import the plan operation, because the plan's module imports the store; the followup carries the plan in from its own module.
+- `needsLogin` (jobs, default true): the job fails with "run ops login" before `run` when the runner token is missing or no longer valid. Reconcile sets it false: the minute timer queues it whether or not anyone is logged in, and it records a missing login as its own outcome, so the queue does not fill with failed rows.
+- `reuseActive` (jobs, default false): a submit whose payload text matches a job of the same kind that is queued, starting or running gets that job's id instead of a new row. Reconcile sets it, because the timer fires every minute whatever a release takes; its `retry` key keeps a retry apart from the timer's job.
 - `run`: the handler. A job handler gets the payload and `job = { id, env }`, where `env` is the job's environment. It returns an effect that needs only the common job services (`JobServices` in `src/Operation.ts`: what `jobServices` in `src/JobServices.ts` builds, and the platform), and it provides its own extra layers. A direct or operator handler gets its executor's services.
 
 `Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored; only the rpc refuses it.
@@ -75,7 +77,7 @@ The workstation command stays hand-written, because it holds real interface logi
 
 `ops` reaches the host only through `Remote.call`, with one rpc client and two transports:
 
-- **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer` with `RpcSerialization.layerNdjson`, so the front end has no protocol code of its own.
+- **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer` with `RpcSerialization.layerNdjson`, so the front end has no protocol code of its own. `connect` opens the socket before it reads stdin, and retries the open for 30 s while the socket file is missing or refuses, so a call sent while a switch restarts the front end waits and is queued once. On the host, the reconcile timer (`alchemy-runner reconcile enqueue`) submits through `Remote.submitOperation` on the socket itself, with no ssh.
 - **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns.
 
 A job keeps today's flow. `submit` stores the row and answers with its id. Then `wait` streams the job's output lines and ends with its exit. The spike carried typed errors and a streamed output across this hop.

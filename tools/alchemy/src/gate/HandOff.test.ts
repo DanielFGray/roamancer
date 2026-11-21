@@ -7,7 +7,7 @@ import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, Layer, Redacted, type Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
-import { rpcClient } from "../Remote.ts";
+import { rpcClient, stdioSocket } from "../Remote.ts";
 import { under, type Paths } from "../queue/Paths.ts";
 import { layerRpcServer } from "../queue/Serve.ts";
 import { layer as storeLayer } from "../queue/Store.ts";
@@ -109,7 +109,10 @@ describe("token hand-off", () => {
   it("reaches the socket through a child process's stdio, as ssh does", async () => {
     await withServer((paths) =>
       Effect.gen(function* () {
-        const client = yield* rpcClient(HandOff, "bun", [stdioConnect, paths.rpcSocket]);
+        const client = yield* rpcClient(
+          HandOff,
+          stdioSocket("bun", [stdioConnect, paths.rpcSocket]),
+        );
         yield* client.token({ value: Redacted.make("via-stdio") });
         assert.equal(readFileSync(paths.tokenFile, "utf8"), "via-stdio");
       }),

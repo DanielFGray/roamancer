@@ -4,7 +4,7 @@
  */
 import { Schema as S } from "effect";
 
-export const JobCommand = S.Literals(["build", "reconcile"]);
+export const JobCommand = S.Literals(["build"]);
 export type JobCommand = typeof JobCommand.Type;
 
 export const JobState = S.Literals([

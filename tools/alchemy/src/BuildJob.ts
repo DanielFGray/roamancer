@@ -6,7 +6,7 @@
  * finished build. It never reads the digest from the job's output: Nomad's client garbage
  * collection may delete a finished allocation, and its logs, within seconds.
  */
-import { Console, Effect, Option, Schedule, Schema as S } from "effect";
+import { Config, Console, Effect, Option, Schedule, Schema as S } from "effect";
 import * as Arr from "effect/Array";
 import { taskEvents } from "./BatchRun.ts";
 import { BuildStore } from "./BuildStore.ts";
@@ -78,6 +78,12 @@ export interface BuildSite {
   /** The folder on each worker node that holds the registry CA (`ca.crt`). */
   readonly registryCaDir: string;
 }
+
+/** The build site as the job unit's environment carries it (nixos/modules/alchemy-runner.nix). */
+export const siteFromEnv = Effect.all({
+  registry: Config.String("REGISTRY"),
+  registryCaDir: Config.String("REGISTRY_CA_DIR"),
+});
 
 /** The Nomad batch job that builds one tree. */
 export const buildJobSpec = (input: {
