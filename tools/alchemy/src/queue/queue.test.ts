@@ -55,7 +55,7 @@ import * as Secret from "../SecretOperations.ts";
 import * as Signoffs from "../SignoffOperations.ts";
 import { frontEndLayer, recordingSecrets } from "../testing/frontEnd.ts";
 import { Operations } from "./Operations.ts";
-import { waitJob } from "./Submit.ts";
+import { followJob } from "../FollowOperation.ts";
 import type { KvSecrets } from "./Secrets.ts";
 import { Units } from "./Units.ts";
 
@@ -1422,8 +1422,8 @@ describe("queue plan gate", () => {
   });
 });
 
-describe("queue wait client", () => {
-  it("follows a job's journal and exits with the job code", async () => {
+describe("follow-job", () => {
+  it("streams the job's journal, the lines the follower had not reached, then its code", async () => {
     const { root, paths } = tempRoot();
     const fake = fakeUnits();
     const journalLog: Array<string> = [];
@@ -1431,13 +1431,12 @@ describe("queue wait client", () => {
     try {
       const id = await submitPlan(paths);
       const running = Effect.runPromise(
-        waitJob(id, paths.rpcSocket).pipe(
+        Stream.runCollect(followJob(id, paths.rpcSocket)).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
-          Effect.flip,
-        ) as Effect.Effect<{ readonly _tag: string; readonly code?: number }, never>,
+        ),
       );
-      // Time for the wait to reach the front end.
+      // Time for the follow to reach the front end.
       await delay(300);
       await withStore(
         paths,
@@ -1445,48 +1444,17 @@ describe("queue wait client", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           yield* store.claim(1, null);
-          yield* store.finish(1, 0);
+          yield* store.finish(1, 3);
         }),
       );
-      const exit = await running;
-      assert.equal(exit._tag, "SubmitExit");
-      if (exit._tag === "SubmitExit") assert.equal(exit.code, 0);
+      assert.deepEqual(await running, [
+        { _tag: "Line", text: "hi" },
+        { _tag: "Ended", code: 3 },
+      ]);
       assert.deepEqual(journalLog, [
         "journalctl _SYSTEMD_UNIT=alchemy-job@1.service -o json -f -n all",
         "journalctl _SYSTEMD_UNIT=alchemy-job@1.service -o json --after-cursor=c1",
       ]);
-    } finally {
-      await server.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("cancels a queued job on interrupt and exits 130", async () => {
-    const { root, paths } = tempRoot();
-    const fake = fakeUnits();
-    const journalLog: Array<string> = [];
-    const server = await runServe(paths, fake.layer);
-    try {
-      // Hold the queue with a running job so the second submit stays queued.
-      await submitPlan(paths);
-      await withStore(
-        paths,
-        fake.layer,
-        Effect.gen(function* () {
-          yield* (yield* Store).claim(1, null);
-        }),
-      );
-      const id = await submitPlan(paths, "other");
-      const fiber = Effect.runFork(
-        waitJob(id, paths.rpcSocket).pipe(
-          Effect.provide(journalSpawner(journalLog)),
-          Effect.provide(BunServices.layer),
-        ) as Effect.Effect<never, unknown>,
-      );
-      // Time for the wait to reach the front end, so the interrupt cancels it.
-      await delay(300);
-      await Effect.runPromise(Fiber.interrupt(fiber));
-      assert.equal((await listJobs(paths)).find((job) => job.id === 2)?.state, "canceled");
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });

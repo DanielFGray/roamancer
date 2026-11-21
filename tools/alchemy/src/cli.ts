@@ -37,7 +37,6 @@ import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
-import * as QueueSubmit from "./queue/Submit.ts";
 import * as QueueUnits from "./queue/Units.ts";
 
 /**
@@ -50,7 +49,7 @@ const makeCli = () =>
     Command.withDescription(
       "The control host's side of ops: its rpc front end, job units, and the fleet's Nomad health and logs",
     ),
-    Command.withSubcommands([wait, connect, operator, fleet, queue, job, reconcile]),
+    Command.withSubcommands([connect, operator, fleet, queue, job, reconcile]),
   );
 
 const connect = Command.make(
@@ -76,24 +75,6 @@ const operator = Command.make(
 ).pipe(
   Command.withDescription(
     "Serve the operator operations as rpc on stdin and stdout, for `ssh <host> alchemy-runner operator`",
-  ),
-);
-
-const wait = Command.make(
-  "wait",
-  {
-    id: Argument.Int("id").pipe(Argument.withDescription("The job id `submit` printed")),
-  },
-  Effect.fn(function* ({ id }) {
-    const failure = yield* QueueSubmit.waitJob(id, QueuePaths.production.rpcSocket).pipe(
-      Effect.flip,
-    );
-    if (failure._tag === "SubmitExit") return yield* new AlchemyFailed({ code: failure.code });
-    return yield* new CliError({ message: failure.message });
-  }),
-).pipe(
-  Command.withDescription(
-    "Stream a job's output until it ends and exit with its code; interrupt cancels a queued job",
   ),
 );
 

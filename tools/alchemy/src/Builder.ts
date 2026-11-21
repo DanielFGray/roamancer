@@ -36,7 +36,7 @@ export class Builder extends Context.Service<Builder>()("ops/Builder", {
       memoryMaxMB: number,
     ) {
       const id = yield* remote.build(archive, { ...image, memoryMaxMB });
-      yield* remote.direct(["wait", `${id}`]);
+      yield* remote.follow(id);
       const digest = yield* remote.findImage(image);
       return yield* Option.match(digest, {
         onNone: () =>

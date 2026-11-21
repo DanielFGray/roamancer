@@ -1,8 +1,8 @@
 /**
  * The control host's job queue, seen from the workstation. Every Alchemy and Nomad command
  * that needs the host's state or tokens is a registered operation (operations.ts): `ops` submits
- * it through the front end's rpc socket (`call`), then follows the job with
- * `alchemy-runner wait`. The host runs only the runner its last `ops switch` or `ops rebuild`
+ * it through the front end's rpc socket (`call`), then follows the job through the operator
+ * executor (`follow`). The host runs only the runner its last `ops switch` or `ops rebuild`
  * installed. On each connection `ops` first reads that runner's operation list and stops a call
  * the runner lacks, or whose key it does not know, before the runner sees it (`checkOffered`);
  * before the first job, `ops` notes that runner code here is not live. A job answers with its
@@ -37,7 +37,9 @@ import * as Secrets from "./SecretOperations.ts";
 import * as Signoffs from "./SignoffOperations.ts";
 import { needsRebuild } from "./gate/Rules.ts";
 import * as Build from "./BuildOperations.ts";
+import * as Follow from "./FollowOperation.ts";
 import * as Host from "./HostOperations.ts";
+import * as QueueOperations from "./QueueOperations.ts";
 import * as Repository from "./RepositoryOperations.ts";
 import { type Entry, type JobOperation, Listing } from "./Operation.ts";
 import { Site } from "./Site.ts";
@@ -226,8 +228,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
 
     /**
      * Run a registered operation: submit `payload` to the front end over its rpc socket, then
-     * stream the job's output on this terminal. Fails unless the job succeeds, and returns its
-     * id. With a terminal, ssh forwards Ctrl-C, which cancels a job that has not started.
+     * follow the job (`follow`). Fails unless the job succeeds, and returns its id.
      */
     const call = Effect.fn("Remote.call")(function* <Payload extends object, Encoded>(
       operation: JobOperation<Payload, Encoded>,
@@ -236,9 +237,46 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       yield* noteRevision;
       const host = yield* site.host;
       const id = yield* submitOperation(operation, payload, frontEndSocket(host));
-      yield* direct(["wait", `${id}`]);
+      yield* follow(id);
       return id;
     });
+
+    /**
+     * Print job `id`'s output until it ends, as the host's operator reads it; fail unless it
+     * exits 0. Interrupted (Ctrl-C), it asks the front end to cancel the job, which only a job
+     * that has not started allows. The host's reading stops with the connection either way.
+     */
+    const follow = Effect.fn("Remote.follow")(
+      function* (id: number) {
+        const host = yield* site.host;
+        const { client, check } = yield* runnerClient(
+          RpcGroup.make(Follow.FollowJob.rpc),
+          operatorSocket(host),
+        );
+        yield* check(Follow.FollowJob.name, Follow.FollowJob.keys);
+        const code = yield* client("follow-job", { id }).pipe(
+          Stream.runFoldEffect(
+            () => Option.none<number>(),
+            (code, output) =>
+              Match.valueTags(output, {
+                Line: ({ text }) => Effect.as(Console.log(text), code),
+                Ended: (ended) => Effect.succeed(Option.some(ended.code)),
+              }),
+          ),
+          Effect.onInterrupt(() => cancelOrSay(host, id)),
+        );
+        if (Option.getOrElse(code, () => 1) !== 0) {
+          return yield* new Exec.OpsError({
+            message: Option.match(code, {
+              onNone: () => `job ${id}: the host stopped before the job ended`,
+              onSome: (exit) => `job ${id} exited ${exit}`,
+            }),
+          });
+        }
+      },
+      Effect.scoped,
+      fromRunner(Follow.FollowJob.name),
+    );
 
     /**
      * Run `program` on the host on this terminal. Piped input is not a terminal: it reaches
@@ -257,9 +295,6 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
         ),
       );
     });
-
-    /** Run an `alchemy-runner` command that is not a job (secret, logs) on this terminal. */
-    const direct = (args: ReadonlyArray<string>) => onTerminal(runner, args);
 
     /**
      * Run an `alchemy-gate` command (openbao-setup, login, switch), the only program that reads
@@ -305,7 +340,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       setSecret,
       secretKeys,
       call,
-      direct,
+      follow,
       gate,
       switchTo,
       findImage,
@@ -554,6 +589,27 @@ const runnerOlder = (detail: string) =>
     new Exec.OpsError({
       message: `this runner is older than ops (${detail}): run ops switch <commit>`,
     }),
+  );
+
+/**
+ * Ask the front end on `host` to cancel job `id`, on a connection of its own, and say what
+ * happened. A running job refuses, so say how to follow it. It runs while the follow is
+ * interrupted: it cannot fail, and the interrupt still ends the call.
+ */
+const cancelOrSay = (host: string, id: number) =>
+  runnerClient(RpcGroup.make(QueueOperations.CancelJob.rpc), frontEndSocket(host)).pipe(
+    Effect.flatMap(({ client, check }) =>
+      Effect.andThen(
+        check(QueueOperations.CancelJob.name, QueueOperations.CancelJob.keys),
+        client("cancel-job", { id }),
+      ),
+    ),
+    Effect.matchEffect({
+      onSuccess: () => Console.error(`job ${id} canceled.`),
+      onFailure: (error) =>
+        Console.error(`job ${id} keeps running (${error.message}). Follow it with: ops wait ${id}`),
+    }),
+    Effect.scoped,
   );
 
 /** The roamancer commit the host's runner was built from, as the operator reads it. */

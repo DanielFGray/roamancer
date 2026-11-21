@@ -2,7 +2,7 @@
  * The stageless jobs: host commands that run as jobs because only the runner user can read
  * Alchemy state, the deployment record and the controller Nomad token. Taking turns with
  * deploys means a read never sees a deploy half done. None of them changes a stage. Each prints
- * into the unit journal, which `alchemy-runner wait` streams to the operator.
+ * into the unit journal, which the `follow-job` operation streams to the operator.
  */
 import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
 import * as Cartridge from "../Cartridge.ts";

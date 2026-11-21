@@ -23,7 +23,7 @@ describe("Builder.build", () => {
     assert.deepEqual(run.sent, [
       { archive: run.archive, request: { ...image, memoryMaxMB: 1024 } },
     ]);
-    assert.deepEqual(run.waited, [["wait", "7"]]);
+    assert.deepEqual(run.followed, [7]);
     assert.equal(run.result, `${image.repository}:${image.key}@${digest}`);
   });
 
@@ -40,14 +40,14 @@ const build = async (recorded: Option.Option<string>) => {
   const archive = join(folder, "tree.tar");
   writeFileSync(archive, archiveBytes);
   const sent: Array<{ archive: string; request: BuildRequest }> = [];
-  const waited: Array<ReadonlyArray<string>> = [];
+  const followed: Array<number> = [];
   const remote = {
     build: (archive: string, request: BuildRequest) =>
       Effect.sync(() => {
         sent.push({ archive, request });
         return 7;
       }),
-    direct: (args: ReadonlyArray<string>) => Effect.sync(() => void waited.push(args)),
+    follow: (id: number) => Effect.sync(() => void followed.push(id)),
     findImage: () => Effect.succeed(recorded),
   } as unknown as Context.Service.Shape<typeof Remote>;
   try {
@@ -60,7 +60,7 @@ const build = async (recorded: Option.Option<string>) => {
       Effect.provide(BunServices.layer),
       Effect.runPromise,
     );
-    return { ...outcome, archive, sent, waited };
+    return { ...outcome, archive, sent, followed };
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

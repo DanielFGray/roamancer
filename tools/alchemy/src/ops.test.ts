@@ -62,9 +62,9 @@ describe("Remote", () => {
       `git -C ${Git.repository} cat-file -e abc123^{commit}`,
       `git -C ${Git.repository} diff --quiet abc123 -- tools/alchemy :!*.test.ts :!*.md`,
       "ssh ctl alchemy-runner connect",
-      "ssh ctl 'alchemy-runner' 'wait' '7'",
+      "ssh ctl alchemy-runner operator",
       "ssh ctl alchemy-runner connect",
-      "ssh ctl 'alchemy-runner' 'wait' '7'",
+      "ssh ctl alchemy-runner operator",
     ]);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
@@ -154,6 +154,31 @@ describe("Remote", () => {
       { olderRunner: true, output: () => "Usage: alchemy-runner\n" },
     );
     assert.match(String(error), /run ops switch/);
+  });
+
+  it("prints a job's output and fails with its exit code", async () => {
+    const { printed, error } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.follow(7)),
+      { host: { job: { output: ["one", "two"], exit: 3 } } },
+    );
+    assert.deepEqual(printed, ["one", "two"]);
+    assert.match(String(error), /job 7 exited 3/);
+  });
+
+  it("asks the front end to cancel the job when the follow is interrupted", async () => {
+    const { inputs, messages, error } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.follow(7)).pipe(Effect.timeoutOption("300 millis")),
+      { host: { job: { output: [] } } },
+    );
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [{ operation: "cancel-job", payload: { id: 7 } }],
+    );
+    assert.match(
+      messages.join("\n"),
+      /job 7 keeps running \(.*job 7 is running\)\. Follow it with: ops wait 7/,
+    );
   });
 
   it("prints a job's logs as the host streams them", async () => {
@@ -364,7 +389,7 @@ describe("rebuild", () => {
       log[8],
       `ssh -t root@z rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/roamancer" rev-parse HEAD > "$HOME/build-info/rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/roamancer#cynic" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
     );
-    assert.equal(log[log.length - 1], "ssh ctl 'alchemy-runner' 'wait' '7'");
+    assert.equal(log[log.length - 1], "ssh ctl alchemy-runner operator");
   });
 
   it("rebuilds every host the flake declares, one at a time", async () => {
@@ -600,6 +625,6 @@ describe("exec job request", () => {
         },
       ],
     );
-    assert.equal(log.at(-1), "ssh ctl 'alchemy-runner' 'wait' '7'");
+    assert.equal(log.at(-1), "ssh ctl alchemy-runner operator");
   });
 });

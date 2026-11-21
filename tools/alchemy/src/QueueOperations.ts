@@ -1,7 +1,8 @@
 /**
  * The queue's own direct operations: wait for a job to end, cancel one that has not started,
- * and start the next. `alchemy-runner wait` uses the first two while it follows a job's
- * journal, and a job unit's ExecStopPost (`job finished`) the third.
+ * and start the next. `follow-job` (FollowOperation.ts) waits while it follows a job's
+ * journal, `ops` cancels a job whose follow it interrupts, and a job unit's ExecStopPost
+ * (`job finished`) starts the next.
  */
 import { Effect, Schedule, Schema as S } from "effect";
 import { Rpc } from "effect/rpc";

@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` serves `create-repository`, `delete-repository`, `set-mirror-remote`, `version`, `dash` and `logs` (a streamed answer) through `alchemy-runner operator` (`src/OperatorServe.ts`). `Operation.direct` and `Operation.operator` share one constructor; they differ in the executor and in the services a handler gets.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` with every job kind, and `Operation.direct` for the build upload, `find-image`, `signoff`, `signoffs`, `set-secret`, `secret-keys`, `wait-job`, `cancel-job` and `start-next`. The line protocol and its socket are gone. `list` and `show` had no caller but tests, so they were deleted, not moved; the fleet page reads the store. `Operation.operator` serves `create-repository`, `delete-repository`, `set-mirror-remote`, `version`, `dash`, `logs` and `follow-job` (streamed answers) through `alchemy-runner operator` (`src/OperatorServe.ts`). `Operation.direct` and `Operation.operator` share one constructor; they differ in the executor and in the services a handler gets.
 
 ## Summary
 
@@ -40,7 +40,7 @@ An operation has:
 
 - `name`: the stored kind and the rpc tag. It never changes; a rename is a new operation.
 - `payload`: a Schema struct. It is the only input. A new key carries a default (`withDecodingDefaultKey`), so a newer runner reads rows that an older one stored.
-- `success` and `error` (direct and operator operations): the answer schemas. A job's answer is fixed: its id on submit, and its output stream and exit through `wait`.
+- `success` and `error` (direct and operator operations): the answer schemas. A job's answer is fixed: its id on submit, and its output stream and exit through `follow-job`.
 - `where`: one of three executors, set by the constructor:
   - `Operation.job`: queued, stored, run in its own `alchemy-job@<id>` unit, one at a time.
   - `Operation.direct`: answered by the front end at once, never stored. Examples are `wait-job`, `signoff`, `set-secret` and `find-image`.
@@ -67,7 +67,7 @@ The workstation command stays hand-written, because it holds real interface logi
 | `JobSubmit` and `StagelessSubmit` unions | one tagged union of the job payloads, for the stored rows |
 | `subject` switch, `recoveryStage` | each operation's `subject` and `recovery` |
 | the job dispatch in `cli.ts` | a lookup by name, then `run` |
-| `queue/Protocol.ts`, `queue/Client.ts` and the switch in `queue/Serve.ts` | the front end's `RpcGroup`: one `submit` rpc per job operation, `wait` as a streaming rpc, and one rpc per direct operation |
+| `queue/Protocol.ts`, `queue/Client.ts` and the switch in `queue/Serve.ts` | the front end's `RpcGroup`: one `submit` rpc per job operation, and one rpc per direct operation |
 | direct `alchemy-runner` subcommands and raw ssh in `Remote.ts` | the operator `RpcGroup`, served by `alchemy-runner operator` on stdio |
 | each `Remote.ts` method | one `Remote.call(operation, payload)`, which picks the group by `where` |
 | the fleet page's kind labels | each operation's `summary` |
@@ -80,13 +80,13 @@ The workstation command stays hand-written, because it holds real interface logi
 - **The front end** (jobs and direct operations): `ssh <host> alchemy-runner connect`, which joins ssh's stdio to the front end's unix socket. The client uses `RpcClient.layerProtocolSocket` over a socket built on the ssh child's stdio (about 24 lines in the spike). The server is `RpcServer.layerProtocolSocketServer`, so the front end has no protocol code of its own. The gate, the front end and `ops` share one serialization, `serialization` in `src/gate/HandOff.ts`: Effect's binary frames (`RpcSerialization.layerSchemaBinary`), so a byte field travels as raw bytes, not as base64 in JSON. `connect` opens the socket before it reads stdin, and retries the open for 30 s while the socket file is missing or refuses, so a call sent while a switch restarts the front end waits and is queued once. On the host, the reconcile timer (`alchemy-runner reconcile enqueue`) submits through `Remote.submitOperation` on the socket itself, with no ssh.
 - **The operator executor**: `ssh <host> alchemy-runner operator`, which serves the operator group with `RpcServer.layerProtocolStdio`. It runs as the operator, so it reads no token and touches only what the operator owns. Stdout carries only rpc frames, so it logs to stderr, and a handler captures each child's output. Each connection lists only what its executor serves. A runner from before `alchemy-runner operator` prints its usage and exits; `ops` reads that closed connection as "run ops switch".
 
-A job keeps today's flow. `submit` stores the row and answers with its id. Then `wait` streams the job's output lines and ends with its exit. The spike carried typed errors and a streamed output across this hop.
+A job keeps today's flow. `submit` stores the row and answers with its id. Then `follow-job`, an operator operation, streams the job's output lines and ends with its exit code. `ops` cancels the job itself when that follow is interrupted, on a new front-end connection, so Ctrl-C cancels a queued job with or without a terminal, and a dropped connection cancels nothing. The spike carried typed errors and a streamed output across this hop.
 
 The client's layer is built into the caller's scope (`Layer.build`, then `provideContext`). Providing it to `RpcClient.make` directly closes the client's scope when `make` returns, and the client then hangs (found in the spike).
 
 ## Turn and token rules
 
-- **One job at a time.** The SQLite reservation (`queued -> starting`) stays the lock, not an rpc middleware. A dropped ssh connection interrupts the rpc handler that serves it, so the turn cannot live in the connection. A dropped `wait` stops following the job; the job runs on in its unit.
+- **One job at a time.** The SQLite reservation (`queued -> starting`) stays the lock, not an rpc middleware. A dropped ssh connection interrupts the rpc handler that serves it, so the turn cannot live in the connection. A dropped `follow-job` stops following the job; the job runs on in its unit.
 - **Direct operations do not take turns.** Each one must be safe to interrupt, because a dropped connection interrupts it.
 - **A secret never lands in a stored row or the journal.** A payload that carries a secret value (a `Redacted` field) is allowed only in a direct operation. A registry test fails when a job's payload has one. `set-secret` sends its value in the rpc payload over ssh, never on a command line.
 - **Tokens stay on the host.** No payload or answer schema has a token field. The front end reads tokens from its own service, as today.

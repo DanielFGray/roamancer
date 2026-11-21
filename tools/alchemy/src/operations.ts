@@ -4,6 +4,7 @@
  * cli.ts provides. A new operation is its own module and one line here.
  */
 import * as Build from "./BuildOperations.ts";
+import { FollowJob } from "./FollowOperation.ts";
 import * as Host from "./HostOperations.ts";
 import * as Repository from "./RepositoryOperations.ts";
 import * as Queue from "./QueueOperations.ts";
@@ -53,4 +54,5 @@ export const operations: ReadonlyArray<Registered> = [
   Host.Version,
   Host.Dash,
   Host.Logs,
+  FollowJob,
 ];

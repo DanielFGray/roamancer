@@ -7,9 +7,11 @@ import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from 
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
+import * as Follow from "../FollowOperation.ts";
 import * as Host from "../HostOperations.ts";
 import { Listing, listingLayer, type Operation, type Registered, Refused } from "../Operation.ts";
 import { operations } from "../operations.ts";
+import * as QueueOperations from "../QueueOperations.ts";
 import * as Repository from "../RepositoryOperations.ts";
 import * as Secret from "../SecretOperations.ts";
 import * as Signoff from "../SignoffOperations.ts";
@@ -18,12 +20,21 @@ import * as Signoff from "../SignoffOperations.ts";
 const jobs = operations.filter((operation): operation is Operation => operation.executor === "job");
 
 /** What the fake serves: the job operations, the secret operations and the signoff ones. */
-const served = [...jobs, Secret.SetSecret, Secret.SecretKeys, Signoff.Signoff, Signoff.Signoffs];
+const served = [
+  ...jobs,
+  QueueOperations.CancelJob,
+  Secret.SetSecret,
+  Secret.SecretKeys,
+  Signoff.Signoff,
+  Signoff.Signoffs,
+];
 
 /** What the fake host holds. */
 export interface FakeHost {
   /** The runner's revision; none means `version` is refused, as by a dirty build. */
   readonly revision?: string;
+  /** What each queued job writes, and its exit code; without `exit` it never ends. */
+  readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
   readonly logs?: ReadonlyArray<string>;
   /** The apps that have a bare repository. */
@@ -48,6 +59,13 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
   const handlers = Layer.mergeAll(
     listingLayer(served),
+    // Every job the fake queues runs, so a cancel is refused.
+    RpcGroup.make(QueueOperations.CancelJob.rpc).toLayerHandler("cancel-job", (payload) =>
+      Effect.andThen(
+        record("cancel-job", payload),
+        Effect.fail(new Refused({ message: `job ${payload.id} is running` })),
+      ),
+    ),
     RpcGroup.make(Secret.SetSecret.rpc).toLayerHandler("set-secret", ({ path, key, value }) =>
       record("set-secret", { path, key, value: Redacted.value(value) }),
     ),
@@ -82,6 +100,7 @@ const operatorServed = [
   Host.Version,
   Host.Dash,
   Host.Logs,
+  Follow.FollowJob,
 ];
 
 /**
@@ -112,6 +131,13 @@ export const fakeOperator = Effect.fnUntraced(function* (
         : Effect.succeed(host.revision),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
+    RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
+      const { output, exit } = host.job ?? { output: [], exit: 0 };
+      return Stream.concat(
+        Stream.fromIterable(output.map((text) => ({ _tag: "Line" as const, text }))),
+        exit === undefined ? Stream.never : Stream.make({ _tag: "Ended" as const, code: exit }),
+      );
+    }),
     RpcGroup.make(Host.Logs.rpc).toLayerHandler("logs", (payload) =>
       Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
     ),

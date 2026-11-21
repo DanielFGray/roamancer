@@ -1,6 +1,6 @@
 /*
  * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `switch`,
- * `logs` and `wait` is a job in the host's queue (src/Remote.ts). A deploy is two jobs
+ * `dash`, `logs` and `wait` is a job in the host's queue (src/Remote.ts). A deploy is two jobs
  * (StageOperations.ts): a plan, shown here, then a deploy that names that plan.
  */
 import { Config, Console, Effect, FileSystem, Option, Stdio } from "effect";
@@ -372,7 +372,7 @@ const wait = Command.make(
     ),
   },
   Effect.fn(function* ({ id }) {
-    yield* (yield* Remote).direct(["wait", String(id)]);
+    yield* (yield* Remote).follow(id);
   }),
 ).pipe(
   Command.withDescription(
