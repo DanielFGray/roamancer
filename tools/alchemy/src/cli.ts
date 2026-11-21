@@ -8,7 +8,6 @@
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import * as BunSocket from "@effect/platform-bun/BunSocket";
 import {
   Array as Arr,
   Config,
@@ -32,6 +31,7 @@ import * as Repositories from "./Repositories.ts";
 import * as Reconcile from "./Reconcile.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
 import { submitOperation } from "./Remote.ts";
+import { dial } from "./gate/Dial.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
@@ -633,7 +633,7 @@ const reconcileEnqueue = Command.make(
         submitOperation(
           ReconcileStage,
           { stage, retry: false },
-          BunSocket.makeNet({ path: QueuePaths.production.rpcSocket }),
+          dial(QueuePaths.production.rpcSocket),
         ).pipe(
           Effect.flatMap((id) => Console.log(`${stage}: job ${id}`)),
           Effect.mapError((error) => new CliError({ message: `${stage}: ${error.message}` })),

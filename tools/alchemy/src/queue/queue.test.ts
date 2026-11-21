@@ -35,6 +35,7 @@ import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
 import { stdioSocket, submitOperation } from "../Remote.ts";
+import { dial } from "../gate/Dial.ts";
 import { ReconcileStage } from "../ReconcileOperation.ts";
 import * as Stage from "../StageOperations.ts";
 import { finished } from "./Finished.ts";
@@ -674,6 +675,25 @@ describe("queue socket", () => {
     try {
       assert.equal(await submitted, 1);
       assert.deepEqual(fake.starts, [1]);
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a submit on the host's own socket waits for a restarting front end", async () => {
+    const { root, paths } = tempRoot();
+    const fake = fakeUnits();
+    const submitted = Effect.runPromise(
+      submitOperation(ReconcileStage, { stage: "shop", retry: false }, dial(paths.rpcSocket)).pipe(
+        Effect.scoped,
+        Effect.provide(BunServices.layer),
+      ),
+    );
+    await delay(1500);
+    const server = await runServe(paths, fake.layer);
+    try {
+      assert.equal(await submitted, 1);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });

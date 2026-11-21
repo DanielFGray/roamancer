@@ -56,7 +56,7 @@ pkgs.testers.runNixOSTest {
         )
         control.wait_for_unit("alchemy-submit.service")
         front_end_runs("${package}")
-        control.succeed("alchemy-runner --help | grep -q submit")
+        control.succeed("alchemy-runner --help | grep -q connect")
 
     with subtest("the operator reaches the rpc socket through alchemy-runner connect"):
         # `ops` speaks rpc to the front end through `ssh <host> alchemy-runner connect`; the
