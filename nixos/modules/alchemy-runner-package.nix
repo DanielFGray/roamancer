@@ -26,7 +26,7 @@ stdenvNoCC.mkDerivation {
 
   installCheckPhase = ''
     runHook preInstallCheck
-    timeout 30 "$out/bin/alchemy-runner" --help | grep -q submit
+    timeout 30 "$out/bin/alchemy-runner" --help | grep -q connect
     timeout 30 "$out/bin/alchemy-gate" --help | grep -q switch
     runHook postInstallCheck
   '';
