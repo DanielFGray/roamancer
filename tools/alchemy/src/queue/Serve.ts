@@ -9,7 +9,7 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
 import { HandOff, HandOffFailed } from "../gate/HandOff.ts";
-import { type Operation, SubmitRefused } from "../Operation.ts";
+import { Listing, listingLayer, type Operation, SubmitRefused } from "../Operation.ts";
 import { QueueProtocolError, TokenWriteError } from "./Errors.ts";
 import { Operations } from "./Operations.ts";
 import { spoolFile, type Paths } from "./Paths.ts";
@@ -307,8 +307,8 @@ export const layerServer = (paths: Paths) =>
   );
 
 /**
- * The rpc handlers: the gate's token hand-off, and one submit rpc for each operation in the
- * registry. A submit stores the payload as a row, starts the next job as the line protocol's
+ * The rpc handlers: the gate's token hand-off, the registry's `operations` list, and one submit
+ * rpc for each operation in the registry. A submit stores the payload as a row, starts the next job as the line protocol's
  * `submit` does, and answers with the row's id.
  */
 const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
@@ -319,6 +319,7 @@ const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
           Effect.mapError((error) => new HandOffFailed({ message: error.message })),
         ),
     }),
+    listingLayer(operations),
     ...operations.map((operation) =>
       operation.serve((payload) =>
         Effect.gen(function* () {
@@ -333,14 +334,17 @@ const rpcHandlers = (paths: Paths, operations: ReadonlyArray<Operation>) =>
 /**
  * The rpc server: ndjson on its own unix socket, one connection per client. It serves the
  * hand-off group (gate/HandOff.ts, which the gate owns) beside each registered operation's
- * submit rpc. A stale socket file is removed first, as for the submit socket. Like that
- * socket, it takes the unit's group and umask.
+ * submit rpc, and the registry's `operations` list. A stale socket file is removed first, as
+ * for the submit socket. Like that socket, it takes the unit's group and umask.
  */
 export const layerRpcServer = (paths: Paths) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const operations = yield* Operations;
-      const group = HandOff.merge(RpcGroup.make(...operations.map((operation) => operation.rpc)));
+      const group = HandOff.merge(
+        Listing,
+        RpcGroup.make(...operations.map((operation) => operation.rpc)),
+      );
       return RpcServer.layer(group).pipe(
         Layer.provide(rpcHandlers(paths, operations)),
         Layer.provide(RpcServer.layerProtocolSocketServer),

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
+import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import {
   Effect,
   type FileSystem,
@@ -16,6 +17,7 @@ import {
   type Scope,
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
+import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as Operation from "./Operation.ts";
 import { operations } from "./operations.ts";
 import { PostgresForget } from "./PostgresForget.ts";
@@ -25,7 +27,7 @@ import { type Execute, JobCommandError, runJob } from "./queue/Run.ts";
 import { layerRpcServer } from "./queue/Serve.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
 import { Units } from "./queue/Units.ts";
-import { submitOperation } from "./Remote.ts";
+import { rpcClient, submitOperation } from "./Remote.ts";
 import { unusedJobServices } from "./testing/unused.ts";
 
 const stdioConnect = join(import.meta.dirname, "testing/stdioConnect.ts");
@@ -165,6 +167,89 @@ describe("postgres-forget through the registry", () => {
         assert.equal(job.subject, "17");
       }),
     );
+  });
+});
+
+describe("the runner's operation list and the ops check", () => {
+  const Stub = (payload: Operation.PayloadSchema<{ readonly n: number }, { readonly n: number }>) =>
+    Operation.job("stub-kind", {
+      summary: "A test operation",
+      payload,
+      subject: ({ n }) => `n${n}`,
+      recovery: Operation.Recovery.none,
+      run: () => Effect.void,
+    });
+  const Older = Stub(S.Struct({ n: S.Int }));
+  // The same operation as a newer ops knows it: one more key, which the call sets.
+  const Newer = Operation.job("stub-kind", {
+    summary: "A test operation",
+    payload: S.Struct({ n: S.Int, m: S.Int }),
+    subject: ({ n }) => `n${n}`,
+    recovery: Operation.Recovery.none,
+    run: () => Effect.void,
+  });
+
+  it("answers each registered operation's name and payload keys", async () => {
+    await withFrontEnd([PostgresForget, Older], (paths) =>
+      Effect.gen(function* () {
+        const client = yield* rpcClient(Operation.Listing, ...viaStdio(paths));
+        assert.deepEqual(yield* client.operations(), [
+          { name: "postgres-forget", keys: ["major"] },
+          { name: "stub-kind", keys: ["n"] },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+  });
+
+  it("stops a call that sets a key the runner lacks, and queues nothing", async () => {
+    await withFrontEnd([Older], (paths) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          submitOperation(Newer, { n: 1, m: 2 }, ...viaStdio(paths)),
+        );
+        assert.match(
+          error.message,
+          /older than ops \(its stub-kind has no m\).*ops switch <commit>/,
+        );
+        assert.deepEqual(yield* (yield* Store).list(), []);
+      }),
+    );
+  });
+
+  it("sends a call whose keys the runner knows", async () => {
+    await withFrontEnd([Older], (paths) =>
+      Effect.gen(function* () {
+        const id = yield* submitOperation(Older, { n: 1 }, ...viaStdio(paths));
+        assert.equal((yield* (yield* Store).get(id)).command, "stub-kind");
+      }),
+    );
+  });
+
+  it("gives the same message when the runner predates the list", async () => {
+    // A front end from before the `operations` rpc: it serves only postgres-forget's submit,
+    // so the list call reaches a tag it has no handler for.
+    const root = mkdtempSync(join(tmpdir(), "alchemy-operations-"));
+    const paths = under(root);
+    const group = RpcGroup.make(PostgresForget.rpc);
+    const server = RpcServer.layer(group).pipe(
+      Layer.provide(group.toLayerHandler(PostgresForget.name, () => Effect.succeed(1))),
+      Layer.provide(RpcServer.layerProtocolSocketServer),
+      Layer.provide(BunSocketServer.layer({ path: paths.rpcSocket })),
+      Layer.provide(RpcSerialization.layerNdjson),
+    );
+    try {
+      const error = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* Layer.build(server);
+          return yield* Effect.flip(
+            submitOperation(PostgresForget, { major: 16 }, ...viaStdio(paths)),
+          );
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      );
+      assert.match(error.message, /older than ops \(it has no postgres-forget\).*ops switch/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

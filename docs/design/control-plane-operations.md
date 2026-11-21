@@ -106,7 +106,9 @@ So removing a kind needs no migration: old rows stay listed. Adding a key needs 
 
 ## The runner's operation list and the ops check
 
-Before its first call, `ops` calls the `operations` rpc: each operation's name, `where` and payload key names. `ops` caches the list against the runner revision that `noteRunnerRevision` already reads. When the list lacks the operation, or lacks a key that this call sets, `ops` stops before it sends anything with "this runner is older than ops: run `ops switch <commit>`". An unknown rpc tag (the server's "Unknown request tag" defect) gets the same message, for a call that skipped the check.
+On the connection that submits, `ops` first calls the `operations` rpc (`Listing` in `src/Operation.ts`): each operation's name and payload key names. When the list lacks the operation, or lacks a key that this call sets, `ops` stops before it sends the request, with "this runner is older than ops (...): run ops switch <commit>". A runner from before the list answers the `operations` call with an "Unknown request tag" defect, which gets the same message.
+
+The list rides on the submit's own connection, so it costs no extra ssh round trip and needs no cache. It carries no executor (`where`): an operation's name fixes its executor, because a change of executor is a rename. The `operations` rpc and its `Entry` schema are a contract between versions, like the hand-off group, and stay as they are.
 
 The merge-order rule becomes this check: a branch can merge whenever, and only a call that needs the newer runner waits for `ops switch`.
 

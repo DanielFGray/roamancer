@@ -31,6 +31,8 @@ export interface Operation {
   readonly summary: string;
   /** The submit rpc: tag `name`, the payload schema, and the job's id as the answer. */
   readonly rpc: Rpc.Any;
+  /** The payload's key names, which the `operations` rpc publishes for the ops check. */
+  readonly keys: ReadonlyArray<string>;
   /** The row's subject for the fleet page; none when the stored payload does not decode. */
   readonly subjectOf: (payload: string) => Option.Option<string>;
   /** The stage that crash recovery plans again after this job; none when it plans nothing. */
@@ -51,10 +53,32 @@ export interface Operation {
 }
 
 /** A job operation with its payload type, which `Remote.call` needs to type a call. */
-export interface JobOperation<Payload, Encoded> extends Operation {
+export interface JobOperation<Payload extends object, Encoded> extends Operation {
   readonly payload: S.Codec<Payload, Encoded>;
   readonly rpc: Rpc.Rpc<string, S.Codec<Payload, Encoded>, S.Number, typeof SubmitRefused>;
 }
+
+/** A payload schema: a struct, whose field names are the keys the ops check compares. */
+export type PayloadSchema<Payload, Encoded> = S.Codec<Payload, Encoded> & {
+  readonly fields: S.Struct.Fields;
+};
+
+/** One operation as the `operations` rpc publishes it: its name and its payload's keys. */
+export const Entry = S.Struct({ name: S.String, keys: S.Array(S.String) });
+export type Entry = typeof Entry.Type;
+
+/**
+ * The runner's own operation list. `ops` reads it on the connection that then submits, and
+ * stops a call whose operation or key the runner lacks, before the runner sees it. The rpc is
+ * a contract between versions: it stays as it is, so an older `ops` can read a newer list.
+ */
+export const Listing = RpcGroup.make(Rpc.make("operations", { success: S.Array(Entry) }));
+
+/** The handler of the `operations` rpc: each registered operation's entry. */
+export const listingLayer = (operations: ReadonlyArray<Operation>) =>
+  Listing.toLayer({
+    operations: () => Effect.succeed(operations.map(({ name, keys }): Entry => ({ name, keys }))),
+  });
 
 /**
  * A request fails on a key its schema does not declare. `ops` and the runner run from different
@@ -77,11 +101,11 @@ export const Recovery = {
  * Queued, stored, and run in its own `alchemy-job@<id>` unit, one at a time. `run` brings its
  * own extra layers, and may fail with any error `mapQueuedFailure` reads.
  */
-export const job = <Payload, Encoded, Failed extends Failure>(
+export const job = <Payload extends object, Encoded, Failed extends Failure>(
   name: string,
   spec: {
     readonly summary: string;
-    readonly payload: S.Codec<Payload, Encoded>;
+    readonly payload: PayloadSchema<Payload, Encoded>;
     readonly subject: (payload: Payload) => string;
     readonly recovery: (payload: Payload) => Option.Option<string>;
     readonly run: (payload: Payload, job: JobContext) => Effect.Effect<void, Failed, JobServices>;
@@ -102,6 +126,7 @@ export const job = <Payload, Encoded, Failed extends Failure>(
     summary: spec.summary,
     payload: spec.payload,
     rpc,
+    keys: Object.keys(spec.payload.fields),
     subjectOf: (payload) => Option.map(decodeOption(payload), spec.subject),
     recoveryOf: (payload) => Option.flatMap(decodeOption(payload), spec.recovery),
     start: (payload, job) =>

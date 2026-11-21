@@ -10,7 +10,7 @@
  * the journal holds the job's stdout and stderr as one stream.
  */
 import {
-  type Array as Arr,
+  Array as Arr,
   Cause,
   Console,
   Context,
@@ -35,7 +35,7 @@ import { production, repositoryOf } from "./queue/Paths.ts";
 import { ImageDigest, SignoffRecord } from "./queue/Protocol.ts";
 import type { JobSubmit } from "./queue/Schema.ts";
 import { needsRebuild } from "./gate/Rules.ts";
-import type { JobOperation } from "./Operation.ts";
+import { type Entry, type JobOperation, Listing } from "./Operation.ts";
 import { Site } from "./Site.ts";
 
 const runner = "alchemy-runner";
@@ -195,7 +195,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
      * stream the job's output on this terminal, as `run` does. Fails unless the job succeeds,
      * and returns its id.
      */
-    const call = Effect.fn("Remote.call")(function* <Payload, Encoded>(
+    const call = Effect.fn("Remote.call")(function* <Payload extends object, Encoded>(
       operation: JobOperation<Payload, Encoded>,
       payload: Payload,
     ) {
@@ -404,22 +404,27 @@ export const rpcClient = Effect.fn("Remote.rpcClient")(function* <Rpcs extends R
 
 /**
  * Submit `payload` to `operation` through the front end that `command args` reaches, and
- * return the job's id. The connection ends when the answer arrives, so the ssh child is gone
- * before a caller follows the job on its terminal. A server that has no such rpc answers with
- * an "Unknown request tag" defect: the runner is older than this checkout.
+ * return the job's id. On the same connection it first reads the runner's `operations` list,
+ * and stops a call whose operation or key the runner lacks before the runner sees it. The
+ * connection ends when the answer arrives, so the ssh child is gone before a caller follows
+ * the job on its terminal. A server with no such rpc (a runner from before the list) answers
+ * with an "Unknown request tag" defect, which means the same: the runner is older than ops.
  */
 export const submitOperation = Effect.fn("Remote.submitOperation")(
-  function* <Payload, Encoded>(
+  function* <Payload extends object, Encoded>(
     operation: JobOperation<Payload, Encoded>,
     payload: Payload,
     command: string,
     args: ReadonlyArray<string>,
   ) {
     const context = yield* stdioProtocol(command, args);
-    const client = yield* RpcClient.make(RpcGroup.make(operation.rpc), { flatten: true }).pipe(
-      Effect.provideContext(context),
-    );
-    return yield* client(operation.name, payload);
+    // Two clients share the one connection; the protocol routes each answer by request id.
+    const [listing, submit] = yield* Effect.all([
+      RpcClient.make(Listing, { flatten: true }),
+      RpcClient.make(RpcGroup.make(operation.rpc), { flatten: true }),
+    ]).pipe(Effect.provideContext(context));
+    yield* checkOffered(yield* listing("operations", undefined), operation.name, payload);
+    return yield* submit(operation.name, payload);
   },
   Effect.scoped,
   (effect, operation) =>
@@ -431,15 +436,37 @@ export const submitOperation = Effect.fn("Remote.submitOperation")(
       }),
       Effect.catchDefect((defect) =>
         S.is(UnknownRequestTag)(defect)
-          ? Effect.fail(
-              new Exec.OpsError({
-                message: `this runner is older than ops and has no operation ${operation.name}: run ops switch <commit>`,
-              }),
-            )
+          ? runnerOlder(`it has no ${operation.name}`)
           : Effect.die(defect),
       ),
     ),
 );
+
+/**
+ * Fail unless the runner's list has `name` with every key `payload` sets. A key the runner
+ * does not know would make it refuse the request, so ops says why first.
+ */
+const checkOffered = (offered: ReadonlyArray<Entry>, name: string, payload: object) =>
+  Option.match(
+    Arr.findFirst(offered, (entry) => entry.name === name),
+    {
+      onNone: () => runnerOlder(`it has no ${name}`),
+      onSome: (entry) => {
+        const missing = Object.keys(payload).filter((key) => !entry.keys.includes(key));
+        return missing.length === 0
+          ? Effect.void
+          : runnerOlder(`its ${name} has no ${missing.join(", ")}`);
+      },
+    },
+  );
+
+/** The answer to a call that needs a newer runner than the one on the host. */
+const runnerOlder = (detail: string) =>
+  Effect.fail(
+    new Exec.OpsError({
+      message: `this runner is older than ops (${detail}): run ops switch <commit>`,
+    }),
+  );
 
 const refused = (operation: { readonly name: string }, error: { readonly message: string }) =>
   Effect.fail(new Exec.OpsError({ message: `${operation.name}: ${error.message}` }));
