@@ -9,7 +9,7 @@
  * the request.
  */
 import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 import * as Redacted from "effect/Redacted";
@@ -30,7 +30,7 @@ export const Verifier = S.String.check(
 export const scramVerifier = Effect.fn("devdb.scramVerifier")(function* (
   password: Redacted.Redacted<string>,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const salt = yield* crypto.randomBytes(16);
   return verifierWithSalt(Redacted.value(password), salt);
 });

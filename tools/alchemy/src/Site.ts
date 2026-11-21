@@ -36,10 +36,11 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       const text = yield* fs
         .readFileString(file)
         .pipe(Effect.mapError((error) => new OpsError({ message: error.message })));
-      const parsed = yield* Effect.try({
-        try: () => Toml.parse(text),
-        catch: (cause) => new OpsError({ message: `${file} is not valid TOML: ${cause}` }),
-      });
+      const parsed = yield* Effect.fromResult(Toml.parse(text)).pipe(
+        Effect.mapError(
+          (cause) => new OpsError({ message: `${file} is not valid TOML: ${cause.message}` }),
+        ),
+      );
       return yield* S.decodeUnknownEffect(SiteFile)(parsed).pipe(
         Effect.mapError(
           (cause) =>

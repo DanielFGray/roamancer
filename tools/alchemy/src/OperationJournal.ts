@@ -2,7 +2,7 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as EventGroup from "effect/eventlog/EventGroup";
 import * as EventJournal from "effect/eventlog/EventJournal";
@@ -68,7 +68,7 @@ export class OperationJournal extends Context.Service<
 >()("alchemy/OperationJournal") {}
 
 const makeService = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const eventLog = yield* EventLog.EventLog;
   const write = yield* EventLog.makeClient(schema);
 
@@ -109,7 +109,7 @@ const makeService = Effect.gen(function* () {
     action: Effect.Effect<A, E, R>,
   ) {
     const previous = pendingOperations(yield* history, operation.resourceId);
-    const operationId = yield* crypto.randomUUIDv7();
+    const operationId = yield* crypto.uuidV7();
     yield* record(
       OperationStarted.make({
         ...operation,

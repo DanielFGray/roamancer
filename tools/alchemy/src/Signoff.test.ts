@@ -14,7 +14,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { ConfigProvider, Effect, FileSystem, Layer, Option, Sink, Stdio, Stream } from "effect";
+import {
+  ConfigProvider,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Redacted,
+  Sink,
+  Stdio,
+  Stream,
+} from "effect";
 import { TestConsole } from "effect/testing";
 import { ChildProcess } from "effect/process";
 import { Command } from "effect/cli";
@@ -726,7 +736,10 @@ const recordingSpawner = (
           log.push("(piped command)");
           return handle(0, "");
         }
-        const line = [command.command, ...command.args].join(" ");
+        const args = command.args.map((arg) =>
+          Redacted.isRedacted(arg) ? Redacted.value(arg) : arg,
+        );
+        const line = [command.command, ...args].join(" ");
         log.push(line);
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
@@ -736,11 +749,11 @@ const recordingSpawner = (
           return signoffs === undefined ? handle(255, "") : handle(0, signoffs);
         }
         if (command.command === "docker" && line.includes("aquasec/trivy")) {
-          const volume = command.args[command.args.indexOf("--volume") + 1]!;
+          const volume = args[args.indexOf("--volume") + 1]!;
           const scanRoot = volume.slice(0, volume.lastIndexOf(":/work:ro"));
           return handle(0, trivyFixtureReport(scanRoot));
         }
-        const result = spawnSync(command.command, [...command.args], {
+        const result = spawnSync(command.command, args, {
           cwd: command.options.cwd,
           encoding: "utf8",
         });

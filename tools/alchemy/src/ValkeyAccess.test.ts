@@ -2,7 +2,8 @@ import { after, before, describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { createClient } from "@redis/client";
-import { Crypto, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { reconcile, revoke, type ValkeyAccessProps } from "./ValkeyAccess.ts";
@@ -93,7 +94,7 @@ const reconcileAccess = (news: ValkeyAccessProps, id: string) =>
       news,
       nomad,
       openBao: yield* OpenBao,
-      crypto: yield* Crypto.Crypto,
+      crypto: yield* SecureRandom.SecureRandom,
     });
   }).pipe(Effect.provide(Layer.mergeAll(bao.layer(), NodeCrypto.layer)), Effect.runPromise);
 

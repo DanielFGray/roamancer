@@ -6,6 +6,7 @@
  */
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Console, Effect, Layer, Stdio } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Builder } from "./Builder.ts";
@@ -104,7 +105,7 @@ const main = Effect.gen(function* () {
     Builder.layer.pipe(
       Layer.provideMerge(Remote.layer),
       Layer.provideMerge(Site.layer),
-      Layer.provideMerge(BunServices.layer),
+      Layer.provideMerge(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto)),
     ),
   ),
 );

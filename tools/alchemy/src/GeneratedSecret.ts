@@ -7,7 +7,7 @@
  */
 import * as Alchemy from "alchemy";
 import * as Provider from "alchemy/Provider";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
@@ -41,7 +41,7 @@ const provision = Effect.fn("GeneratedSecret.provision")(function* (input: {
   readonly id: string;
   readonly props: GeneratedSecretProps;
   readonly openBao: typeof OpenBao.Service;
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: SecureRandom.SecureRandom["Service"];
 }) {
   const { path, keys } = input.props;
   const stored = Option.getOrElse(
@@ -67,7 +67,7 @@ export const GeneratedSecretProvider = () =>
     GeneratedSecret,
     Effect.gen(function* () {
       const openBao = yield* OpenBao;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const journal = yield* OperationJournal;
 
       return GeneratedSecret.Provider.of({
