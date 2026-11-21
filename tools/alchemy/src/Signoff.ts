@@ -363,13 +363,29 @@ const send = Effect.fn("Signoff.send")(function* (record: SignoffSend) {
  * Run `./<path>` in `directory`, show its output on standard error as it runs, and return
  * that output. Standard output stays free for what `ops` prints, and git shows a hook's
  * standard error to the person pushing.
+ *
+ * Git sets `GIT_DIR` and its other repository variables for a hook, and from a linked worktree
+ * `GIT_DIR` is an absolute path to that worktree's git folder. The export has no `.git`, so
+ * the script runs without the variables git lists as repository-local (the ones it clears for
+ * a submodule); otherwise a git command in the script, such as a dependency fetch, works on
+ * the pushing repository instead.
  */
 const script = Effect.fn("Signoff.script")(function* (directory: string, path: string) {
   const spawner = yield* ChildProcessSpawner;
   const failed = (error: { readonly message: string }) =>
     new OpsError({ message: `${path} could not run: ${error.message}` });
+  const repositoryVariables = (yield* output("git", ["rev-parse", "--local-env-vars"]))
+    .split("\n")
+    .filter((name) => name !== "");
   const handle = yield* spawner
-    .spawn(ChildProcess.make(`./${path}`, [], { cwd: directory, stdin: "ignore" }))
+    .spawn(
+      ChildProcess.make(`./${path}`, [], {
+        cwd: directory,
+        stdin: "ignore",
+        env: Object.fromEntries(repositoryVariables.map((name) => [name, undefined])),
+        extendEnv: true,
+      }),
+    )
     .pipe(Effect.mapError(failed));
   const text = yield* handle.all.pipe(
     Stream.decodeText,

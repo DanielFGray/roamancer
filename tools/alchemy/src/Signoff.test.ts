@@ -151,6 +151,23 @@ describe("ops signoff", () => {
     }
   });
 
+  it("runs scripts/verify without the pushing repository's git variables", async () => {
+    // A hook gets GIT_DIR from git; from a linked worktree it is an absolute path.
+    const repo = gitFixture(
+      '#!/bin/sh\n[ -z "${GIT_DIR+set}" ] || { echo "GIT_DIR=$GIT_DIR" >&2; exit 1; }\necho pass\n',
+    );
+    const previous = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(repo, ".git");
+    try {
+      const { error } = await execute(run(repo));
+      assert.equal(error, undefined);
+    } finally {
+      if (previous === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = previous;
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
   it("records nothing when scripts/verify fails", async () => {
     const repo = gitFixture("#!/bin/sh\necho 1 fail\nexit 1\n");
     try {
@@ -755,6 +772,7 @@ const recordingSpawner = (
         }
         const result = spawnSync(command.command, args, {
           cwd: command.options.cwd,
+          env: childEnvironment(command.options),
           encoding: "utf8",
         });
         return handle(
@@ -765,6 +783,17 @@ const recordingSpawner = (
       }),
     ),
   );
+
+/** The child's environment, merged as the platform spawner merges it: an undefined value removes the variable. */
+const childEnvironment = (options: ChildProcess.CommandOptions) => {
+  if (options.env === undefined) return undefined;
+  const env: Record<string, string | undefined> = options.extendEnv ? { ...process.env } : {};
+  for (const [name, value] of Object.entries(options.env)) {
+    if (value === undefined) delete env[name];
+    else env[name] = Redacted.isRedacted(value) ? Redacted.value(value) : value;
+  }
+  return env;
+};
 
 const trivyFixtureReport = (directory: string) => {
   const lockfile = `${directory}/bun.lock`;
