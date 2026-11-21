@@ -9,17 +9,24 @@
  * the journal holds the job's stdout and stderr as one stream.
  */
 import {
+  type Array as Arr,
+  Cause,
   Console,
   Context,
   Effect,
   Layer,
   Option,
+  Queue,
   Redacted,
   Schema as S,
   Stdio,
-  type Stream,
+  Stream,
 } from "effect";
 import type { PlatformError } from "effect/PlatformError";
+import { ChildProcess } from "effect/process";
+import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
+import { type Rpc, RpcClient, type RpcGroup, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
 import * as Mirror from "./Mirror.ts";
@@ -343,3 +350,96 @@ const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
       Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
     ),
 );
+
+/**
+ * An rpc client of `group` over the stdio of `command`, which in production is
+ * `ssh <host> alchemy-runner connect`: the front end's rpc socket, reached through ssh. The
+ * client and its connection live in the caller's scope; the child process ends with it.
+ *
+ * The protocol layer is built into the caller's scope and then provided as a context.
+ * Providing the layer straight to `RpcClient.make` would close its scope as soon as `make`
+ * returns, and the client would then wait for answers that no reader receives.
+ */
+export const rpcClient = Effect.fn("Remote.rpcClient")(function* <Rpcs extends Rpc.Any>(
+  group: RpcGroup.RpcGroup<Rpcs>,
+  command: string,
+  args: ReadonlyArray<string>,
+) {
+  const socket = yield* childStdioSocket(command, args);
+  const context = yield* Layer.build(
+    RpcClient.layerProtocolSocket().pipe(
+      Layer.provide(Layer.succeed(Socket.Socket)(socket)),
+      Layer.provide(RpcSerialization.layerNdjson),
+    ),
+  );
+  return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
+});
+
+/** The front end's rpc client, through `ssh <host> alchemy-runner connect`. */
+export const frontEndClient = <Rpcs extends Rpc.Any>(
+  group: RpcGroup.RpcGroup<Rpcs>,
+  host: string,
+) => rpcClient(group, "ssh", [host, `${runner} connect`]);
+
+/**
+ * A `Socket` whose reads are the child's stdout and whose writes are its stdin. A child that
+ * exits, for any reason, ends the reads with a close error, and releasing the scope ends
+ * the child's stdin.
+ */
+const childStdioSocket = Effect.fn("Remote.childStdioSocket")(function* (
+  command: string,
+  args: ReadonlyArray<string>,
+) {
+  const spawner = yield* ChildProcessSpawner;
+  // stderr stays on this terminal, so ssh's own messages (host key, refused login) show.
+  const child = yield* spawner.spawn(ChildProcess.make(command, args, { stderr: "inherit" }));
+  const closed = new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1000 }) });
+
+  const inbox = yield* Queue.unbounded<Uint8Array, Socket.SocketError>();
+  yield* Effect.addFinalizer(() => Queue.fail(inbox, closed));
+  yield* child.stdout.pipe(
+    Stream.runForEach((chunk) => Queue.offer(inbox, chunk)),
+    Effect.matchCauseEffect({
+      onSuccess: () => Queue.fail(inbox, closed),
+      onFailure: (cause) =>
+        Queue.fail(
+          inbox,
+          new Socket.SocketError({
+            reason: new Socket.SocketReadError({ cause: Cause.squash(cause) }),
+          }),
+        ),
+    }),
+    Effect.forkScoped,
+  );
+
+  const outbox = yield* Queue.bounded<Uint8Array, Cause.Done>(16);
+  yield* Stream.fromQueue(outbox).pipe(
+    Stream.run(child.stdin),
+    Effect.ignoreCause({ log: true, message: "writing to the child's stdin failed" }),
+    Effect.forkScoped,
+  );
+
+  const encoder = new TextEncoder();
+  const write = (chunk: Uint8Array | string | Socket.CloseEvent) =>
+    Socket.isCloseEvent(chunk)
+      ? Effect.asVoid(Queue.end(outbox))
+      : Effect.asVoid(
+          Queue.offer(outbox, typeof chunk === "string" ? encoder.encode(chunk) : chunk),
+        );
+
+  return Socket.make({
+    reader: Effect.succeed({
+      pull: Queue.takeAll(inbox),
+      upgrade: () =>
+        Effect.fail(new Socket.SocketError({ reason: new Socket.SocketUpgradeError({}) })),
+    }),
+    writer: Effect.as(
+      Effect.addFinalizer(() => Queue.end(outbox)),
+      {
+        write,
+        writeAll: (chunks: Arr.NonEmptyReadonlyArray<Uint8Array | string>) =>
+          Effect.forEach(chunks, write, { discard: true }),
+      },
+    ),
+  });
+});

@@ -9,9 +9,10 @@ import { Console, Effect, Layer, Redacted, Stdio, Stream } from "effect";
 import { Argument, Command, Prompt } from "effect/cli";
 import { CliError } from "../CliError.ts";
 import { layerWithToken, OpenBao } from "../OpenBao.ts";
-import { request as queueRequest, requestOver } from "../queue/Client.ts";
+import { requestOver } from "../queue/Client.ts";
 import * as QueuePaths from "../queue/Paths.ts";
 import { loginTokenPeriod } from "./Access.ts";
+import { handOffToken } from "./HandOff.ts";
 import * as Switch from "./Switch.ts";
 
 export const openBaoSetup = Command.make(
@@ -45,16 +46,14 @@ export const login = Command.make(
     const token = yield* Switch.mintRunnerToken(yield* readToken("login")).pipe(
       Effect.mapError((error) => new CliError({ message: setupHint(error.message) })),
     );
-    const stored = yield* queueRequest(QueuePaths.production.socket, {
-      _tag: "token",
-      value: Redacted.value(token),
-    }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
-    if (stored._tag === "error") return yield* new CliError({ message: stored.message });
+    yield* handOffToken(QueuePaths.production.rpcSocket, token).pipe(
+      Effect.mapError((error) => new CliError({ message: error.message })),
+    );
     yield* Console.log("OpenBao token for 10 hours stored for the Alchemy runner.");
   }),
 ).pipe(
   Command.withDescription(
-    "Mint a 10-hour runner token with the OpenBao login token and send it to the runner socket",
+    "Mint a 10-hour runner token with the OpenBao login token and send it to the runner's rpc socket",
   ),
 );
 

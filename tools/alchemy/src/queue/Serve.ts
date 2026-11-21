@@ -5,8 +5,10 @@
  */
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { Effect, FileSystem, Layer, Option, Redacted, Schedule, Schema as S } from "effect";
+import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
+import { HandOff, HandOffFailed } from "../gate/HandOff.ts";
 import { QueueProtocolError, TokenWriteError } from "./Errors.ts";
 import { spoolFile, type Paths } from "./Paths.ts";
 import { type BuildUpload, decodeRequestLine, Request, Response } from "./Protocol.ts";
@@ -99,10 +101,6 @@ const fulfill = (paths: Paths, request: Exclude<Request, BuildUpload>) =>
             Effect.succeed({ _tag: "error" as const, message: error.message }),
           ),
         );
-      }
-      case "token": {
-        yield* storeToken(paths, request.value);
-        return { _tag: "tokenStored" as const };
       }
       case "setSecret": {
         const token = yield* readToken(paths);
@@ -298,6 +296,42 @@ export const layerServer = (paths: Paths) =>
       yield* fs.remove(paths.socket, { force: true });
       return BunSocketServer.layer({ path: paths.socket });
     }),
+  );
+
+/**
+ * What the front end serves on its rpc socket. The operations' group merges in here
+ * (`HandOff.merge(operations)`) and its handlers join `rpcHandlers`; the hand-off group stays
+ * a separate module because the gate, which a rebuild installs, owns its contract.
+ */
+const rpcGroup = HandOff;
+
+const rpcHandlers = (paths: Paths) =>
+  HandOff.toLayer({
+    token: ({ value }) =>
+      storeToken(paths, Redacted.value(value)).pipe(
+        Effect.mapError((error) => new HandOffFailed({ message: error.message })),
+      ),
+  });
+
+/**
+ * The rpc server: ndjson on its own unix socket, one connection per client. A stale socket
+ * file is removed first, as for the submit socket. Like that socket, it takes the unit's
+ * group and umask.
+ */
+export const layerRpcServer = (paths: Paths) =>
+  RpcServer.layer(rpcGroup).pipe(
+    Layer.provide(rpcHandlers(paths)),
+    Layer.provide(RpcServer.layerProtocolSocketServer),
+    Layer.provide(
+      Layer.unwrap(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(paths.rpcSocket, { force: true });
+          return BunSocketServer.layer({ path: paths.rpcSocket });
+        }),
+      ),
+    ),
+    Layer.provide(RpcSerialization.layerNdjson),
   );
 
 const concat = (parts: ReadonlyArray<Uint8Array>) => {

@@ -207,8 +207,9 @@ in
 
     systemd.services.alchemy-submit = {
       description = "Alchemy job queue front end";
-      # The front end binds /run/alchemy/submit.sock itself (Serve.ts says why not socket
-      # activation). Group and umask give the socket group alchemy-submit, mode 0770.
+      # The front end binds /run/alchemy/submit.sock and /run/alchemy/rpc.sock itself (Serve.ts
+      # says why not socket activation). Group and umask give each socket group
+      # alchemy-submit, mode 0770.
       # No StateDirectory: the job units own /var/lib/alchemy as group alchemy, and a
       # second owner would make systemd chown it back and forth. createHome makes it.
       wantedBy = [ "multi-user.target" ];

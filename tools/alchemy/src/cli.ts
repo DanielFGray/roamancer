@@ -52,6 +52,7 @@ import { CliError } from "./CliError.ts";
 import * as TaskLog from "./TaskLog.ts";
 import { request as queueRequest } from "./queue/Client.ts";
 import { LoginRequired } from "./queue/Errors.ts";
+import * as QueueConnect from "./queue/Connect.ts";
 import * as QueueFinished from "./queue/Finished.ts";
 import * as QueuePaths from "./queue/Paths.ts";
 import * as QueueProtocol from "./queue/Protocol.ts";
@@ -173,6 +174,7 @@ const makeCli = () =>
     Command.withSubcommands([
       submit,
       wait,
+      connect,
       signoff,
       signoffs,
       repository,
@@ -264,6 +266,20 @@ const repository = Command.make(
 ).pipe(
   Command.withDescription(
     "Make an app's bare repository on this host, as the operator, so reconcile releases its pushes to main; with --delete, remove it",
+  ),
+);
+
+const connect = Command.make(
+  "connect",
+  {},
+  Effect.fn(function* () {
+    yield* QueueConnect.join(QueuePaths.production.rpcSocket).pipe(
+      Effect.mapError((error) => new CliError({ message: error.message })),
+    );
+  }),
+).pipe(
+  Command.withDescription(
+    "Join stdin and stdout to the front end's rpc socket, for `ssh <host> alchemy-runner connect`",
   ),
 );
 
@@ -508,6 +524,7 @@ const queueLayer = (paths: typeof QueuePaths.production) =>
     queueStoreLayer(paths.database),
     QueueUnits.layer,
     QueueServe.layerServer(paths),
+    QueueServe.layerRpcServer(paths),
     kvSecretsLayer,
   ).pipe(Layer.provideMerge(BunServices.layer));
 

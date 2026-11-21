@@ -39,7 +39,8 @@ import { decodeRequest } from "./Protocol.ts";
 import * as Mirror from "../Mirror.ts";
 import { runJob } from "./Run.ts";
 import { unitName } from "./Schema.ts";
-import { layerServer, recover, serve, sweepSpool } from "./Serve.ts";
+import { handOffToken } from "../gate/HandOff.ts";
+import { layerRpcServer, layerServer, recover, serve, sweepSpool } from "./Serve.ts";
 import { KvSecrets, pipedValue } from "./Secrets.ts";
 import { tryStart } from "./Starter.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
@@ -71,6 +72,10 @@ const send = (paths: Paths, header: object, bytes: Buffer = Buffer.alloc(0)) =>
     sock.write(`${JSON.stringify(header)}\n`);
     sock.write(bytes);
   });
+
+/** Hand the runner token to the front end on its rpc socket, as the gate does. */
+const sendToken = (paths: Paths, value: string) =>
+  Effect.runPromise(handOffToken(paths.rpcSocket, Redacted.make(value)));
 
 const stageSubmit = {
   _tag: "submit" as const,
@@ -120,6 +125,7 @@ const runServe = async (
 ) => {
   const program = serve(paths).pipe(
     Effect.provide(layerServer(paths)),
+    Effect.provide(layerRpcServer(paths)),
     Effect.provide(secrets),
     Effect.provide(storeUnits(paths, units)),
     Effect.provide(BunServices.layer),
@@ -196,7 +202,6 @@ describe("queue protocol", () => {
   it("rejects invalid requests and free args", () => {
     assert.throws(() => decodeRequest({ _tag: "submit" }));
     assert.throws(() => decodeRequest({ _tag: "show", id: "nope" }));
-    assert.throws(() => decodeRequest({ _tag: "token" }));
     assert.throws(() =>
       decodeRequest({
         _tag: "submit",
@@ -739,10 +744,7 @@ describe("queue socket", () => {
       const canceled = await Effect.runPromise(request(paths.socket, { _tag: "cancel", id: 2 }));
       assert.equal(canceled._tag, "canceled");
 
-      const token = await Effect.runPromise(
-        request(paths.socket, { _tag: "token", value: "minted-token" }),
-      );
-      assert.deepEqual(token, { _tag: "tokenStored" });
+      await sendToken(paths, "minted-token");
       assert.equal(readFileSync(paths.tokenFile, "utf8"), "minted-token");
     } finally {
       await server.stop();
@@ -814,7 +816,7 @@ describe("queue socket", () => {
     const server = await runServe(paths, fake.layer);
     try {
       writeFileSync(paths.tokenFile, "stale", { mode: 0o600 });
-      await Effect.runPromise(request(paths.socket, { _tag: "token", value: "fresh-token" }));
+      await sendToken(paths, "fresh-token");
       assert.equal(readFileSync(paths.tokenFile, "utf8"), "fresh-token");
     } finally {
       await server.stop();
@@ -1591,7 +1593,7 @@ describe("queue submit client", () => {
     try {
       const operatorFile = join(root, "operator.openbao.token");
       writeFileSync(operatorFile, "should-stay", { mode: 0o600 });
-      await Effect.runPromise(request(paths.socket, { _tag: "token", value: "minted-2h-token" }));
+      await sendToken(paths, "minted-2h-token");
       assert.equal(readFileSync(paths.tokenFile, "utf8"), "minted-2h-token");
       assert.equal(readFileSync(operatorFile, "utf8"), "should-stay");
     } finally {
@@ -1950,7 +1952,7 @@ describe("secret keys on the socket", () => {
       );
     try {
       assert.deepEqual(await keys(), { _tag: "error", message: "run ops login" });
-      await Effect.runPromise(request(paths.socket, { _tag: "token", value: "minted-token" }));
+      await sendToken(paths, "minted-token");
       assert.deepEqual(await keys(), {
         _tag: "secretKeysListed",
         stored: {
@@ -1980,7 +1982,7 @@ describe("secret set on the socket", () => {
       assert.deepEqual(await set(), { _tag: "error", message: "run ops login" });
       assert.deepEqual(writer.writes, []);
 
-      await Effect.runPromise(request(paths.socket, { _tag: "token", value: "minted-token" }));
+      await sendToken(paths, "minted-token");
       assert.deepEqual(await set(), { _tag: "secretSet" });
       assert.deepEqual(await set(platformPath), { _tag: "secretSet" });
       assert.deepEqual(writer.writes, [

@@ -17,7 +17,6 @@ export const List = S.TaggedStruct("list", {});
 export const Show = S.TaggedStruct("show", { id: S.Number });
 export const Wait = S.TaggedStruct("wait", { id: S.Number });
 export const Cancel = S.TaggedStruct("cancel", { id: S.Number });
-export const Token = S.TaggedStruct("token", { value: S.String });
 /** A finished job asks the front end to start the oldest queued row. */
 export const Next = S.TaggedStruct("next", {});
 
@@ -94,7 +93,6 @@ export const Request = S.Union([
   Show,
   Wait,
   Cancel,
-  Token,
   Next,
   FindImage,
   Signoff,
@@ -115,7 +113,6 @@ export const Response = S.Union([
     exitCode: S.NullOr(S.Number),
   }),
   S.TaggedStruct("canceled", { job: Job }),
-  S.TaggedStruct("tokenStored", {}),
   S.TaggedStruct("next", { started: S.NullOr(S.Number) }),
   S.TaggedStruct("imageFound", { digest: S.NullOr(ImageDigest) }),
   S.TaggedStruct("signedOff", { id: S.Number }),

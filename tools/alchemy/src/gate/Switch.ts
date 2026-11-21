@@ -22,10 +22,10 @@ import { Schema as S } from "effect";
 import * as Socket from "effect/socket/Socket";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as Exec from "../Exec.ts";
-import { request as queueRequest } from "../queue/Client.ts";
 import * as QueuePaths from "../queue/Paths.ts";
 import { layerWithToken, OpenBao } from "../OpenBao.ts";
 import { loginTokenPeriod } from "./Access.ts";
+import { handOffToken } from "./HandOff.ts";
 import { needsRebuild } from "./Rules.ts";
 
 /** A full commit hash: the operator names the commit, never a branch. */
@@ -411,19 +411,7 @@ export const layerHost = Layer.effect(
         Effect.andThen(systemctl(["start", "alchemy-submit.service"])),
       ),
       handOff: (token) =>
-        queueRequest(QueuePaths.production.socket, {
-          _tag: "token",
-          value: Redacted.value(token),
-        }).pipe(
-          Effect.mapError(failed),
-          Effect.flatMap((answered) =>
-            answered._tag === "tokenStored"
-              ? Effect.void
-              : Effect.fail(
-                  new SwitchError({ message: `the front end answered ${answered._tag}` }),
-                ),
-          ),
-        ),
+        handOffToken(QueuePaths.production.rpcSocket, token).pipe(Effect.mapError(failed)),
     });
   }),
 );
