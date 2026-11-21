@@ -4,38 +4,8 @@
  */
 import { Effect, Match, Option, Schema as S } from "effect";
 import { BuildMemoryMB } from "../BuildLimits.ts";
-import type { Operation } from "../Operation.ts";
+import type { Followup, Operation } from "../Operation.ts";
 import { JobState } from "./Kinds.ts";
-
-/**
- * plan | destroy | drift: one stage, the cartridge `ops` sent (null: the recorded one), the
- * commit it was built from ("" when none was sent), and the image a
- * `-staged` stage runs.
- */
-export const StageSubmit = S.Struct({
-  command: S.Literals(["plan", "destroy", "drift"]),
-  stage: S.NonEmptyString,
-  cartridge: S.NullOr(S.String),
-  revision: S.String,
-  stagedImage: S.NullOr(S.NonEmptyString),
-});
-export type StageSubmit = typeof StageSubmit.Type;
-
-/** deploy: same stage fields plus the plan job that must still be fresh. */
-export const DeploySubmit = S.Struct({
-  ...StageSubmit.fields,
-  command: S.Literals(["deploy"]),
-  planJobId: S.Number.check(S.isInt(), S.isGreaterThan(0)),
-});
-export type DeploySubmit = typeof DeploySubmit.Type;
-
-/** rollback: recorded deployment identity only. */
-export const RollbackSubmit = S.Struct({
-  command: S.Literals(["rollback"]),
-  name: S.NonEmptyString,
-  deploymentId: S.Number.check(S.isInt(), S.isGreaterThan(0)),
-});
-export type RollbackSubmit = typeof RollbackSubmit.Type;
 
 /** The most bytes of one exported tree the front end accepts. */
 export const maxBuildBytes = 1024 * 1024 * 1024;
@@ -70,13 +40,7 @@ export const ReconcileSubmit = S.Struct({
 });
 export type ReconcileSubmit = typeof ReconcileSubmit.Type;
 
-export const JobSubmit = S.Union([
-  StageSubmit,
-  DeploySubmit,
-  RollbackSubmit,
-  BuildSubmit,
-  ReconcileSubmit,
-]);
+export const JobSubmit = S.Union([BuildSubmit, ReconcileSubmit]);
 export type JobSubmit = typeof JobSubmit.Type;
 
 /**
@@ -131,15 +95,8 @@ export const legacySubmit = (job: RunnableJob): Option.Option<JobSubmit> =>
 export const unitName = (id: number) => `alchemy-job@${id}.service`;
 
 /** The stage, app or state path a job acts on, for a person reading the queue. */
-export const subject = (submit: JobSubmit): string | null => {
+export const subject = (submit: JobSubmit): string => {
   switch (submit.command) {
-    case "plan":
-    case "deploy":
-    case "destroy":
-    case "drift":
-      return submit.stage;
-    case "rollback":
-      return submit.name;
     case "reconcile":
       return submit.stage;
     case "build":
@@ -147,24 +104,13 @@ export const subject = (submit: JobSubmit): string | null => {
   }
 };
 
-/** The stage crash recovery plans again after this job; none for a stageless job. */
-export const recoveryOf = (job: RunnableJob): Option.Option<string> =>
+/**
+ * The job crash recovery queues after this one is interrupted. A build or a reconcile queues
+ * nothing: the next push or timer tick runs it again.
+ */
+export const recoveryOf = (job: RunnableJob): Effect.Effect<Option.Option<Followup>> =>
   Match.value(job).pipe(
     Match.tag("Registered", ({ operation, payload }) => operation.recoveryOf(payload)),
-    Match.tag("Legacy", ({ submit }) => recoveryStage(submit)),
+    Match.tag("Legacy", () => Effect.succeedNone),
     Match.exhaustive,
   );
-
-const recoveryStage = (submit: JobSubmit): Option.Option<string> => {
-  switch (submit.command) {
-    case "plan":
-    case "deploy":
-    case "destroy":
-    case "drift":
-      return Option.some(submit.stage);
-    case "rollback":
-      return Option.some(submit.name);
-    default:
-      return Option.none();
-  }
-};

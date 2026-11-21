@@ -1,7 +1,7 @@
 /*
- * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `switch`, `logs` and `wait` is a job in
- * the host's queue (src/Remote.ts). A deploy is two jobs: a plan, shown here, then a deploy
- * that names that plan, so the host refuses it when anything changed the stage since.
+ * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `switch`,
+ * `logs` and `wait` is a job in the host's queue (src/Remote.ts). A deploy is two jobs
+ * (StageOperations.ts): a plan, shown here, then a deploy that names that plan.
  */
 import { Config, Effect, FileSystem, Option, Stdio } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
@@ -10,12 +10,12 @@ import { State } from "./Deploy.ts";
 import { OpsError } from "./Exec.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
-import type { StageSubmit } from "./queue/Schema.ts";
+import * as Stage from "./StageOperations.ts";
 import * as Git from "./Git.ts";
 import { Remote } from "./Remote.ts";
 
 /** What a stage job carries besides the stage. */
-export type Sent = Omit<StageSubmit, "command" | "stage">;
+export type Sent = Omit<Stage.StageRequest, "stage">;
 
 /**
  * Plan `stage`, ask, then deploy that plan. `yes` skips the question, as a script without
@@ -27,15 +27,15 @@ export const deployStage = Effect.fn("Jobs.deployStage")(function* (
   yes: boolean,
 ) {
   const remote = yield* Remote;
-  const planJobId = yield* remote.run({ command: "plan", stage, ...sent });
+  const planJobId = yield* remote.call(Stage.Plan, { stage, ...sent });
   yield* confirm(`Deploy this plan of ${stage}?`, yes);
-  yield* remote.run({ command: "deploy", stage, ...sent, planJobId });
+  yield* remote.call(Stage.Deploy, { stage, ...sent, planJobId });
 });
 
 /** Destroy every resource in `stage`'s Alchemy state, after asking. */
 export const destroyStage = Effect.fn("Jobs.destroyStage")(function* (stage: string, yes: boolean) {
   yield* confirm(`Destroy every resource of ${stage}?`, yes);
-  yield* (yield* Remote).run({ command: "destroy", stage, ...unsent });
+  yield* (yield* Remote).call(Stage.Destroy, Stage.recorded(stage));
 });
 
 /** Ask a yes/no question; fails on no, or with no terminal unless `yes`. */
@@ -72,7 +72,7 @@ const plan = Command.make(
   "plan",
   { stage },
   Effect.fn(function* ({ stage }) {
-    yield* (yield* Remote).run({ command: "plan", stage, ...(yield* cartridgeFromEnv) });
+    yield* (yield* Remote).call(Stage.Plan, { stage, ...(yield* cartridgeFromEnv) });
   }),
 ).pipe(Command.withDescription("Preview an Alchemy deploy of a stage"));
 
@@ -96,7 +96,7 @@ const drift = Command.make(
   "drift",
   { stage },
   Effect.fn(function* ({ stage }) {
-    yield* (yield* Remote).run({ command: "drift", stage, ...(yield* cartridgeFromEnv) });
+    yield* (yield* Remote).call(Stage.Drift, { stage, ...(yield* cartridgeFromEnv) });
   }),
 ).pipe(Command.withDescription("Report drift between the state and the running resources"));
 
@@ -133,7 +133,7 @@ const rollback = Command.make(
   },
   Effect.fn(function* ({ name, id, yes }) {
     yield* confirm(`Deploy recorded deployment ${id} of ${name} again?`, yes);
-    yield* (yield* Remote).run({ command: "rollback", name, deploymentId: id });
+    yield* (yield* Remote).call(Stage.Rollback, { name, deploymentId: id });
   }),
 ).pipe(Command.withDescription("Deploy a recorded deployment again, spec and image together"));
 

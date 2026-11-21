@@ -16,7 +16,6 @@ import {
   JobNotFound,
   JobNotStarting,
   NewerDatabase,
-  PlanStale,
   UnknownOperation,
 } from "./Errors.ts";
 import {
@@ -28,15 +27,13 @@ import {
 } from "./Kinds.ts";
 import {
   JobSubmit,
-  type DeploySubmit,
   type Job as JobT,
   type JobSubmit as JobSubmitT,
   type RunnableJob,
-  legacySubmit,
   recoveryOf,
   subject,
 } from "./Schema.ts";
-import type { Operation } from "../Operation.ts";
+import type { Followup, Operation } from "../Operation.ts";
 
 const JobRow = S.Struct({
   id: S.Number,
@@ -188,10 +185,7 @@ const readers = (operations: ReadonlyArray<Operation>) => {
       command: row.command,
       subject: Option.match(operationOf(row.command), {
         onSome: (operation) => operation.subjectOf(row.payload),
-        onNone: () =>
-          S.decodeUnknownOption(payloadJson)(row.payload).pipe(
-            Option.flatMap((submit) => Option.fromNullishOr(subject(submit))),
-          ),
+        onNone: () => S.decodeUnknownOption(payloadJson)(row.payload).pipe(Option.map(subject)),
       }).pipe(Option.getOrNull),
       state: row.state,
       exitCode: row.exit_code,
@@ -457,8 +451,8 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     });
 
     /**
-     * Crash recovery in one transaction: every starting/running row → interrupted,
-     * then one plan job enqueued per distinct stage (skips if a plan is already queued).
+     * Crash recovery in one transaction: every starting/running row becomes interrupted, then
+     * each distinct job their operations ask for is queued, unless the same job already waits.
      */
     const recoverInterrupted = Effect.fn("Store.recoverInterrupted")(function* () {
       return yield* sql.withTransaction(
@@ -466,14 +460,16 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           const active = yield* sql<typeof JobRow.Type>`
             SELECT * FROM jobs WHERE state IN ('starting', 'running')
           `;
-          const stages = new Set<string>();
+          const followups = new Map<string, Followup>();
           for (const row of active) {
-            // A kind this runner does not know is marked interrupted and planned for nothing.
-            const stage = yield* toRunnableJob(row).pipe(
-              Effect.map(recoveryOf),
+            // A kind this runner does not know is marked interrupted and queues nothing.
+            const followup = yield* toRunnableJob(row).pipe(
+              Effect.flatMap(recoveryOf),
               Effect.catchTag("UnknownOperation", () => Effect.succeedNone),
             );
-            if (Option.isSome(stage)) stages.add(stage.value);
+            if (Option.isSome(followup)) {
+              followups.set(JSON.stringify(followup.value), followup.value);
+            }
             yield* sql`
               UPDATE jobs
               SET state = 'interrupted',
@@ -482,24 +478,13 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
             `;
           }
           const enqueued: Array<JobT> = [];
-          for (const stage of stages) {
-            const existing = yield* sql<{ id: number }>`
+          for (const { name, payload } of followups.values()) {
+            const waiting = yield* sql<{ id: number }>`
               SELECT id FROM jobs
-              WHERE state = 'queued'
-                AND command = 'plan'
-                AND json_extract(payload, '$.stage') = ${stage}
+              WHERE state = 'queued' AND command = ${name} AND payload = ${payload}
               LIMIT 1
             `;
-            if (existing[0] !== undefined) continue;
-            enqueued.push(
-              yield* enqueue({
-                command: "plan",
-                stage,
-                cartridge: null,
-                revision: "",
-                stagedImage: null,
-              }),
-            );
+            if (waiting[0] === undefined) enqueued.push(yield* insert(name, payload));
           }
           return enqueued;
         }),
@@ -617,46 +602,22 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     const removeMirror = Effect.fn("Store.removeMirror")(function* (stage: string) {
       yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
     });
-    /**
-     * Deploy gate: the named plan must be a succeeded plan of the same stage and
-     * cartridge, run by the same runner revision, with no later finished job.
-     */
-    const requireFreshPlan = Effect.fn("Store.requireFreshPlan")(function* (
-      deploy: DeploySubmit,
-      runnerRevision: string | null,
+    /** The first job of one of `kinds` that finished after `job` did; none when there is none. */
+    const finishedSince = Effect.fn("Store.finishedSince")(function* (
+      job: { readonly id: number; readonly finishedAt: string },
+      kinds: ReadonlyArray<string>,
     ) {
-      const planJobId = deploy.planJobId;
-      const stale = (reason: string) => Effect.fail(new PlanStale({ planJobId, reason }));
-      const loaded = yield* load(planJobId).pipe(
-        Effect.catchTags({
-          JobNotFound: () => stale("no such job"),
-          UnknownOperation: () => stale("not a plan"),
-        }),
-      );
-      const submit = legacySubmit(loaded);
-      if (Option.isNone(submit) || submit.value.command !== "plan")
-        return yield* stale("not a plan");
-      const planned = submit.value;
-      if (loaded.state !== "succeeded" || loaded.finishedAt === null) {
-        return yield* stale(`the plan ${loaded.state}`);
-      }
-      if (planned.stage !== deploy.stage) return yield* stale("another stage");
-      if (planned.cartridge !== deploy.cartridge) return yield* stale("another cartridge");
-      if (planned.stagedImage !== deploy.stagedImage) return yield* stale("another staged image");
-      if (planned.revision !== deploy.revision) return yield* stale("another commit");
-      if (loaded.runnerRevision !== runnerRevision) return yield* stale("another runner revision");
-      // Only a job that changes resources outdates a plan; reads and plans in between do not.
       const later = yield* sql<{ id: number }>`
         SELECT id FROM jobs
-        WHERE command IN ('deploy', 'destroy', 'rollback')
+        WHERE command IN ${sql.in(kinds)}
           AND finished_at IS NOT NULL
           AND (
-            finished_at > ${loaded.finishedAt}
-            OR (finished_at = ${loaded.finishedAt} AND id > ${planJobId})
+            finished_at > ${job.finishedAt}
+            OR (finished_at = ${job.finishedAt} AND id > ${job.id})
           )
         LIMIT 1
       `;
-      if (later[0] !== undefined) return yield* stale(`job ${later[0].id} changed resources since`);
+      return Option.fromUndefinedOr(later[0]?.id);
     });
 
     /** Record `digest` as the image of `key`; a later push of the same key replaces it. */
@@ -709,7 +670,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       listMirrors,
       saveMirror,
       removeMirror,
-      requireFreshPlan,
+      finishedSince,
     } as const;
   }),
 }) {
@@ -734,8 +695,7 @@ export type StoreError =
   | JobNotActive
   | CancelRefused
   | InvalidJobRow
-  | UnknownOperation
-  | PlanStale;
+  | UnknownOperation;
 
 /**
  * Schema migrations in order: entry n - 1 is version n, which `schema_migrations` records in

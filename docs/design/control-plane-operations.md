@@ -1,6 +1,6 @@
 # Control-plane operations
 
-Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job` and postgres-forget (ts-5e186c). The other kinds, `Operation.direct`, `Operation.operator` and `Recovery.planStage` are not built.
+Status: accepted (ep-9a8f2b, task ts-1bd0a1). Built so far: `Operation.job`, and every job kind but `build` and `reconcile` (ts-2b4735). `Operation.direct` and `Operation.operator` are not built.
 
 ## Summary
 
@@ -46,7 +46,7 @@ An operation has:
   - `Operation.direct`: answered by the front end at once, never stored. Examples are `list`, `show`, `wait`, `signoff`, `setSecret` and `findImage`.
   - `Operation.operator`: run as the operator over ssh, for actions on files the runner user cannot write, such as an app's bare repository (`repository create`, the mirror's `git config`). It never reads a token.
 - `subject` (jobs): the stage or resource that the fleet page shows.
-- `recovery` (jobs): what an interruption leaves behind. `Recovery.none` queues nothing and is built. `Recovery.planStage(payload => stage)` queues one plan for that stage; the first operation that needs it adds it, and it then replaces `recoveryStage`.
+- `recovery` (jobs): the job crash recovery queues after an interruption, as a followup: an operation's name and its encoded payload, which `followup(payload)` on a job operation builds. `Recovery.none` queues nothing. The stage operations (`src/StageOperations.ts`) queue a plan of the stage's recorded cartridge. The store queues each distinct followup once, and skips one when a queued row has the same kind and payload text. The store cannot import the plan operation, because the plan's module imports the store; the followup carries the plan in from its own module.
 - `run`: the handler. A job handler gets the payload and `job = { id, env }`, where `env` is the job's environment. It returns an effect that needs only the common job services (`JobServices` in `src/Operation.ts`: what `jobServices` in `src/JobServices.ts` builds, and the platform), and it provides its own extra layers. A direct or operator handler gets its executor's services.
 
 `Operation.job` returns a value that closes over its payload type. Besides the typed `payload` schema and `rpc`, which callers use, it has methods that take the stored payload as text: `start(text, job)` (decode, then run), `subjectOf(text)` and `recoveryOf(text)`. The registry holds only this erased view, so it is a plain array with no cast. A stored row decodes with the payload schema's default options, so a key the schema does not declare (an older row's `command`) is ignored; only the rpc refuses it.

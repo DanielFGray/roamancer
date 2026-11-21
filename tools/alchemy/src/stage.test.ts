@@ -15,6 +15,7 @@ import * as Git from "./Git.ts";
 import { commands } from "./stage.ts";
 import { Remote } from "./Remote.ts";
 import { Site } from "./Site.ts";
+import { fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
 
 const digest = `sha256:${"d".repeat(64)}`;
 const giglist = new URL("../examples/apps/giglist/cartridge.json", import.meta.url).pathname;
@@ -118,9 +119,10 @@ const runOps = (
         const line = ChildProcess.isStandardCommand(spawned)
           ? [spawned.command, ...spawned.args].join(" ")
           : "(piped)";
+        if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs);
         const stdin = ChildProcess.isStandardCommand(spawned) ? spawned.options.stdin : undefined;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
-        return handle(line.endsWith("version") ? "abc123\n" : line.endsWith("submit") ? "4\n" : "");
+        return handle(line.endsWith("version") ? "abc123\n" : "");
       });
     });
     const ops = Command.make("ops").pipe(Command.withSubcommands(commands));
@@ -162,8 +164,12 @@ const runOps = (
           .map((input) => JSON.parse(input) as { _tag: string })
           .filter((request) => request._tag === "recordImage"),
         submitted: inputs
-          .map((input) => JSON.parse(input) as { stagedImage?: string | null })
-          .filter((job) => "stagedImage" in job),
+          .map((input) => JSON.parse(input) as { payload?: { stagedImage?: string | null } })
+          .flatMap((request) =>
+            request.payload !== undefined && "stagedImage" in request.payload
+              ? [request.payload]
+              : [],
+          ),
       })),
   );
 };

@@ -16,7 +16,6 @@ import * as Package from "./Package.ts";
 import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
-import type { DeploySubmit, RollbackSubmit, StageSubmit } from "./queue/Schema.ts";
 
 /** Alchemy exited non-zero; the process exits with that code and prints nothing further. */
 export class AlchemyFailed extends S.TaggedError<AlchemyFailed>()("AlchemyFailed", {
@@ -29,18 +28,10 @@ export class AlchemyFailed extends S.TaggedError<AlchemyFailed>()("AlchemyFailed
 }
 
 /**
- * Alchemy argv for a job that changes a stage. A queued job is already approved (the
- * workstation showed the plan and asked), so deploy, destroy and rollback pass `--yes`.
- * Rollback reports the deploy it runs after restoring the cartridge.
+ * Alchemy argv for a job on one stage. A queued job is already approved (the workstation
+ * showed the plan and asked), so deploy and destroy pass `--yes`.
  */
-export const alchemyArgv = (
-  submit: StageSubmit | DeploySubmit | RollbackSubmit,
-): ReadonlyArray<string> =>
-  submit.command === "rollback"
-    ? stageArgv("deploy", submit.name)
-    : stageArgv(submit.command, submit.stage);
-
-const stageArgv = (command: "plan" | "deploy" | "destroy" | "drift", stage: string) => [
+export const stageArgv = (command: "plan" | "deploy" | "destroy" | "drift", stage: string) => [
   command,
   "--stage",
   stage,

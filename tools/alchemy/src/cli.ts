@@ -34,7 +34,7 @@ import * as Reconcile from "./Reconcile.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { HttpApiClient } from "effect/http-api";
 import * as Deployments from "./Deployments.ts";
-import { AlchemyFailed, alchemyArgv, planOrDeploy, requireSecrets, runAlchemy } from "./Deploy.ts";
+import { AlchemyFailed, planOrDeploy, requireSecrets } from "./Deploy.ts";
 import { jobServices } from "./JobServices.ts";
 import type { Operation } from "./Operation.ts";
 import { operations } from "./operations.ts";
@@ -54,14 +54,7 @@ import * as QueuePaths from "./queue/Paths.ts";
 import * as QueueProtocol from "./queue/Protocol.ts";
 import * as QueueRun from "./queue/Run.ts";
 import * as QueueSignoff from "./queue/Signoff.ts";
-import type {
-  DeploySubmit,
-  BuildSubmit,
-  JobSubmit,
-  ReconcileSubmit,
-  RollbackSubmit,
-  StageSubmit,
-} from "./queue/Schema.ts";
+import type { BuildSubmit, JobSubmit, ReconcileSubmit } from "./queue/Schema.ts";
 import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, pipedValue } from "./queue/Secrets.ts";
 import { Operations } from "./queue/Operations.ts";
@@ -628,48 +621,12 @@ const legacyJob = (submit: JobSubmit, jobId: number, jobEnv: Record<string, stri
     const bao = yield* OpenBao;
     yield* bao.checkToken().pipe(Effect.catchTag("OpenBaoError", () => new LoginRequired()));
     switch (submit.command) {
-      case "plan":
-      case "deploy":
-      case "destroy":
-      case "drift":
-      case "rollback":
-        return yield* runStageJob(submit, jobEnv);
       case "build":
         return yield* buildJob(submit, jobId);
       default:
         return submit satisfies never;
     }
   });
-
-const runStageJob = Effect.fn("runStageJob")(function* (
-  submit: StageSubmit | DeploySubmit | RollbackSubmit,
-  env: Record<string, string>,
-) {
-  switch (submit.command) {
-    case "plan":
-    case "deploy":
-      return yield* planOrDeploy(submit.command, submit.stage, env);
-    case "destroy":
-    case "drift":
-      return yield* runAlchemy(alchemyArgv(submit), env);
-    case "rollback": {
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.makeDirectory(".alchemy/input", { recursive: true });
-      const cartridgeFile = `.alchemy/input/rollback-${submit.name}-${submit.deploymentId}.json`;
-      const { origin, revision } = yield* restoreDeployment(
-        submit.name,
-        submit.deploymentId,
-        cartridgeFile,
-      );
-      return yield* planOrDeploy("deploy", submit.name, {
-        ...env,
-        CARTRIDGE_FILE: cartridgeFile,
-        ORIGIN: origin,
-        REVISION: revision,
-      });
-    }
-  }
-});
 
 /**
  * The key names stored at each referenced KV path, as the front end reads them with the
@@ -694,26 +651,6 @@ const decodeReferences = (text: string) =>
       () => new CliError({ message: `not a JSON object of KV paths and their keys: ${text}` }),
     ),
   );
-
-/**
- * Write a recorded deployment's cartridge to `file` and return its ORIGIN and REVISION.
- */
-const restoreDeployment = Effect.fn("restoreDeployment")(function* (
-  name: string,
-  id: number,
-  file: string,
-) {
-  const deployments = yield* Deployments.Deployments;
-  const found = yield* deployments.get(name, id);
-  if (Option.isNone(found)) {
-    return yield* new CliError({
-      message: `'${name}' has no recorded deployment ${id}.`,
-    });
-  }
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(file, found.value.cartridge);
-  return { origin: found.value.origin, revision: found.value.revision };
-});
 
 /** The registry's name and CA folder, which the job unit's environment carries (nixos/modules/alchemy-runner.nix). */
 const buildSite = Effect.all({

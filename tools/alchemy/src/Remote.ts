@@ -197,7 +197,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
      */
     const call = Effect.fn("Remote.call")(function* <Payload extends object, Encoded>(
       operation: JobOperation<Payload, Encoded>,
-      payload: Payload,
+      payload: NoInfer<Payload>,
     ) {
       yield* noteRevision;
       const host = yield* site.host;

@@ -9,6 +9,7 @@ import type { FileSystem, Layer, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { jobServices } from "./JobServices.ts";
+import type { Store } from "./queue/Store.ts";
 import { type Failure, type JobFailure, JobCommandError, mapQueuedFailure } from "./queue/Run.ts";
 
 /** The job that runs the operation: its row id, and the environment the job's body runs with. */
@@ -17,9 +18,10 @@ export interface JobContext {
   readonly env: Readonly<Record<string, string>>;
 }
 
-/** What a job's `run` may need: the services `jobServices` builds, and the platform. */
+/** What a job's `run` may need: the services `jobServices` builds, the queue, and the platform. */
 export type JobServices =
   | Layer.Success<ReturnType<typeof jobServices>>
+  | Store
   | FileSystem.FileSystem
   | Path.Path
   | ChildProcessSpawner;
@@ -35,8 +37,8 @@ export interface Operation {
   readonly keys: ReadonlyArray<string>;
   /** The row's subject for the fleet page; none when the stored payload does not decode. */
   readonly subjectOf: (payload: string) => Option.Option<string>;
-  /** The stage that crash recovery plans again after this job; none when it plans nothing. */
-  readonly recoveryOf: (payload: string) => Option.Option<string>;
+  /** The job crash recovery queues after this one is interrupted; none when it queues nothing. */
+  readonly recoveryOf: (payload: string) => Effect.Effect<Option.Option<Followup>>;
   /** Decode the stored payload, then run. A payload that does not decode fails the job. */
   readonly start: (
     payload: string,
@@ -55,6 +57,8 @@ export interface Operation {
 /** A job operation with its payload type, which `Remote.call` needs to type a call. */
 export interface JobOperation<Payload extends object, Encoded> extends Operation {
   readonly payload: S.Codec<Payload, Encoded>;
+  /** This operation's job with `payload`, as a row to queue. */
+  readonly followup: (payload: Payload) => Effect.Effect<Followup>;
   readonly rpc: Rpc.Rpc<string, S.Codec<Payload, Encoded>, S.Number, typeof SubmitRefused>;
 }
 
@@ -92,9 +96,15 @@ export class SubmitRefused extends S.TaggedError<SubmitRefused>()("SubmitRefused
   message: S.String,
 }) {}
 
-/** What crash recovery plans again after an interrupted job. */
+/** A job to queue: an operation's name and its payload as the stored text. */
+export interface Followup {
+  readonly name: string;
+  readonly payload: string;
+}
+
+/** What crash recovery queues after an interrupted job. */
 export const Recovery = {
-  none: () => Option.none<string>(),
+  none: (): Effect.Effect<Option.Option<Followup>> => Effect.succeedNone,
 } as const;
 
 /**
@@ -107,7 +117,7 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     readonly summary: string;
     readonly payload: PayloadSchema<Payload, Encoded>;
     readonly subject: (payload: Payload) => string;
-    readonly recovery: (payload: Payload) => Option.Option<string>;
+    readonly recovery: (payload: Payload) => Effect.Effect<Option.Option<Followup>>;
     readonly run: (payload: Payload, job: JobContext) => Effect.Effect<void, Failed, JobServices>;
   },
 ): JobOperation<Payload, Encoded> => {
@@ -121,6 +131,12 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     error: SubmitRefused,
   }).annotate(Rpc.ParseOptions, exactKeys);
   const group = RpcGroup.make(rpc);
+  // A payload of this operation's own type always encodes.
+  const followup = (payload: Payload) =>
+    encode(payload).pipe(
+      Effect.orDie,
+      Effect.map((text): Followup => ({ name, payload: text })),
+    );
   return {
     name,
     summary: spec.summary,
@@ -128,7 +144,12 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
     rpc,
     keys: Object.keys(spec.payload.fields),
     subjectOf: (payload) => Option.map(decodeOption(payload), spec.subject),
-    recoveryOf: (payload) => Option.flatMap(decodeOption(payload), spec.recovery),
+    followup,
+    recoveryOf: (payload) =>
+      Option.match(decodeOption(payload), {
+        onNone: () => Effect.succeedNone,
+        onSome: spec.recovery,
+      }),
     start: (payload, job) =>
       decode(payload).pipe(
         Effect.mapError(
@@ -139,10 +160,9 @@ export const job = <Payload extends object, Encoded, Failed extends Failure>(
         ),
         Effect.flatMap((decoded) => mapQueuedFailure(spec.run(decoded, job))),
       ),
-    // The rpc already decoded the payload with its schema, so encoding it again cannot fail.
     serve: (enqueue) =>
       group.toLayerHandler(name, (decoded) =>
-        encode(decoded).pipe(Effect.orDie, Effect.flatMap(enqueue)),
+        followup(decoded).pipe(Effect.flatMap(({ payload }) => enqueue(payload))),
       ),
   };
 };

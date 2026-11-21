@@ -83,7 +83,7 @@ export const readToken = (paths: Paths) =>
 /**
  * Run one queued job. The row must already be `starting` (reserved by tryStart).
  * Missing token abandons the row as failed before exiting. A canceled reservation
- * fails claim and never runs Alchemy. Cartridge JSON is a scoped temp file.
+ * fails claim and never runs Alchemy.
  */
 export const runJob = Effect.fn("queue.runJob")(function* (
   id: number,
@@ -91,7 +91,6 @@ export const runJob = Effect.fn("queue.runJob")(function* (
   execute: Execute,
 ) {
   const store = yield* Store;
-  const fs = yield* FileSystem.FileSystem;
 
   // A row of a kind this runner lacks fails here, before the token or Alchemy is touched.
   const queued = yield* store.load(id).pipe(
@@ -127,56 +126,28 @@ export const runJob = Effect.fn("queue.runJob")(function* (
     .claim(id, runnerRevision)
     .pipe(Effect.catchTag("JobNotStarting", (error) => new JobNotStarting(error)));
 
-  if (Option.isSome(submit) && submit.value.command === "deploy") {
-    yield* store.requireFreshPlan(submit.value, runnerRevision).pipe(
-      Effect.catchTag("PlanStale", (error) =>
-        Effect.gen(function* () {
-          yield* store.finish(id, 1);
-          return yield* new JobCommandError({ message: error.message });
-        }),
-      ),
-    );
-  }
-
   const env: Record<string, string> = {
     ...(token === "" ? {} : { OPENBAO_TOKEN: token }),
     OPENBAO_TOKEN_FILE: paths.tokenFile,
   };
 
-  yield* Effect.scoped(
-    Effect.gen(function* () {
-      if (Option.isSome(submit) && "cartridge" in submit.value) {
-        const sent = submit.value;
-        if (sent.cartridge !== null) {
-          const cartridgeFile = yield* fs.makeTempFileScoped();
-          yield* fs.writeFileString(cartridgeFile, sent.cartridge, { mode: 0o600 });
-          env.CARTRIDGE_FILE = cartridgeFile;
-        }
-        // A sent cartridge is checked, never recorded: only a release (Reconcile.ts) and a
-        // rollback record one, and each sets ORIGIN itself.
-        if (sent.revision !== "") env.REVISION = sent.revision;
-        if (sent.stagedImage !== null) env.STAGED_IMAGE = sent.stagedImage;
-      }
-
-      const outcome = yield* execute({ ...queued, ...marked }, env).pipe(
-        Effect.as(0),
-        Effect.catchTag("JobExit", (error) => Effect.succeed(error.code)),
-        Effect.catchTag("LoginRequired", () =>
-          Effect.gen(function* () {
-            yield* store.finish(id, 1);
-            return yield* new LoginRequired();
-          }),
-        ),
-        Effect.catchTag("JobCommandError", (error) =>
-          Effect.gen(function* () {
-            yield* store.finish(id, 1);
-            return yield* error;
-          }),
-        ),
-      );
-
-      yield* store.finish(id, outcome);
-      if (outcome !== 0) return yield* new JobExit({ code: outcome });
-    }),
+  const outcome = yield* execute({ ...queued, ...marked }, env).pipe(
+    Effect.as(0),
+    Effect.catchTag("JobExit", (error) => Effect.succeed(error.code)),
+    Effect.catchTag("LoginRequired", () =>
+      Effect.gen(function* () {
+        yield* store.finish(id, 1);
+        return yield* new LoginRequired();
+      }),
+    ),
+    Effect.catchTag("JobCommandError", (error) =>
+      Effect.gen(function* () {
+        yield* store.finish(id, 1);
+        return yield* error;
+      }),
+    ),
   );
+
+  yield* store.finish(id, outcome);
+  if (outcome !== 0) return yield* new JobExit({ code: outcome });
 });

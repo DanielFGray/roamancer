@@ -6,7 +6,7 @@ import { Effect, FileSystem, Layer, Option, Redacted, Schema as S, Sink, Stream 
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { loadNomadEnvironment, parseEnvFile } from "./cli.ts";
-import { AlchemyFailed, alchemyArgv, planOrDeploy } from "./Deploy.ts";
+import { AlchemyFailed, planOrDeploy, stageArgv } from "./Deploy.ts";
 import { mapQueuedFailure } from "./queue/Run.ts";
 import * as Deployments from "./Deployments.ts";
 import * as Package from "./Package.ts";
@@ -67,19 +67,12 @@ describe("cli --help", () => {
   });
 });
 
-describe("alchemyArgv", () => {
-  const stage = { stage: "shop", cartridge: null, revision: "", stagedImage: null };
+describe("stageArgv", () => {
   const app = ["-c", Package.appEntry];
 
   it("passes --yes to every queued change: the submit was the approval", () => {
-    assert.deepEqual(alchemyArgv({ command: "deploy", ...stage, planJobId: 1 }), [
-      "deploy",
-      "--stage",
-      "shop",
-      "--yes",
-      ...app,
-    ]);
-    assert.deepEqual(alchemyArgv({ command: "destroy", ...stage }), [
+    assert.deepEqual(stageArgv("deploy", "shop"), ["deploy", "--stage", "shop", "--yes", ...app]);
+    assert.deepEqual(stageArgv("destroy", "shop"), [
       "destroy",
       "--stage",
       "shop",
@@ -87,28 +80,11 @@ describe("alchemyArgv", () => {
       "-c",
       Package.stateEntry,
     ]);
-    assert.deepEqual(alchemyArgv({ command: "rollback", name: "shop", deploymentId: 3 }), [
-      "deploy",
-      "--stage",
-      "shop",
-      "--yes",
-      ...app,
-    ]);
   });
 
   it("does not pass --yes to a plan or a drift check", () => {
-    assert.deepEqual(alchemyArgv({ command: "plan", ...stage }), [
-      "plan",
-      "--stage",
-      "shop",
-      ...app,
-    ]);
-    assert.deepEqual(alchemyArgv({ command: "drift", ...stage }), [
-      "drift",
-      "--stage",
-      "shop",
-      ...app,
-    ]);
+    assert.deepEqual(stageArgv("plan", "shop"), ["plan", "--stage", "shop", ...app]);
+    assert.deepEqual(stageArgv("drift", "shop"), ["drift", "--stage", "shop", ...app]);
   });
 });
 

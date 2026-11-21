@@ -3,20 +3,17 @@ import * as assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import {
-  type Cause,
   ConfigProvider,
   Effect,
   FileSystem,
   Layer,
   Option,
-  Queue,
   Schema as S,
   Sink,
   Stdio,
   Stream,
 } from "effect";
 import { TestConsole } from "effect/testing";
-import { RpcSerialization } from "effect/rpc";
 import { ChildProcess } from "effect/process";
 import { Command, Prompt } from "effect/cli";
 import * as Spawner from "effect/process/ChildProcessSpawner";
@@ -26,10 +23,11 @@ import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
 import { deployStage, forwarded } from "./Jobs.ts";
 import { retireApp } from "./AppRetirement.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
-import { operations } from "./operations.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
+import * as Stage from "./StageOperations.ts";
 import { Remote } from "./Remote.ts";
+import { fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
 
@@ -177,11 +175,9 @@ describe("retireApp", () => {
   const reply = (line: string) =>
     line.endsWith("alchemy-runner version")
       ? "abc123\n"
-      : line.endsWith("alchemy-runner submit")
-        ? "7\n"
-        : line.endsWith("--delete")
-          ? "deleted\n"
-          : "";
+      : line.endsWith("--delete")
+        ? "deleted\n"
+        : "";
 
   it("deletes the repository first, destroys both stages, then runs the retire job", async () => {
     const { log, inputs, error } = await execute(retireApp("shop", true), { output: reply });
@@ -189,28 +185,14 @@ describe("retireApp", () => {
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
-        {
-          _tag: "submit",
-          command: "destroy",
-          stage: "shop",
-          cartridge: null,
-          revision: "",
-          stagedImage: null,
-        },
-        {
-          _tag: "submit",
-          command: "destroy",
-          stage: "shop-staged",
-          cartridge: null,
-          revision: "",
-          stagedImage: null,
-        },
+        { operation: "destroy", payload: Stage.recorded("shop") },
+        { operation: "destroy", payload: Stage.recorded("shop-staged") },
         { operation: "retire", payload: { app: "shop" } },
       ],
     );
     assert.ok(
       log.indexOf("ssh ctl alchemy-runner repository 'shop' --delete") <
-        log.indexOf("ssh ctl alchemy-runner submit"),
+        log.indexOf("ssh ctl alchemy-runner connect"),
     );
   });
 
@@ -310,27 +292,26 @@ describe("deployStage", () => {
 
   it("deploys the plan it showed, naming that plan's job", async () => {
     const { inputs } = await execute(deployStage("giglist", sent, true), {
-      output: (line) =>
-        line.endsWith("version") ? "abc123\n" : line.endsWith("submit") ? "4\n" : "",
+      output: (line) => (line.endsWith("version") ? "abc123\n" : ""),
     });
+    // The fake front end answers every submit with job 7.
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
-        { _tag: "submit", command: "plan", stage: "giglist", ...sent },
-        { _tag: "submit", command: "deploy", stage: "giglist", ...sent, planJobId: 4 },
+        { operation: "plan", payload: { stage: "giglist", ...sent } },
+        { operation: "deploy", payload: { stage: "giglist", ...sent, planJobId: 7 } },
       ],
     );
   });
 
   it("plans but does not deploy without --yes or a terminal", async () => {
     const { inputs, error } = await execute(deployStage("giglist", sent, false), {
-      output: (line) =>
-        line.endsWith("version") ? "abc123\n" : line.endsWith("submit") ? "4\n" : "",
+      output: (line) => (line.endsWith("version") ? "abc123\n" : ""),
     });
     assert.ok(error instanceof OpsError);
     assert.match(error.message, /pass --yes/);
     assert.deepEqual(
-      inputs.map((input) => JSON.parse(input).command),
+      inputs.map((input) => JSON.parse(input).operation),
       ["plan"],
     );
   });
@@ -534,63 +515,13 @@ const recordingSpawner = (
         }
         const line = [command.command, ...command.args].join(" ");
         log.push(line);
-        if (line.endsWith("alchemy-runner connect")) return yield* frontEnd(inputs);
+        if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs);
         const stdin = command.options.stdin;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
         return handle(options.reply?.(line) ?? 0, options.output?.(line) ?? "");
       }),
     ),
   );
-
-/** An rpc request as the client writes it; `operations` sends no payload. */
-const WireRequest = S.Struct({
-  _tag: S.tag("Request"),
-  id: S.Union([S.String, S.Number]),
-  tag: S.String,
-  payload: S.optional(S.Json),
-});
-
-/**
- * The front end as `ssh ctl alchemy-runner connect` reaches it: it lists the registry for the
- * ops check, records each submit in `inputs` as `{ operation, payload }`, and answers job 7.
- */
-const frontEnd = Effect.fnUntraced(function* (inputs: Array<string>) {
-  const written = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const wire = RpcSerialization.ndjson.makeUnsafe();
-  const answer = (request: typeof WireRequest.Type) => {
-    if (request.tag !== "operations") {
-      inputs.push(JSON.stringify({ operation: request.tag, payload: request.payload }));
-    }
-    const value =
-      request.tag === "operations" ? operations.map(({ name, keys }) => ({ name, keys })) : 7;
-    const encoded = wire.encode({
-      _tag: "Exit",
-      requestId: request.id,
-      exit: { _tag: "Success", value },
-    });
-    return typeof encoded === "string" ? new TextEncoder().encode(encoded) : encoded;
-  };
-  return Spawner.makeHandle({
-    pid: Spawner.ProcessId(1),
-    exitCode: Effect.succeed(Spawner.ExitCode(0)),
-    isRunning: Effect.succeed(true),
-    kill: () => Effect.void,
-    stdin: Sink.forEach((chunk: Uint8Array) => Queue.offer(written, chunk)).pipe(
-      Sink.ensuring(Queue.end(written)),
-    ),
-    stdout: Stream.fromQueue(written).pipe(
-      Stream.flatMap((chunk) => Stream.fromIterable(wire.decode(chunk))),
-      Stream.filterMap(S.decodeUnknownResult(WireRequest)),
-      Stream.map(answer),
-      Stream.filter((bytes) => bytes !== undefined),
-    ),
-    stderr: Stream.empty,
-    all: Stream.empty,
-    getInputFd: () => Sink.drain,
-    getOutputFd: () => Stream.empty,
-    unref: Effect.succeed(Effect.void),
-  });
-});
 
 describe("exec job request", () => {
   it("submits the stage, the Nomad job and the argv as one request, then waits", async () => {

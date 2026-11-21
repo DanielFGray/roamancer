@@ -33,6 +33,8 @@ import {
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { request } from "./Client.ts";
+import { submitOperation } from "../Remote.ts";
+import * as Stage from "../StageOperations.ts";
 import { finished } from "./Finished.ts";
 import { spoolFile, under, type Paths } from "./Paths.ts";
 import { decodeRequest } from "./Protocol.ts";
@@ -79,14 +81,31 @@ const send = (paths: Paths, header: object, bytes: Buffer = Buffer.alloc(0)) =>
 const sendToken = (paths: Paths, value: string) =>
   Effect.runPromise(handOffToken(paths.rpcSocket, Redacted.make(value)));
 
-const stageSubmit = {
+/** A submit the line socket still takes, for tests of the socket itself. */
+const lineSubmit = {
   _tag: "submit" as const,
-  command: "plan" as const,
+  command: "reconcile" as const,
   stage: "shop",
-  cartridge: '{"name":"shop"}',
-  revision: "rev-1",
-  stagedImage: null,
+  retry: false,
 };
+
+const stdioConnect = join(import.meta.dirname, "../testing/stdioConnect.ts");
+
+/** Submit a plan of `stage` over the rpc socket, as `ops` reaches it; the job's id. */
+const submitPlan = (paths: Paths, stage = "shop") =>
+  Effect.runPromise(
+    submitOperation(Stage.Plan, Stage.recorded(stage), "bun", [stdioConnect, paths.rpcSocket]).pipe(
+      Effect.scoped,
+      Effect.provide(BunServices.layer),
+    ),
+  );
+
+/** Queue a plan as its rpc handler does: the plan's kind and its encoded request. */
+const queuePlan = (request: Stage.StageRequest) =>
+  Effect.gen(function* () {
+    const { name, payload } = yield* Stage.Plan.followup(request);
+    return yield* (yield* Store).enqueueRegistered(name, payload);
+  });
 
 const fakeUnits = (options?: {
   readonly active?: Set<number>;
@@ -152,8 +171,7 @@ describe("queue store", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const first = yield* store.enqueue({
-            command: "plan",
+          const first = yield* queuePlan({
             stage: "shop",
             cartridge: "{}",
             revision: "r",
@@ -184,8 +202,7 @@ describe("queue store", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({
-            command: "plan",
+          const job = yield* queuePlan({
             stage: "shop",
             cartridge: null,
             revision: "",
@@ -207,27 +224,11 @@ describe("queue protocol", () => {
   it("rejects invalid requests and free args", () => {
     assert.throws(() => decodeRequest({ _tag: "submit" }));
     assert.throws(() => decodeRequest({ _tag: "show", id: "nope" }));
-    assert.throws(() =>
-      decodeRequest({
-        _tag: "submit",
-        command: "plan",
-        args: ["-c", "evil.ts"],
-        cartridge: null,
-        revision: "",
-        stagedImage: null,
-      }),
-    );
+    assert.throws(() => decodeRequest({ ...lineSubmit, args: ["-c", "evil.ts"] }));
     assert.deepEqual(decodeRequest({ _tag: "list" }), { _tag: "list" });
-    const submitted = decodeRequest({
-      _tag: "submit",
-      command: "plan",
-      stage: "shop",
-      cartridge: null,
-      revision: "",
-      stagedImage: null,
-    });
+    const submitted = decodeRequest(lineSubmit);
     assert.equal(submitted._tag, "submit");
-    if (submitted._tag === "submit") assert.equal(submitted.command, "plan");
+    if (submitted._tag === "submit") assert.equal(submitted.command, "reconcile");
     assert.throws(() =>
       decodeRequest({
         _tag: "signoff",
@@ -270,7 +271,7 @@ describe("queue undeclared request keys", () => {
     const { root, paths } = tempRoot();
     const server = await runServe(paths, fakeUnits().layer);
     try {
-      const refused = await send(paths, { ...stageSubmit, dryRun: true });
+      const refused = await send(paths, { ...lineSubmit, dryRun: true });
       assert.equal(refused._tag, "error");
       assert.match(refused.message ?? "", /dryRun/);
       const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
@@ -321,7 +322,7 @@ describe("queue undeclared request keys", () => {
   it("submit and signoff refuse before they reach the socket, and name ops switch", async () => {
     const unreachable = join(tmpdir(), "no-such-socket");
     const submitted = await Effect.runPromise(
-      Effect.flip(submitJob(JSON.stringify({ ...stageSubmit, dryRun: true }), unreachable)),
+      Effect.flip(submitJob(JSON.stringify({ ...lineSubmit, dryRun: true }), unreachable)),
     );
     const signedOff = await Effect.runPromise(
       Effect.flip(recordSignoff(JSON.stringify({ ...signoff, verdict: "ok" }), unreachable)),
@@ -505,15 +506,13 @@ describe("queue starter", () => {
         fake.layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          yield* store.enqueue({
-            command: "plan",
+          yield* queuePlan({
             stage: "a",
             cartridge: null,
             revision: "",
             stagedImage: null,
           });
-          yield* store.enqueue({
-            command: "plan",
+          yield* queuePlan({
             stage: "b",
             cartridge: null,
             revision: "",
@@ -541,15 +540,13 @@ describe("queue starter", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          yield* store.enqueue({
-            command: "plan",
+          yield* queuePlan({
             stage: "a",
             cartridge: null,
             revision: "",
             stagedImage: null,
           });
-          yield* store.enqueue({
-            command: "plan",
+          yield* queuePlan({
             stage: "b",
             cartridge: null,
             revision: "",
@@ -578,8 +575,7 @@ describe("queue crash recovery", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          yield* store.enqueue({
-            command: "plan",
+          yield* queuePlan({
             stage: "shop",
             cartridge: "{}",
             revision: "r",
@@ -607,8 +603,7 @@ describe("queue crash recovery", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({
-            command: "plan",
+          const job = yield* queuePlan({
             stage: "shop",
             cartridge: "{}",
             revision: "r",
@@ -639,8 +634,7 @@ describe("queue cancel race", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({
-            command: "plan",
+          const job = yield* queuePlan({
             stage: "shop",
             cartridge: "{}",
             revision: "r",
@@ -684,7 +678,7 @@ describe("queue socket", () => {
     const fake = fakeUnits();
     await (await runServe(paths, fake.layer)).stop();
     assert.equal(existsSync(paths.socket), false, "a clean stop removes the socket file");
-    const submitted = Effect.runPromise(request(paths.socket, stageSubmit));
+    const submitted = Effect.runPromise(request(paths.socket, lineSubmit));
     await delay(1500);
     const server = await runServe(paths, fake.layer);
     try {
@@ -705,7 +699,7 @@ describe("queue socket", () => {
     ]);
     assert.equal(stopped.status, 0);
     const fake = fakeUnits();
-    const submitted = Effect.runPromise(request(paths.socket, stageSubmit));
+    const submitted = Effect.runPromise(request(paths.socket, lineSubmit));
     await delay(1500);
     const server = await runServe(paths, fake.layer);
     try {
@@ -722,10 +716,7 @@ describe("queue socket", () => {
     const fake = fakeUnits();
     const server = await runServe(paths, fake.layer);
     try {
-      const a = await Effect.runPromise(request(paths.socket, stageSubmit));
-      const b = await Effect.runPromise(request(paths.socket, stageSubmit));
-      assert.deepEqual(a, { _tag: "submitted", id: 1 });
-      assert.deepEqual(b, { _tag: "submitted", id: 2 });
+      assert.deepEqual([await submitPlan(paths), await submitPlan(paths)], [1, 2]);
       assert.deepEqual(fake.starts, [1]);
 
       const listed = await Effect.runPromise(request(paths.socket, { _tag: "list" }));
@@ -787,7 +778,7 @@ describe("queue socket", () => {
     const fake = fakeUnits();
     const server = await runServe(paths, fake.layer);
     try {
-      const submitted = await Effect.runPromise(request(paths.socket, stageSubmit));
+      const submitted = await Effect.runPromise(request(paths.socket, lineSubmit));
       assert.equal(submitted._tag, "submitted");
       if (submitted._tag !== "submitted") return;
 
@@ -836,15 +827,15 @@ describe("queue stop hook", () => {
     const fake = fakeUnits();
     const server = await runServe(paths, fake.layer);
     try {
-      await Effect.runPromise(request(paths.socket, stageSubmit));
-      await Effect.runPromise(request(paths.socket, { ...stageSubmit, stage: "other" }));
+      await submitPlan(paths);
+      await submitPlan(paths, "other");
       assert.deepEqual(fake.starts, [1]);
 
       const error = await Effect.runPromise(
         runJob(1, paths, () => Effect.void).pipe(
           Effect.flip,
           Effect.provide(storeLayer(paths.database)),
-          Effect.provide(Operations.layer([])),
+          Effect.provide(Operations.layer(operations)),
           Effect.provide(BunServices.layer),
         ),
       );
@@ -876,8 +867,8 @@ describe("queue stop hook", () => {
     const fake = fakeUnits();
     const server = await runServe(paths, fake.layer);
     try {
-      await Effect.runPromise(request(paths.socket, stageSubmit));
-      await Effect.runPromise(request(paths.socket, { ...stageSubmit, stage: "other" }));
+      await submitPlan(paths);
+      await submitPlan(paths, "other");
       assert.deepEqual(fake.starts, [1]);
 
       await withStore(
@@ -923,8 +914,7 @@ describe("queue stop hook", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({
-            command: "plan",
+          const job = yield* queuePlan({
             stage: "shop",
             cartridge: null,
             revision: "",
@@ -1032,8 +1022,7 @@ describe("queue migration", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const job = yield* store.enqueue({
-            command: "plan",
+          const job = yield* queuePlan({
             stage: "shop",
             cartridge: null,
             revision: "",
@@ -1091,6 +1080,11 @@ describe("queue migration", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const listed = yield* Effect.forEach(yield* store.list(), (job) => store.load(job.id));
+          // The subject comes from the exec operation's own payload decoder.
+          assert.deepEqual(
+            listed.map((job) => job.subject),
+            ["shop-staged"],
+          );
           assert.deepEqual(
             listed.map((job) => (job._tag === "Registered" ? JSON.parse(job.payload) : job._tag)),
             [
@@ -1140,6 +1134,69 @@ const createStore = (paths: Paths) =>
     fakeUnits().layer,
     Effect.flatMap(Store, () => Effect.void),
   );
+
+/** A stage job's payload as runners before the registry stored it: with its kind inside. */
+const storedBefore = (command: string, fields: object) => JSON.stringify({ command, ...fields });
+
+describe("stage rows a runner before the registry stored", () => {
+  it("plans each interrupted stage's recorded cartridge once, as a registered plan", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      const deploy = { ...Stage.recorded("shop"), cartridge: "{}", planJobId: 1 };
+      seedRow(paths, {
+        command: "deploy",
+        payload: storedBefore("deploy", deploy),
+        state: "running",
+      });
+      seedRow(paths, {
+        command: "rollback",
+        payload: storedBefore("rollback", { name: "shop", deploymentId: 2 }),
+        state: "starting",
+      });
+      const enqueued = await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.flatMap(Store, (store) =>
+          Effect.gen(function* () {
+            const queued = yield* store.recoverInterrupted();
+            return yield* Effect.forEach(queued, (job) => store.load(job.id));
+          }),
+        ),
+      );
+      assert.deepEqual(
+        enqueued.map((job) => [job.command, job.subject, job._tag === "Registered" && job.payload]),
+        [["plan", "shop", JSON.stringify(Stage.recorded("shop"))]],
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a queued plan, and a deploy accepts a plan stored with its kind inside", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await createStore(paths);
+      const planned = { ...Stage.recorded("shop"), cartridge: '{"name":"shop"}', revision: "r" };
+      seedRow(paths, { command: "plan", payload: storedBefore("plan", planned), state: "queued" });
+      await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          // The subject comes from the plan's own payload decoder, the one its job runs with.
+          assert.equal((yield* store.get(1)).subject, "shop");
+          yield* store.reserveNext();
+          yield* store.claim(1, "rev");
+          yield* store.finish(1, 0);
+          yield* Stage.requireFreshPlan({ ...planned, planJobId: 1 }, "rev");
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("queue lazy decode of stored rows", () => {
   it("lists and shows a row of a kind this runner does not know, and the front end starts with it", async () => {
@@ -1252,7 +1309,6 @@ describe("queue lazy decode of stored rows", () => {
 
 describe("queue plan gate", () => {
   const deployOf = (planJobId: number, cartridge: string | null = '{"name":"shop"}') => ({
-    command: "deploy" as const,
     stage: "shop",
     cartridge,
     revision: "r",
@@ -1263,8 +1319,7 @@ describe("queue plan gate", () => {
   const succeedPlan = (revision: string | null, cartridge: string | null) =>
     Effect.gen(function* () {
       const store = yield* Store;
-      const plan = yield* store.enqueue({
-        command: "plan",
+      const plan = yield* queuePlan({
         stage: "shop",
         cartridge,
         revision: "r",
@@ -1283,7 +1338,7 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const error = yield* Effect.flip((yield* Store).requireFreshPlan(deployOf(99), "rev"));
+          const error = yield* Effect.flip(Stage.requireFreshPlan(deployOf(99), "rev"));
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /no such job/);
           assert.match(error.message, /plan in job 99 is stale/);
@@ -1302,8 +1357,7 @@ describe("queue plan gate", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const plan = yield* store.enqueue({
-            command: "plan",
+          const plan = yield* queuePlan({
             stage: "shop",
             cartridge: "{}",
             revision: "r",
@@ -1312,7 +1366,7 @@ describe("queue plan gate", () => {
           yield* store.reserveNext();
           yield* store.claim(plan.id, "rev");
           yield* store.finish(plan.id, 1);
-          const error = yield* Effect.flip(store.requireFreshPlan(deployOf(plan.id), "rev"));
+          const error = yield* Effect.flip(Stage.requireFreshPlan(deployOf(plan.id), "rev"));
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /the plan failed/);
         }),
@@ -1330,17 +1384,14 @@ describe("queue plan gate", () => {
         fakeUnits().layer,
         Effect.gen(function* () {
           const store = yield* Store;
-          const drift = yield* store.enqueue({
-            command: "drift",
-            stage: "shop",
-            cartridge: "{}",
-            revision: "r",
-            stagedImage: null,
-          });
+          const drift = yield* store.enqueueRegistered(
+            "drift",
+            JSON.stringify({ ...Stage.recorded("shop"), cartridge: "{}", revision: "r" }),
+          );
           yield* store.reserveNext();
           yield* store.claim(drift.id, "rev");
           yield* store.finish(drift.id, 0);
-          const error = yield* Effect.flip(store.requireFreshPlan(deployOf(drift.id), "rev"));
+          const error = yield* Effect.flip(Stage.requireFreshPlan(deployOf(drift.id), "rev"));
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /not a plan/);
         }),
@@ -1357,10 +1408,9 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const store = yield* Store;
           const id = yield* succeedPlan("rev", "{}");
           const error = yield* Effect.flip(
-            store.requireFreshPlan({ ...deployOf(id, "{}"), stage: "other" }, "rev"),
+            Stage.requireFreshPlan({ ...deployOf(id, "{}"), stage: "other" }, "rev"),
           );
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /another stage/);
@@ -1378,10 +1428,9 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const store = yield* Store;
           const id = yield* succeedPlan("rev", '{"name":"shop"}');
           const error = yield* Effect.flip(
-            store.requireFreshPlan(deployOf(id, '{"name":"other"}'), "rev"),
+            Stage.requireFreshPlan(deployOf(id, '{"name":"other"}'), "rev"),
           );
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /another cartridge/);
@@ -1399,10 +1448,9 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const store = yield* Store;
           const id = yield* succeedPlan("rev", "{}");
           const error = yield* Effect.flip(
-            store.requireFreshPlan({ ...deployOf(id, "{}"), revision: "other" }, "rev"),
+            Stage.requireFreshPlan({ ...deployOf(id, "{}"), revision: "other" }, "rev"),
           );
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /another commit/);
@@ -1420,9 +1468,8 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const store = yield* Store;
           const id = yield* succeedPlan("old-rev", "{}");
-          const error = yield* Effect.flip(store.requireFreshPlan(deployOf(id, "{}"), "new-rev"));
+          const error = yield* Effect.flip(Stage.requireFreshPlan(deployOf(id, "{}"), "new-rev"));
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /another runner revision/);
         }),
@@ -1441,11 +1488,14 @@ describe("queue plan gate", () => {
         Effect.gen(function* () {
           const store = yield* Store;
           const id = yield* succeedPlan("rev", "{}");
-          const later = yield* store.enqueue({ ...deployOf(id, "{}"), stage: "other" });
+          const later = yield* store.enqueueRegistered(
+            "deploy",
+            JSON.stringify({ ...deployOf(id, "{}"), stage: "other" }),
+          );
           yield* store.reserveNext();
           yield* store.claim(later.id, "rev");
           yield* store.finish(later.id, 0);
-          const error = yield* Effect.flip(store.requireFreshPlan(deployOf(id, "{}"), "rev"));
+          const error = yield* Effect.flip(Stage.requireFreshPlan(deployOf(id, "{}"), "rev"));
           assert.equal(error._tag, "PlanStale");
           assert.match(error.message, /changed resources since/);
         }),
@@ -1467,20 +1517,14 @@ describe("queue plan gate", () => {
           for (const enqueue of [
             store.enqueueRegistered("status", '{"name":"shop"}'),
             store.enqueueRegistered("stage-image", '{"name":"shop","stable":true}'),
-            store.enqueue({
-              command: "drift",
-              stage: "shop",
-              cartridge: null,
-              revision: "",
-              stagedImage: null,
-            }),
+            store.enqueueRegistered("drift", JSON.stringify(Stage.recorded("shop"))),
           ]) {
             const later = yield* enqueue;
             yield* store.reserveNext();
             yield* store.claim(later.id, "rev");
             yield* store.finish(later.id, 0);
           }
-          yield* store.requireFreshPlan(deployOf(id, "{}"), "rev");
+          yield* Stage.requireFreshPlan(deployOf(id, "{}"), "rev");
         }),
       );
     } finally {
@@ -1495,9 +1539,8 @@ describe("queue plan gate", () => {
         paths,
         fakeUnits().layer,
         Effect.gen(function* () {
-          const store = yield* Store;
           const id = yield* succeedPlan("rev", '{"name":"shop"}');
-          yield* store.requireFreshPlan(deployOf(id), "rev");
+          yield* Stage.requireFreshPlan(deployOf(id), "rev");
         }),
       );
     } finally {
@@ -1517,16 +1560,8 @@ describe("queue submit client", () => {
     const journalLog: Array<string> = [];
     const server = await runServe(paths, fake.layer);
     try {
-      const body = {
-        _tag: "submit" as const,
-        command: "plan" as const,
-        stage: "shop",
-        cartridge: null,
-        revision: "",
-        stagedImage: null,
-      };
       const running = Effect.runPromise(
-        submitThenWait(body, paths.socket).pipe(
+        submitThenWait(lineSubmit, paths.socket).pipe(
           Effect.provide(journalSpawner(journalLog)),
           Effect.provide(BunServices.layer),
           Effect.flip,
@@ -1566,7 +1601,7 @@ describe("queue submit client", () => {
     const server = await runServe(paths, fake.layer);
     try {
       // Hold the queue with a running job so the second submit stays queued.
-      await Effect.runPromise(request(paths.socket, stageSubmit));
+      await submitPlan(paths);
       await withStore(
         paths,
         fake.layer,
@@ -1574,7 +1609,7 @@ describe("queue submit client", () => {
           yield* (yield* Store).claim(1, null);
         }),
       );
-      const body = { ...stageSubmit, stage: "other" };
+      const body = { ...lineSubmit, stage: "other" };
       const fiber = Effect.runFork(
         submitThenWait(body, paths.socket).pipe(
           Effect.provide(journalSpawner(journalLog)),
@@ -1610,32 +1645,6 @@ describe("queue submit client", () => {
       await server.stop();
       rmSync(root, { recursive: true, force: true });
     }
-  });
-});
-
-describe("queue protocol deploy", () => {
-  it("requires planJobId on deploy submits", () => {
-    assert.throws(() =>
-      decodeRequest({
-        _tag: "submit",
-        command: "deploy",
-        stage: "shop",
-        cartridge: null,
-        revision: "",
-        stagedImage: null,
-      }),
-    );
-    const ok = decodeRequest({
-      _tag: "submit",
-      command: "deploy",
-      stage: "shop",
-      cartridge: null,
-      revision: "",
-      stagedImage: null,
-      planJobId: 3,
-    });
-    assert.equal(ok._tag, "submit");
-    if (ok._tag === "submit" && ok.command === "deploy") assert.equal(ok.planJobId, 3);
   });
 });
 
