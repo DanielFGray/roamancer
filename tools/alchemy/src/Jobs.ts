@@ -376,7 +376,7 @@ const wait = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "A queued job's stored output, finished or running; exits with the job's exit code",
+    "Print a queued job's output, finished or running, until it ends; fails unless it exits 0. Ctrl-C cancels a job that has not started",
   ),
 );
 
