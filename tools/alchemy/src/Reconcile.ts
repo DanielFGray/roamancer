@@ -107,9 +107,14 @@ export interface ReconcileDeps {
   readonly site: BuildSite;
   /** Whether the job holds a token OpenBao accepts. */
   readonly tokenValid: Effect.Effect<boolean>;
-  /** Plan or deploy `stage` with `env` added: the cartridge file, the commit, and more. */
+  /** Whether `app` has a recorded live release (Deployments.ts `latest`). */
+  readonly released: (app: string) => Effect.Effect<boolean, DeployFailed>;
+  /**
+   * Plan, deploy or destroy `stage` with `env` added: the cartridge file, the commit, and more.
+   * Destroy needs no cartridge; it removes what the stage's state holds.
+   */
   readonly stage: (
-    command: "plan" | "deploy",
+    command: "plan" | "deploy" | "destroy",
     stage: string,
     env: Record<string, string>,
   ) => Effect.Effect<void, DeployFailed>;
@@ -302,14 +307,20 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
       }
       const tried = { triedTree: seen.tree, triedCommit: seen.commit, triedJob: deps.jobId };
       const done = target.live ? "released" : "staged";
-      yield* deployTree(app, target, seen, signoff.value.id, deps).pipe(
+      // The release lookup is part of the try, so a failed lookup is recorded like a failed deploy.
+      const release = Effect.gen(function* () {
+        const firstRelease = target.live && !(yield* deps.released(app));
+        const pinned = yield* deployTree(app, target, seen, signoff.value.id, deps);
+        return { pinned, firstRelease };
+      });
+      yield* release.pipe(
         Effect.scoped,
         Effect.matchCauseEffect({
-          onSuccess: (pinned) =>
+          onSuccess: ({ pinned, firstRelease }) =>
             note(state, done, `${what} ${done} as ${pinned}`, {
               ...tried,
               deployedCommit: seen.commit,
-            }),
+            }).pipe(Effect.andThen(firstRelease ? recopyStaged(app, deps) : Effect.void)),
           onFailure: (cause) => {
             const message = Option.match(Cause.findErrorOption(cause), {
               onSome: describeFailure,
@@ -323,6 +334,37 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
       );
     }
   }
+});
+
+/**
+ * After an app's first release, make its staged copy again from production. A staged copy
+ * deployed before that release started with empty databases (StagedCartridge.ts), and no
+ * later deploy copies into a database that exists. Destroying the copy drops its databases
+ * (PostgresDatabase.ts delete); forgetting its tried tree lets the staged reconcile that runs
+ * next deploy `develop` again, and that deploy copies the live databases.
+ */
+const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
+  app: string,
+  deps: ReconcileDeps,
+) {
+  const [, staged] = targets(app);
+  const store = yield* StoreService;
+  yield* deps.stage("destroy", staged.stage, {}).pipe(
+    Effect.mapError(
+      (error) =>
+        new JobCommandError({
+          message: `${app} is released, but destroying ${staged.stage} failed: ${error.message}. Run \`ops discard ${app}\` so the next staged deploy copies production.`,
+        }),
+    ),
+  );
+  yield* Option.match(yield* store.getReconcile(staged.stage), {
+    onNone: () => Effect.void,
+    onSome: (saved) =>
+      store.saveReconcile({ ...saved, triedTree: null, triedCommit: null, triedJob: null }),
+  });
+  yield* Console.log(
+    `${staged.stage}: destroyed after ${app}'s first release; the next staged deploy copies production`,
+  );
 });
 
 /**

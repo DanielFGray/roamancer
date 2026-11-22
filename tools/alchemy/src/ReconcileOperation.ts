@@ -4,9 +4,10 @@
  * one per stage, and `ops reconcile` queues a retry. It runs without a login: a missing one is
  * its outcome, "run ops login", so the timer does not fill the queue with failed rows.
  */
-import { Effect, Schema as S } from "effect";
+import { Effect, Option, Schema as S } from "effect";
 import { siteFromEnv } from "./BuildJob.ts";
-import { planOrDeploy } from "./Deploy.ts";
+import { planOrDeploy, runAlchemy, stageArgv } from "./Deploy.ts";
+import { Deployments } from "./Deployments.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import * as Mirror from "./Mirror.ts";
 import { OpenBao } from "./OpenBao.ts";
@@ -55,8 +56,19 @@ export const ReconcileStage = Operation.job("reconcile", {
         ),
         mirrorKey: (app) => bao.readKv(Mirror.keyPath(app), Mirror.keyName),
         memoryHistory: (name) => MemoryReservation.history(name).pipe(Effect.provide(services)),
+        released: (app) =>
+          Deployments.use((deployments) => deployments.latest(app)).pipe(
+            Effect.map(Option.isSome),
+            Effect.provide(services),
+            Effect.mapError(
+              (error) => new Reconcile.DeployFailed({ message: Reconcile.describeFailure(error) }),
+            ),
+          ),
         stage: (command, stage, extra) =>
-          planOrDeploy(command, stage, { ...job.env, ...extra }).pipe(
+          (command === "destroy"
+            ? runAlchemy(stageArgv("destroy", stage), { ...job.env, ...extra })
+            : planOrDeploy(command, stage, { ...job.env, ...extra })
+          ).pipe(
             Effect.provide(services),
             Effect.mapError(
               (error) => new Reconcile.DeployFailed({ message: Reconcile.describeFailure(error) }),

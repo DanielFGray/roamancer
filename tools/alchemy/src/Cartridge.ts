@@ -20,6 +20,7 @@ import {
 } from "./Job.ts";
 import { DashboardDocument, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 import { ExtensionName, postgresRoles, PostgresDatabaseProps } from "./PostgresDatabase.ts";
+import { type DerivedInstance, isDerivedInstance } from "./DerivedInstance.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import { GarageBucketProps } from "./GarageBucket.ts";
 import { generatedSecretPath, GeneratedSecretProps } from "./GeneratedSecret.ts";
@@ -396,16 +397,6 @@ export const postgresLoginRole = (database: string, login: "api" | "migration") 
 
 // PostgreSQL and Valkey identifiers allow "_" but not "-", so derived database and ACL user names use this form.
 export const appIdentifier = (name: string) => name.replace(/-/g, "_");
-
-/**
- * The copies of an app that run beside its live instance: the tailnet-only staged copy and
- * the developer databases of `ops dev db`. Both share the live instance's server, so each
- * needs names no live identity can take; namespaceIssues reserves the segment in app names
- * and database names.
- */
-export const DerivedInstance = S.Literals(["staged", "dev"]);
-export type DerivedInstance = typeof DerivedInstance.Type;
-const isDerivedInstance = S.is(DerivedInstance);
 
 /**
  * A derived instance's name for one of the app's databases: the app identifier it starts

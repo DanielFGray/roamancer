@@ -58,7 +58,9 @@ export class WritableStorage extends S.TaggedError<WritableStorage>()("WritableS
  * never-released app has no live database to copy, so its staged databases start empty
  * and the cartridge's migrations build them. The caller decides from the deployment
  * record, not from whether the live database exists, so a released app whose live
- * database is missing still fails its copy instead of staging on empty data.
+ * database is missing still fails its copy instead of staging on empty data. The first
+ * release destroys a staged copy made before it, so the next staged deploy copies the
+ * released databases (Reconcile.ts `recopyStaged`).
  *
  * The copy's object store key reads and writes the live bucket, so its rows name objects that
  * exist. So a staged copy can change live objects; docs/design/object-store.md records why.

@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { objectRestoreList, roleRestoreList, remapRoles } from "./RestoreList.ts";
+import { namesInstance } from "./DerivedInstance.ts";
 import { KvSecretReference } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
@@ -84,9 +85,6 @@ export interface PostgresDatabase extends Alchemy.Resource<
     credentialPath: string;
     migrationCredentialRole: string;
     migrationCredentialPath: string;
-    // True when this resource created the database as a copy. Only such a database is
-    // dropped on delete, so a copyFrom written into a live cartridge cannot drop live data.
-    copy: boolean;
   }
 > {}
 
@@ -111,9 +109,8 @@ export class PostgresDatabaseError extends S.TaggedError<PostgresDatabaseError>(
 /** Where OpenBao mints a new login of a database credential role. */
 export const loginCredentialPath = (role: string) => `database/creds/${role}`;
 
-const attributes = (id: string, props: PostgresDatabaseProps, copy: boolean) => ({
+const attributes = (id: string, props: PostgresDatabaseProps) => ({
   id,
-  copy,
   name: props.name,
   server: props.server,
   ownerRole: props.ownerRole,
@@ -420,7 +417,6 @@ export const serverLocation = (server: string, nomad: typeof Nomad.Service) =>
 const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
   readonly id: string;
   readonly news: PostgresDatabaseProps;
-  readonly output: Option.Option<PostgresDatabase["Attributes"]>;
   readonly openBao: typeof OpenBao.Service;
   readonly nomad: typeof Nomad.Service;
 }) {
@@ -447,10 +443,10 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
 
   // One deploy at a time creates or copies a database. The plain path uses the shared
   // provisioner (its own lock). The copy path holds the lock across dump and rename.
-  const created = yield* Option.match(Option.fromNullishOr(input.news.copyFrom), {
+  yield* Option.match(Option.fromNullishOr(input.news.copyFrom), {
     onNone: () =>
       provisionPostgresDatabase(databaseDeclaration(input.news), adminLayer).pipe(
-        Effect.map((result) => result.created),
+        Effect.asVoid,
         catchProvision,
       ),
     onSome: (source) =>
@@ -487,7 +483,7 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
               ownerRole,
               extensions: input.news.extensions,
             }).pipe(Effect.provide(adminLayer(target)), catchProvision);
-            return false;
+            return;
           }
           // The copy is built under a temporary name and renamed into place only once it has
           // committed. A leftover temporary database from an earlier failure is dropped first.
@@ -532,7 +528,6 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
               ),
             ),
           );
-          return true;
         }),
       ),
   });
@@ -569,10 +564,7 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
       },
     ],
   );
-  const copy =
-    Option.exists(input.output, (output) => output.copy) ||
-    (created && input.news.copyFrom !== undefined);
-  return attributes(input.id, input.news, copy);
+  return attributes(input.id, input.news);
 });
 
 export const PostgresDatabaseProvider = () =>
@@ -605,7 +597,7 @@ export const PostgresDatabaseProvider = () =>
             ? undefined
             : { action: "update" as const };
         }),
-        reconcile: Effect.fn(function* ({ news, output, fqn }) {
+        reconcile: Effect.fn(function* ({ news, fqn }) {
           return yield* journal.run(
             {
               resourceId: fqn,
@@ -613,12 +605,10 @@ export const PostgresDatabaseProvider = () =>
               target: `${news.server}/${news.name}`,
               action: "reconcile",
             },
-            reconcile({ id: fqn, news, output: Option.fromNullishOr(output), openBao, nomad }).pipe(
-              Effect.provideContext(platform),
-            ),
+            reconcile({ id: fqn, news, openBao, nomad }).pipe(Effect.provideContext(platform)),
           );
         }),
-        delete: Effect.fn(function* ({ fqn, olds, output }) {
+        delete: Effect.fn(function* ({ fqn, olds }) {
           yield* journal.run(
             {
               resourceId: fqn,
@@ -627,9 +617,13 @@ export const PostgresDatabaseProvider = () =>
               action: "delete",
             },
             // Database data and roles outlive an Alchemy deployment, so deletion only
-            // releases state ownership. A copy is the exception: its writes are discarded
-            // by design, so deleting it drops the database and its own roles.
-            output.copy
+            // releases state ownership. A staged copy's database is the exception: the copy
+            // is disposable by design (docs/design/continuous-deployment.md), so deleting it
+            // drops the database and its own roles. The name decides, not a record of how the
+            // database was made: a staged database made before the app's first release, or
+            // adopted from a restore, must drop too, and no live database can hold the
+            // `staged` segment.
+            namesInstance("staged", olds.name)
               ? Effect.gen(function* () {
                   const { adminLayer } = yield* adminConnection({ props: olds, openBao, nomad });
                   const sql = adminLayer("postgres");

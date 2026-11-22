@@ -134,6 +134,7 @@ const harness = () => {
     deployed: [] as Array<{ stage: string; env: Record<string, string>; cartridge: string }>,
     registered: 0,
     historyAsked: [] as Array<string>,
+    destroyed: [] as Array<string>,
   };
   const knobs = {
     token: true,
@@ -142,6 +143,7 @@ const harness = () => {
     mirrorKeyMissing: false,
     // What OpenObserve holds for every job: two days of samples, an hour of them, or no answer.
     history: "measured" as "measured" | "young" | "unavailable",
+    destroyFails: false,
   };
   const allocation: AllocationSummary = {
     ID: "alloc-1",
@@ -194,20 +196,26 @@ const harness = () => {
               ),
         ),
       ),
+    // A live deploy records the release, as the host's Deployments table does.
+    released: (app) => Effect.sync(() => calls.deployed.some((call) => call.stage === app)),
     stage: (command, stage, env) =>
       command === "plan"
         ? Effect.sync(() => void calls.planned.push(stage))
-        : knobs.deployFails
-          ? Effect.fail(new DeployFailed({ message: "alchemy deploy failed" }))
-          : Effect.sync(
-              () =>
-                // The pinned cartridge is a temporary file that ends with the release.
-                void calls.deployed.push({
-                  stage,
-                  env,
-                  cartridge: readFileSync(env["CARTRIDGE_FILE"], "utf8"),
-                }),
-            ),
+        : command === "destroy"
+          ? knobs.destroyFails
+            ? Effect.fail(new DeployFailed({ message: "alchemy destroy failed" }))
+            : Effect.sync(() => void calls.destroyed.push(stage))
+          : knobs.deployFails
+            ? Effect.fail(new DeployFailed({ message: "alchemy deploy failed" }))
+            : Effect.sync(
+                () =>
+                  // The pinned cartridge is a temporary file that ends with the release.
+                  void calls.deployed.push({
+                    stage,
+                    env,
+                    cartridge: readFileSync(env["CARTRIDGE_FILE"], "utf8"),
+                  }),
+              ),
     ...patch,
   });
 
@@ -438,6 +446,82 @@ describe("reconcileStage", () => {
         h.calls.deployed.slice(3).map((call) => call.stage),
         ["shop", "shop-staged"],
       );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("destroys a staged copy made before the first release, and the next staged reconcile deploys it again", async () => {
+    const h = harness();
+    try {
+      const develop = h.repo.push(
+        "one",
+        { "cartridge.json": cartridge("registry.cluster:5000/shop") },
+        "develop",
+      );
+      await h.signOff(develop.tree, develop.commit);
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      assert.deepEqual(h.calls.destroyed, [], "a staged deploy is not a release");
+
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal((await h.status()).status, "released");
+      assert.deepEqual(h.calls.destroyed, ["shop-staged"]);
+      assert.equal((await h.status("shop-staged")).triedTree, null);
+
+      // The same develop tree deploys again, now as a copy of the released databases.
+      await h.reconcile({}, "shop-staged");
+      assert.deepEqual(
+        h.calls.deployed.map((call) => call.stage),
+        ["shop-staged", "shop", "shop-staged"],
+      );
+
+      const next = h.repo.push("two", { "a.txt": "2" });
+      await h.signOff(next.tree, next.commit);
+      await h.reconcile();
+      assert.equal((await h.status()).status, "released");
+      assert.deepEqual(h.calls.destroyed, ["shop-staged"], "a later release leaves it alone");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("keeps a first release when destroying the staged copy fails, and fails the job naming ops discard", async () => {
+    const h = harness();
+    try {
+      const main = h.repo.push("one", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      await h.signOff(main.tree, main.commit);
+      h.knobs.destroyFails = true;
+      const outcome = await h.reconcile();
+      assert.equal(outcome._tag, "Failure");
+      assert.match(String(outcome), /ops discard shop/);
+      assert.equal((await h.status()).status, "released");
+      assert.equal((await h.status()).triedTree, main.tree);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("records a failed release lookup as a try, so the timer does not fail a job every minute", async () => {
+    const h = harness();
+    try {
+      const main = h.repo.push("one", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      await h.signOff(main.tree, main.commit);
+      const unreadable = {
+        released: () => Effect.fail(new DeployFailed({ message: "deployments table unreadable" })),
+      };
+      assert.equal((await h.reconcile(unreadable))._tag, "Failure");
+      const row = await h.status();
+      assert.equal(row.status, "failed");
+      assert.equal(row.triedTree, main.tree);
+      assert.match(row.detail, /deployments table unreadable/);
+      assert.deepEqual(h.calls.deployed, []);
+      assert.equal((await h.reconcile(unreadable))._tag, "Success", "the timer skips the tree");
     } finally {
       h.cleanup();
     }

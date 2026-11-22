@@ -83,7 +83,7 @@ The site folder holds the policy, beside `site.toml`. An app repository never ho
 
 ## Constraints in the current code
 
-- The stage name is `<app>-staged` with a fixed suffix (`StagedCartridge.stagedSuffix`, `release.ts`, `queue/StagelessJobs.ts`). `Cartridge.DerivedInstance` is the closed list `"staged" | "dev"`, and app names may not contain those words. Named refs need a reserved name form that cannot collide with an app name. They also need sanitizing and the 63-byte limit that Postgres identifiers and DNS labels share. A queue job carries the app and the ref as separate fields, because app names contain hyphens.
+- The stage name is `<app>-staged` with a fixed suffix (`StagedCartridge.stagedSuffix`, `release.ts`, `queue/StagelessJobs.ts`). `DerivedInstance.ts` holds the closed list `"staged" | "dev"`, and app names may not contain those words. Named refs need a reserved name form that cannot collide with an app name. They also need sanitizing and the 63-byte limit that Postgres identifiers and DNS labels share. A queue job carries the app and the ref as separate fields, because app names contain hyphens.
 - `release.ts` builds from a local checkout. The receiver has no checkout, so build, push and deploy must take an exported tree.
 - A staged copy runs one image for all its services and refuses a service that writes a host volume. Previews have the same limits.
 
