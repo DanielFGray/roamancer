@@ -68,7 +68,7 @@ export const ensureDevPostgres = Effect.fn("devdb.ensureDevPostgres")(function* 
   adminPassword: Redacted.Redacted<string>,
 ) {
   const verifier = yield* scramVerifier(adminPassword);
-  yield* stopOtherMajors(settings);
+  yield* stopClustersOnPort(settings);
   const exists = yield* Exec.succeeds("docker", ["container", "inspect", settings.name]);
   if (!exists) yield* createContainer(settings, verifier);
   else {
@@ -115,12 +115,17 @@ const adminLayer =
       }),
     );
 
-/** Stops the running container of any other major: they publish the same port. Its volume stays. */
-const stopOtherMajors = Effect.fn("devdb.stopOtherMajors")(function* (
+/**
+ * Stops another dev cluster that publishes this cluster's port, such as the cluster of the
+ * previous major. Its volume stays. A cluster on another port keeps running: a test cluster
+ * must not stop the workstation's cluster that other checkouts are using.
+ */
+const stopClustersOnPort = Effect.fn("devdb.stopClustersOnPort")(function* (
   settings: DevPostgresSettings,
 ) {
   const listed = yield* Exec.output("docker", [
-    ...["ps", "--filter", "name=^ops-dev-pg[0-9]+$", "--format", "{{.Names}}"],
+    ...["ps", "--filter", "name=^ops-dev-pg[0-9]+$", "--filter", `publish=${settings.port}`],
+    ...["--format", "{{.Names}}"],
   ]);
   const others = listed
     .split("\n")

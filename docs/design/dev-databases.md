@@ -25,7 +25,7 @@ One container, `ops-dev-pg<major>`, holds every app's dev databases (`devdb/DevP
 - **Address.** `127.0.0.1:5417`, the address the apps' `.env` files hold. Only the loopback
   interface listens.
 - **Data.** The Docker volume `ops-dev-pg<major>-data`, one per major, so a major's data never opens
-  under another major's server. `up` stops a container of another major, which holds port 5417. `up` chowns a new volume to uid 999, the
+  under another major's server. `up` stops another dev cluster that publishes its port, such as another major's on 5417; a cluster on another port, such as a test's, keeps running. `up` chowns a new volume to uid 999, the
   image's postgres user, because Docker creates named volumes root-owned. Removing the
   container keeps the volume.
 - **Superuser.** `postgres` signs in with a password kept in `dev-db.json` beside the login
