@@ -45,4 +45,4 @@ An app's background work runs in the server process as a library, not as a separ
 | giglist | `/healthz`, the contract, with the worker in-process | none |
 | postgres.garden | `/healthz`, the contract, with the worker in-process; `failed` names only the first failed dependency | name every failed dependency |
 | noneuclid | TCP only | serve `/healthz` and use an HTTP check |
-| rfchat | `/health` | serve `/healthz` |
+| tavern | `/healthz`, the contract | none |

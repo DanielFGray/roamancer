@@ -48,7 +48,7 @@ import {
 
 /**
  * Per login. Every checkout and agent of an app shares its two logins, and the test, shadow and
- * root URLs all use the migration login. One rfchat test run takes 8 connections, so 32 lets
+ * root URLs all use the migration login. One tavern test run takes 8 connections, so 32 lets
  * about three agents test one app at once, with room for migrations.
  */
 const connectionLimit = 32;

@@ -603,10 +603,10 @@ describe("exec job request", () => {
     const { log, inputs, error } = await execute(
       Effect.flatMap(Remote, (remote) =>
         remote.call(Exec, {
-          stage: "rfchat-staged",
-          job: "rfchat-staged",
+          stage: "tavern-staged",
+          job: "tavern-staged",
           task: "migrate",
-          argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+          argv: ["bin/tavern", "rpc", "IO.puts(1)"],
         }),
       ),
     );
@@ -617,10 +617,10 @@ describe("exec job request", () => {
         {
           operation: "exec",
           payload: {
-            stage: "rfchat-staged",
-            job: "rfchat-staged",
+            stage: "tavern-staged",
+            job: "tavern-staged",
             task: "migrate",
-            argv: ["bin/rfchat", "rpc", "IO.puts(1)"],
+            argv: ["bin/tavern", "rpc", "IO.puts(1)"],
           },
         },
       ],

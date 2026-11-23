@@ -43,7 +43,7 @@ Cartridges read: `~/build/*/cartridge.json` (10 files) and `tools/alchemy/platfo
 
 | Job | State / constraint | Overlap safe? |
 | --- | --- | --- |
-| dfg-codes, dfg-rocks-server, giglist-api, postgres-garden-server, knowledgebase-api, rfchat, effect-test-api | No volume; state in the shared Postgres or Valkey. Dynamic port. | Yes for the process. Caveat: `migrate` (a prestart task, `Job.ts:533-549`) runs on every allocation start, including the canary's, while the old version still serves. The old code must tolerate the new schema (expand-then-contract migrations). Apps with `migrate`: dfg-codes, dfg-rocks, knowledgebase, rfchat, giglist; postgres-garden and effect-test-api have none. graphile-worker is safe with two, per the task brief. |
+| dfg-codes, dfg-rocks-server, giglist-api, postgres-garden-server, knowledgebase-api, tavern, effect-test-api | No volume; state in the shared Postgres or Valkey. Dynamic port. | Yes for the process. Caveat: `migrate` (a prestart task, `Job.ts:533-549`) runs on every allocation start, including the canary's, while the old version still serves. The old code must tolerate the new schema (expand-then-contract migrations). Apps with `migrate`: dfg-codes, dfg-rocks, knowledgebase, tavern, giglist; postgres-garden and effect-test-api have none. graphile-worker is safe with two, per the task brief. |
 | twitter-bookmarks | `storage` volume `twitter-bookmarks-data` at `/data`; the repo uses SQLite (`src/server/Db.ts`). | **No.** Two writers on one file. |
 | openobserve | `storage` volume `openobserve-data`. Single-node database. | **No** (assumed: one process owns that data directory; not proven here). |
 | znc | `storage` volume plus fixed `hostPort` 6698, pinned to atheist. | **No.** The fixed port blocks a second allocation, and ZNC keeps config on the volume. |
@@ -58,7 +58,7 @@ Rule that follows: a job may use canaries only if it has no `storage`, no fixed 
 
 ## 5. Design sketch
 
-**Which jobs.** Canary updates for jobs with no `storage`, `hostPort: "dynamic"`, and a Traefik route (`routes` non-empty). Today that is dfg-codes, dfg-rocks-server, giglist-api, postgres-garden-server, knowledgebase-api, rfchat. effect-test-api has no route, so a canary adds nothing. Everything else keeps the current `Update` block (stop, then start). The eligibility test is derivable from the job (`storage === undefined && hostPort === "dynamic" && routes non-empty`), so it needs no new cartridge key.
+**Which jobs.** Canary updates for jobs with no `storage`, `hostPort: "dynamic"`, and a Traefik route (`routes` non-empty). Today that is dfg-codes, dfg-rocks-server, giglist-api, postgres-garden-server, knowledgebase-api, tavern. effect-test-api has no route, so a canary adds nothing. Everything else keeps the current `Update` block (stop, then start). The eligibility test is derivable from the job (`storage === undefined && hostPort === "dynamic" && routes non-empty`), so it needs no new cartridge key.
 
 **Update block for eligible jobs** (`Job.ts:596`):
 

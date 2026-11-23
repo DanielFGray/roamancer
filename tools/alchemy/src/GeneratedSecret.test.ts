@@ -18,7 +18,7 @@ describe("Generated.Secret", () => {
       OpenBao.of({
         ...unusedOpenBao,
         readKvKeys: (path) =>
-          Effect.succeed(Option.some(path === "secret/data/rfchat/generated" ? ["kept"] : [])),
+          Effect.succeed(Option.some(path === "secret/data/tavern/generated" ? ["kept"] : [])),
         writeKvKey: (path, key, value) =>
           Effect.sync(() => {
             writes.push({ path, key, value: Redacted.value(value) });
@@ -27,7 +27,7 @@ describe("Generated.Secret", () => {
     );
     const journal = Layer.succeed(OperationJournal, passThroughJournal);
     const props = {
-      path: "secret/data/rfchat/generated",
+      path: "secret/data/tavern/generated",
       keys: [
         { key: "kept", bytes: 32 },
         { key: "secret_key_base", bytes: 64 },
@@ -37,8 +37,8 @@ describe("Generated.Secret", () => {
     const output = await Effect.gen(function* () {
       const provider = yield* GeneratedSecret.Provider;
       return yield* provider.reconcile({
-        id: "generated-secret-rfchat",
-        fqn: "generated-secret-rfchat",
+        id: "generated-secret-tavern",
+        fqn: "generated-secret-tavern",
         instanceId: "1",
         news: props,
         olds: undefined,
@@ -57,9 +57,9 @@ describe("Generated.Secret", () => {
 
     assert.deepEqual(
       writes.map(({ path, key }) => [path, key]),
-      [["secret/data/rfchat/generated", "secret_key_base"]],
+      [["secret/data/tavern/generated", "secret_key_base"]],
     );
     assert.match(writes[0].value, /^[0-9a-f]{128}$/);
-    assert.equal(output.path, "secret/data/rfchat/generated");
+    assert.equal(output.path, "secret/data/tavern/generated");
   });
 });

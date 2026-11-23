@@ -22,7 +22,7 @@ export const maxExecChars = 16 * 1024;
 
 /**
  * `stage` is `<app>-staged`: a live stage or a platform stage cannot be named. `job` is that
- * stage's Nomad job, such as `rfchat-staged`. `argv` is never run through a shell.
+ * stage's Nomad job, such as `tavern-staged`. `argv` is never run through a shell.
  */
 export const ExecRequest = S.Struct({
   stage: S.String.check(

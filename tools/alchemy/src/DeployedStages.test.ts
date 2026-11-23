@@ -303,17 +303,17 @@ describe("appRows", () => {
     const rows = appRows(
       [],
       [
-        endpoint("rfchat", "rfchat-staged", "https://cynic.tail.example:9004", "ccc"),
+        endpoint("tavern", "tavern-staged", "https://cynic.tail.example:9004", "ccc"),
         endpoint("noneuclid", "noneuclid", "https://noneuclid.example/", null),
       ],
     );
     assert.deepEqual(rows, [
       {
-        name: "rfchat",
+        name: "tavern",
         release: null,
-        live: { stage: "rfchat", urls: [], revision: null },
+        live: { stage: "tavern", urls: [], revision: null },
         previews: [
-          { stage: "rfchat-staged", urls: ["https://cynic.tail.example:9004"], revision: "ccc" },
+          { stage: "tavern-staged", urls: ["https://cynic.tail.example:9004"], revision: "ccc" },
         ],
       },
     ]);
@@ -354,21 +354,21 @@ describe("what a stage deployed", () => {
 
   it("reads a stage that only ever ran as a staged copy, with no app stage in the state", async () => {
     const stages = {
-      "rfchat-staged": [
-        job("rfchat-web-staged", []),
-        job("rfchat-api-staged", []),
-        database("rfchat_staged", "rfchat-staged"),
+      "tavern-staged": [
+        job("tavern-web-staged", []),
+        job("tavern-api-staged", []),
+        database("tavern_staged", "tavern-staged"),
       ],
     };
-    assert.deepEqual(await readOne(stages, "rfchat-staged", jobNames), [
-      "rfchat-api-staged",
-      "rfchat-web-staged",
+    assert.deepEqual(await readOne(stages, "tavern-staged", jobNames), [
+      "tavern-api-staged",
+      "tavern-web-staged",
     ]);
-    assert.deepEqual(await readOne(stages, "rfchat-staged", databases), [
+    assert.deepEqual(await readOne(stages, "tavern-staged", databases), [
       {
-        name: "rfchat_staged",
+        name: "tavern_staged",
         server: "postgres",
-        migrationCredentialRole: "rfchat-staged.rfchat_staged.migration",
+        migrationCredentialRole: "tavern-staged.tavern_staged.migration",
       },
     ]);
   });

@@ -2,7 +2,7 @@
 
 `ops exec <stage> <job> [--task <name>] -- <argv>` runs one command once in the image of a staged app's Nomad job, with that job's environment and secrets. It prints the output and exits with the command's exit code.
 
-    ops exec rfchat-staged rfchat-staged -- bin/rfchat rpc 'IO.puts(1)'
+    ops exec tavern-staged tavern-staged -- bin/tavern rpc 'IO.puts(1)'
 
 Why it exists: the operator's login has no Nomad token, and the allocation runs under rootless Podman on another host. The runner holds the Nomad token, so the run is a job on the runner.
 

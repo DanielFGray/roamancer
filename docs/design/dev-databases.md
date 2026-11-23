@@ -6,7 +6,7 @@ workstation. Each cartridge database `<db>` gets `<db>_dev`, plus `<db>_dev_shad
 command except `stale` and `drop` reads `cartridge.json` in the working directory.
 
 Dev databases live on the workstation because a round trip to the platform costs 50 to 230 ms
-from there, and a test suite makes thousands of them (rfchat's took 1210 s). The platform's
+from there, and a test suite makes thousands of them (tavern's took 1210 s). The platform's
 dev Postgres server held them before; it was destroyed on 2026-11-19.
 
 ## The cluster

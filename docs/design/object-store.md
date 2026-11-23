@@ -4,7 +4,7 @@
 
 An app declares that it needs file storage, and the platform gives it its own bucket on an S3-compatible server, with an access key that can reach only that bucket. A staged copy of the app uses the live bucket with its own key. The store is backed up every night with the other platform data.
 
-The first users are dfg.rocks (uploaded materials) and rfchat (icons, emoji and chat attachments). Today dfg.rocks writes files to a host volume, and `ops stage` refuses a service that writes a host volume (`StagedCartridge.ts`, `WritableStorage`).
+The first users are dfg.rocks (uploaded materials) and tavern (icons, emoji and chat attachments). Today dfg.rocks writes files to a host volume, and `ops stage` refuses a service that writes a host volume (`StagedCartridge.ts`, `WritableStorage`).
 
 ## Terms
 
@@ -81,4 +81,4 @@ Items 1 to 8 are done. `ops image garage-image` builds and pushes the image.
 6. Staged copies: the `<app>-staged` key on the live bucket.
 7. Backups and restore steps in `nixos/backup-operations.md`.
 8. README: the memory table and the cartridge reference.
-9. dfg.rocks: move `server/services/storageService.ts` to the S3 API and drop its host volume. rfchat does the same in its own repository.
+9. dfg.rocks: move `server/services/storageService.ts` to the S3 API and drop its host volume. tavern does the same in its own repository.

@@ -209,7 +209,7 @@ const execCommand = Command.make(
   "exec",
   {
     stage: Argument.String("stage").pipe(
-      Argument.withDescription("A staged stage, such as rfchat-staged"),
+      Argument.withDescription("A staged stage, such as tavern-staged"),
     ),
     job: Argument.String("job").pipe(
       Argument.withDescription("The stage's Nomad job, as `ops status` lists it"),

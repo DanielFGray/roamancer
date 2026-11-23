@@ -8,14 +8,14 @@ import { unusedNomad } from "./testing/unused.ts";
 
 /** The spec Nomad stores for a staged service job, as `toJobSpec` builds it. */
 const stagedSpec = {
-  ID: "rfchat-staged",
+  ID: "tavern-staged",
   Datacenters: ["dc1"],
   Type: "service",
   Meta: {
     "alchemy.owner": "stack",
     "alchemy.provider": "Nomad.Job",
-    "alchemy.app": "rfchat",
-    "alchemy.stage": "rfchat-staged",
+    "alchemy.app": "tavern",
+    "alchemy.stage": "tavern-staged",
   },
   Constraints: [{ LTarget: "${node.unique.name}", RTarget: "atheist", Operand: "=" }],
   TaskGroups: [
@@ -26,7 +26,7 @@ const stagedSpec = {
       Volumes: {
         "readonly-0": { Name: "readonly-0", Type: "host", Source: "certs", ReadOnly: false },
       },
-      Services: [{ Name: "rfchat-staged" }],
+      Services: [{ Name: "tavern-staged" }],
       Tasks: [
         {
           Name: "migrate",
@@ -37,7 +37,7 @@ const stagedSpec = {
           Name: "server",
           Driver: "podman",
           Config: { image: "img:1", ports: ["service"], command: "bin/server", args: ["--x"] },
-          Env: { PHX_HOST: "rfchat.example" },
+          Env: { PHX_HOST: "tavern.example" },
           Vault: { Role: "app-workload", Env: false, DisableFile: true },
           Templates: [{ EmbeddedTmpl: "secret", DestPath: "secrets/env" }],
           VolumeMounts: [{ Volume: "readonly-0", Destination: "/certs", ReadOnly: false }],
@@ -52,12 +52,12 @@ const record = (value: unknown) => value as Record<string, any>;
 
 describe("execJobSpec", () => {
   const spec = (
-    stage = "rfchat-staged",
+    stage = "tavern-staged",
     source: Record<string, unknown> = stagedSpec,
     task = "server",
   ) =>
     Effect.runPromise(
-      Effect.flip(execJobSpec("exec-9", stage, source, task, ["bin/rfchat", "rpc", "X"])).pipe(
+      Effect.flip(execJobSpec("exec-9", stage, source, task, ["bin/tavern", "rpc", "X"])).pipe(
         Effect.map((error) => error.message),
         Effect.catch(() => Effect.succeed("")),
       ),
@@ -65,7 +65,7 @@ describe("execJobSpec", () => {
 
   const built = () =>
     Effect.runPromise(
-      execJobSpec("exec-9", "rfchat-staged", stagedSpec, "server", ["bin/rfchat", "rpc", "X"]),
+      execJobSpec("exec-9", "tavern-staged", stagedSpec, "server", ["bin/tavern", "rpc", "X"]),
     );
 
   it("runs argv once as a batch job in the server task's image with its env and secrets", async () => {
@@ -74,8 +74,8 @@ describe("execJobSpec", () => {
     assert.equal(job["Type"], "batch");
     assert.equal(job["ID"], "exec-9");
     assert.equal(task.Name, "server");
-    assert.deepEqual(task.Config, { image: "img:1", entrypoint: ["bin/rfchat", "rpc", "X"] });
-    assert.deepEqual(task.Env, { PHX_HOST: "rfchat.example" });
+    assert.deepEqual(task.Config, { image: "img:1", entrypoint: ["bin/tavern", "rpc", "X"] });
+    assert.deepEqual(task.Env, { PHX_HOST: "tavern.example" });
     assert.deepEqual(task.Vault, stagedSpec.TaskGroups[0].Tasks[1]!["Vault"]);
     assert.deepEqual(task.Templates, stagedSpec.TaskGroups[0].Tasks[1]!["Templates"]);
     assert.deepEqual(job["Constraints"], stagedSpec.Constraints);
@@ -83,7 +83,7 @@ describe("execJobSpec", () => {
 
   it("keeps the workload claims, drops Alchemy ownership, and holds no port or service", async () => {
     const job = record(await built());
-    assert.deepEqual(job["Meta"], { "alchemy.app": "rfchat", "alchemy.stage": "rfchat-staged" });
+    assert.deepEqual(job["Meta"], { "alchemy.app": "tavern", "alchemy.stage": "tavern-staged" });
     const group = job["TaskGroups"][0];
     assert.equal(group.Services, undefined);
     assert.deepEqual(group.Networks, [{ Mode: "" }]);
@@ -98,26 +98,26 @@ describe("execJobSpec", () => {
 
   it("refuses a job that belongs to another stage, such as the live app's", async () => {
     assert.match(await spec("giglist-staged"), /does not belong to stage giglist-staged/);
-    const live = { ...stagedSpec, Meta: { ...stagedSpec.Meta, "alchemy.stage": "rfchat" } };
-    assert.match(await spec("rfchat-staged", live), /does not belong to stage rfchat-staged/);
+    const live = { ...stagedSpec, Meta: { ...stagedSpec.Meta, "alchemy.stage": "tavern" } };
+    assert.match(await spec("tavern-staged", live), /does not belong to stage tavern-staged/);
   });
 
   it("refuses a job with no server task", async () => {
     const bare = { ...stagedSpec, TaskGroups: [{ ...stagedSpec.TaskGroups[0], Tasks: [] }] };
-    assert.match(await spec("rfchat-staged", bare), /no 'server' task; its tasks are none/);
+    assert.match(await spec("tavern-staged", bare), /no 'server' task; its tasks are none/);
   });
 
   it("clones the named task, and refuses an unknown one with the job's task names", async () => {
     const job = record(
       await Effect.runPromise(
-        execJobSpec("exec-9", "rfchat-staged", stagedSpec, "migrate", ["bin/migrate"]),
+        execJobSpec("exec-9", "tavern-staged", stagedSpec, "migrate", ["bin/migrate"]),
       ),
     );
     const task = job["TaskGroups"][0].Tasks[0];
     assert.equal(task.Name, "migrate");
     assert.deepEqual(task.Config, { image: "img:1", entrypoint: ["bin/migrate"] });
     assert.match(
-      await spec("rfchat-staged", stagedSpec, "nope"),
+      await spec("tavern-staged", stagedSpec, "nope"),
       /no 'nope' task; its tasks are migrate, server/,
     );
   });
@@ -137,16 +137,16 @@ describe("exitCodeOf", () => {
 describe("ExecRequest", () => {
   const decode = (fields: Record<string, unknown>) =>
     S.decodeUnknownOption(ExecRequest)({
-      stage: "rfchat-staged",
-      job: "rfchat-staged",
+      stage: "tavern-staged",
+      job: "tavern-staged",
       task: null,
-      argv: ["bin/rfchat", "rpc"],
+      argv: ["bin/tavern", "rpc"],
       ...fields,
     }).pipe(Option.isSome);
 
   it("takes a -staged app stage, and refuses a live stage, a platform stage and an empty argv", () => {
     assert.equal(decode({}), true);
-    assert.equal(decode({ stage: "rfchat" }), false);
+    assert.equal(decode({ stage: "tavern" }), false);
     assert.equal(decode({ stage: "platform-data-staged" }), false);
     assert.equal(decode({ argv: [] }), false);
     assert.equal(decode({ argv: [""] }), false);
@@ -190,10 +190,10 @@ describe("exec", () => {
       }),
     );
     const submit = {
-      stage: "rfchat-staged",
-      job: "rfchat-staged",
+      stage: "tavern-staged",
+      job: "tavern-staged",
       task: null,
-      argv: ["bin/rfchat", "rpc"],
+      argv: ["bin/tavern", "rpc"],
     };
     return exec(submit, 9)
       .pipe(Effect.flip, Effect.option, Effect.provide(nomad), Effect.runPromise)
