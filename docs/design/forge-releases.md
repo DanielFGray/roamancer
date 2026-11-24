@@ -1,7 +1,7 @@
 # Forge releases
 
-Status: built on `feat/forgejo` 2026-11-24, not deployed. It replaces the "no forge" decision
-and the bare repositories in `continuous-deployment.md`.
+Status: deployed on cynic 2026-11-24, and the app repositories moved into Forgejo the same day.
+It replaces the "no forge" decision and the bare repositories in `continuous-deployment.md`.
 
 Forgejo (a git server with a web interface, issues and pull requests) holds the app
 repositories, and a push or a merge to `main` or `develop` in Forgejo is a release request. The
@@ -150,6 +150,9 @@ the runner lists no apps and releases nothing.
    2. Remove the host remote (`git remote remove cynic`). `ops repo create` refuses a host
       remote that names another URL, after it makes the repository.
    3. Run `ops repo create`, which makes the repository, adds the remote and installs the hook.
+      It reads the checkout's own `cartridge.json`. If the checked-out branch has an older
+      cartridge, pass it a detached worktree of `main`; a worktree shares the remote and the
+      hook with its checkout.
    4. Push every ref of the bare repository: `git clone --mirror cynic:/srv/git/<app>.git`
       into a temporary folder, then `git push --mirror` from it to the new remote's URL.
    5. If the app had a GitHub remote, run `ops repo mirror <app> <github>`, which stores the
