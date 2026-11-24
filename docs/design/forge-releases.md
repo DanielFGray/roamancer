@@ -17,8 +17,11 @@ volume, `forgejo-data`, a database in `platform-data`, and an HTTPS route on the
 The operator deploys it with `ops deploy --stage platform-forge`, from this repository.
 Reconcile never deploys it. So a broken Forgejo stops app releases but not its own repair.
 
-- Forgejo uses host networking: HTTP on port 3000, which the firewall keeps to the host, and its
-  own ssh server on port 2222, which the firewall opens on `tailscale0` only.
+- Forgejo uses host networking: HTTP on port 3000 and its own ssh server on port 2222. The
+  NixOS firewall opens 2222 on `tailscale0` only and keeps both off the LAN. Port 3000 still
+  answers on the tailnet (measured 2026-11-24), most likely because tailscaled's own rules
+  accept `tailscale0` traffic before the NixOS rules. That is the audience of Forgejo's route,
+  over WireGuard, so it adds no reader; the route stays the address to use.
 - Forgejo needs its database's host and port apart from its login, so PostgreSQL credentials
   take `addressEnv`, which gets the database server's `host:port`.
 - Its `ROOT_URL` is its own tailnet route. The start command derives `DOMAIN` and `SSH_DOMAIN`
