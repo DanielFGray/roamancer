@@ -33,7 +33,14 @@ import {
   withClusterLock,
 } from "./DevPostgres.ts";
 import { applyManagedKeys } from "./EnvFile.ts";
-import { devValkeyEnvironment, ensureDevValkey } from "./DevValkey.ts";
+import {
+  devValkeyEnvironment,
+  devValkeyLogin,
+  dropDevValkeyLogin,
+  ensureDevValkey,
+  ensureDevValkeyLogin,
+  devValkeyName,
+} from "./DevValkey.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
 import { runTests } from "./TestRun.ts";
@@ -177,10 +184,11 @@ const drop = Command.make(
     const what = databases.length === 0 ? `every dev database of ${app}` : databases.join(", ");
     yield* confirm(`Drop ${what}, with the data?`, yes);
     yield* runClusterAction({ _tag: "Drop", app, databases });
+    if (databases.length === 0) yield* dropDevValkeyLogin(devValkeyName, app);
   }),
 ).pipe(
   Command.withDescription(
-    "Drop an app's dev databases and their logins; needs no cartridge.json, so it works for an app that is gone",
+    "Drop an app's dev databases and their logins, and with no database named its local Valkey login; needs no cartridge.json, so it works for an app that is gone",
   ),
 );
 
@@ -218,26 +226,39 @@ const startCluster = Effect.fn("devdb.startCluster")(function* (roles: ReadonlyA
 
 /**
  * Runs `action` on this cartridge's dev databases in the local cluster. An action that
- * provisions also starts the local Valkey and writes the managed .env keys, because only
- * then do the logins exist.
+ * provisions also writes the managed .env keys, because only then do the logins exist, and for
+ * a cartridge that declares `valkey` it starts the local Valkey and sets the checkout's login.
  */
 const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
   const cartridge = yield* readCartridge();
-  const started = yield* startCluster(
-    cartridge.postgres.flatMap((entry) =>
+  const valkey = Option.map(Option.fromNullishOr(cartridge.valkey), (entry) =>
+    devValkeyLogin(cartridge.name, entry),
+  );
+  const started = yield* startCluster([
+    ...cartridge.postgres.flatMap((entry) =>
       devLoginRoles(devDatabaseNames(cartridge.name, entry.database).live),
     ),
-  );
+    ...Option.toArray(valkey).map((login) => login.passwordRole),
+  ]);
   const { cluster, passwords } = started;
   const request = yield* devDbRequest(cartridge, passwords);
   yield* runDevDbAction(request, action, cluster.adminLayer);
   if (action._tag === "List") return started;
-  const valkeyPort = yield* ensureDevValkey();
+  const valkeyEnvironment = yield* Option.match(valkey, {
+    onNone: () => Effect.succeed({}),
+    onSome: (login) =>
+      Effect.gen(function* () {
+        const port = yield* ensureDevValkey();
+        const password = passwords.forRole(login.passwordRole);
+        yield* ensureDevValkeyLogin(devValkeyName, login, password);
+        return devValkeyEnvironment(login, password, port);
+      }),
+  });
   yield* writeEnv({
     ...managedEnvValues(managedEnvKeys(cartridge), (role) =>
       Redacted.value(passwords.forRole(role)),
     ),
-    ...devValkeyEnvironment(cartridge.name, valkeyPort),
+    ...valkeyEnvironment,
   });
   yield* Console.log(
     `${ownedDatabases(request).length} dev databases on ${devPostgresHost}:${cluster.port}; .env updated`,

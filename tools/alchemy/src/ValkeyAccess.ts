@@ -129,7 +129,15 @@ const aclCommand = (
     onNone: () => [],
     onSome: (value) => [`>${Redacted.value(value)}`],
   }),
-  `~${props.keyPrefix}:*`,
+  ...valkeyRules(props.keyPrefix, props.access),
+];
+
+/**
+ * An app login's keys and commands, after `-@all`. `ops dev db` gives a checkout's login the same
+ * rules (devdb/DevValkey.ts), so a dev or test run refuses what production refuses.
+ */
+export const valkeyRules = (keyPrefix: string, access: ValkeyAccessConfig["access"]) => [
+  `~${keyPrefix}:*`,
   "+auth",
   "+hello",
   "+ping",
@@ -141,7 +149,7 @@ const aclCommand = (
   "+script|load",
   "+evalsha",
   "+@read",
-  ...(props.access === "read-write" ? ["+@write", "+@transaction"] : []),
+  ...(access === "read-write" ? ["+@write", "+@transaction"] : []),
   "-@dangerous",
 ];
 

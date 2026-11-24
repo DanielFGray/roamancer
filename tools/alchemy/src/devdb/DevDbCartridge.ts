@@ -1,5 +1,5 @@
 /**
- * The slice of a cartridge.json that `ops dev db` reads: the app name, postgres entries, and each
+ * The slice of a cartridge.json that `ops dev db` reads: the app name, postgres and valkey entries, and each
  * service's environment and PostgresCredentials. Other keys (image, routes, …) are ignored, so a
  * deployable cartridge and an image-less local one both decode. Deploy paths keep using
  * AppCartridge, which still requires image.
@@ -7,7 +7,7 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as S from "effect/Schema";
-import { AppName, PostgresEntry } from "../Cartridge.ts";
+import { AppName, PostgresEntry, ValkeyEntry } from "../Cartridge.ts";
 import { OpsError } from "../Exec.ts";
 import {
   CartridgeEnvironmentEntry,
@@ -29,6 +29,7 @@ const DevDbService = S.Struct({
 export const DevDbCartridge = S.Struct({
   name: AppName,
   postgres: cartridgeArray(PostgresEntry),
+  valkey: S.optionalKey(ValkeyEntry),
   services: S.Array(DevDbService),
 }).check(
   S.makeFilter((cartridge) => {

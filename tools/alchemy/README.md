@@ -6,10 +6,12 @@ This package deploys app cartridges and shared platform services through Alchemy
 `platform/data/postgres.json`, which holds
 every app's `<db>_dev`, `<db>_dev_shadow` and `<db>_dev_test` databases. It runs the image that
 `platform/data/postgres.json` lists for that major, listens on `127.0.0.1:5417`, and keeps its data in the Docker
-volume `ops-dev-pg<major>-data`. `up` also provisions the app's dev databases and logins, ensures a
-shared workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
-`127.0.0.1`, and writes the database URLs, `VALKEY_URL` and `VALKEY_KEY_PREFIX` to the app's
-`.env`; app prefixes end in `-dev:`. The Valkey container uses `valkey/valkey:8-alpine`; both
+volume `ops-dev-pg<major>-data`. `up` also provisions the app's dev databases and logins and writes
+the database URLs to the app's `.env`. For a cartridge that declares `valkey`, it ensures a shared
+workstation Valkey container named `ops-dev-valkey` listens on a Docker-selected port at
+`127.0.0.1`, sets the login `<app>_dev` with the deployed login's rules (`valkeyRules` in
+`src/ValkeyAccess.ts`) on the prefix `<app>-dev:`, and writes `VALKEY_URL` and `VALKEY_KEY_PREFIX`;
+the login's password is kept with the Postgres ones in `~/.local/state/roamancer/dev-db.json`. The Valkey container uses `valkey/valkey:8-alpine`; both
 containers restart unless stopped.
 `ops dev db test -- <cmd>` runs a test command while it holds the app's test-database lock;
 `docs/design/dev-databases.md` describes the commands, the cluster and the locks.

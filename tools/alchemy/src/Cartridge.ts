@@ -66,10 +66,14 @@ export const PostgresEntry = S.Struct({
 });
 export type PostgresEntry = typeof PostgresEntry.Type;
 
-const ValkeyEntry = S.Struct({
+export const ValkeyEntry = S.Struct({
   server: S.optionalKey(ResourceName),
   access: S.optionalKey(S.Literals(["read-only", "read-write"])),
 });
+export type ValkeyEntry = typeof ValkeyEntry.Type;
+
+/** The commands an app's Valkey login may run; read-write unless the cartridge says otherwise. */
+export const valkeyAccess = (entry: ValkeyEntry) => entry.access ?? "read-write";
 
 /**
  * The cartridge's own S3 bucket and key. `bucket` is the bucket the key may use; it defaults to
@@ -566,7 +570,7 @@ export const expand = (
               server: cartridge.valkey.server ?? "valkey",
               adminUsername: "default",
               keyPrefix: valkeyKeyPrefix(cartridge),
-              access: cartridge.valkey.access ?? "read-write",
+              access: valkeyAccess(cartridge.valkey),
             },
           } as ExpandedResource,
         ];

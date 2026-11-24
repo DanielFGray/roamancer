@@ -57,8 +57,9 @@ roles, login rules and extensions are production's, with `_dev` in the names.
 
 ## Commands
 
-- `up` starts the cluster and the local Valkey, provisions the databases, and writes the
-  managed keys of `.env`.
+- `up` starts the cluster, provisions the databases, and writes the managed keys of `.env`. For a
+  cartridge that declares `valkey`, it also starts the local Valkey and sets the app's login there
+  with the production rules, so dev and test runs refuse what the deployed app's login refuses.
 - `reset <database>` drops and provisions again one database, or a dev database with its shadow
   and test.
 - `test -- <cmd> [args]` runs a test command under the app's test-database lock (below).

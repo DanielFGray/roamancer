@@ -104,9 +104,11 @@ Hosts and development:
 - `ops dev db` gives an app's local checkout its own dev, shadow and test databases in a
   Postgres container on the workstation (`ops-dev-pg<major>`). It runs the platform's Postgres
   image, so the major, extensions and locale match production, and dev work cannot use up the
-  live server's connections or memory. `ops dev db up` also starts the workstation's shared Valkey
-  container on a Docker-selected loopback port and writes `VALKEY_URL` and the app's
-  `VALKEY_KEY_PREFIX` to `.env`.
+  live server's connections or memory. For an app that declares `valkey`, `ops dev db up` also
+  starts the workstation's shared Valkey container on a Docker-selected loopback port, gives the
+  app a login with its production ACL rules on the `<app>-dev:` prefix, and writes that login's
+  `VALKEY_URL` and the `VALKEY_KEY_PREFIX` to `.env`. A command production refuses, such as
+  `EVAL` or `KEYS`, fails in dev and tests too.
 
 ## What you need
 
