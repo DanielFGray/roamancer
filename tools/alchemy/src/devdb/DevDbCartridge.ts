@@ -7,7 +7,7 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as S from "effect/Schema";
-import { AppName, PostgresEntry, ValkeyEntry } from "../Cartridge.ts";
+import { AppName, PostgresEntry, postgresNamespaceIssues, ValkeyEntry } from "../Cartridge.ts";
 import { OpsError } from "../Exec.ts";
 import {
   CartridgeEnvironmentEntry,
@@ -33,7 +33,14 @@ export const DevDbCartridge = S.Struct({
   services: S.Array(DevDbService),
 }).check(
   S.makeFilter((cartridge) => {
-    const issues: Array<string> = [];
+    // The deploy check, here too: a database outside the app's namespace would get a dev name
+    // that its marker does not derive, so `ops dev db drop` and `stale` could not find it.
+    const issues: Array<string> = [
+      ...postgresNamespaceIssues(
+        cartridge.name,
+        cartridge.postgres.map((entry) => entry.database),
+      ),
+    ];
     const databases = new Set(cartridge.postgres.map((entry) => entry.database));
     for (const service of cartridge.services) {
       for (const secret of [...service.secrets, ...(service.migrate?.secrets ?? [])]) {

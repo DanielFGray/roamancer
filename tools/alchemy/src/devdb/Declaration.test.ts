@@ -91,6 +91,18 @@ describe("managedEnvKeys", () => {
       ["TEST_DATABASE_URL"],
     );
   });
+
+  it("refuses a database outside the app's namespace, which drop could not find again", () => {
+    assert.throws(
+      () =>
+        S.decodeUnknownSync(DevDbCartridge)({
+          ...cartridge,
+          postgres: [{ database: "tavern" }],
+          services: [],
+        }),
+      /Database 'tavern' must equal or start with 'giglist_'/,
+    );
+  });
 });
 
 describe("declarationsForDatabase", () => {
