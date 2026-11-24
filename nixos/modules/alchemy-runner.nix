@@ -38,11 +38,18 @@ in
       description = "Pinned Alchemy host program (alchemy-runner).";
     };
 
+    forgeData = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/nomad/forge/data";
+      readOnly = true;
+      description = "Forgejo's data volume (platform/forge, host volume forgejo-data in nixos/cynic/nomad.nix), which holds the apps' repositories.";
+    };
+
     repositories = lib.mkOption {
       type = lib.types.str;
-      default = "/srv/git";
+      default = "${cfg.forgeData}/repositories/apps";
       readOnly = true;
-      description = "The apps' bare repositories; tools/alchemy/src/queue/Paths.ts names the same folder.";
+      description = "The apps' repositories: Forgejo's `apps` organization. tools/alchemy/src/queue/Paths.ts names the same folder.";
     };
   };
 
@@ -99,22 +106,18 @@ in
 
     environment.systemPackages = [ runnerCommand gateCommand ];
 
-    # The apps' repositories: `ops repo create` makes `<repositories>/<app>.git` as the operator,
-    # who pushes to it over ssh, and reconcile reads `main` there (src/Reconcile.ts). The folder is setgid group
-    # alchemy-repositories, so each repository and every object a push writes has that group,
-    # which can read and not write it: a push changes what releases, and a job cannot change
-    # what was pushed. The operator is a member because Linux clears a folder's setgid bit
-    # when a user outside its group changes its mode, as git does to each folder it makes.
-    # The switch source works the same way for group alchemy-source: the operator pushes, and
-    # the switch service reads.
+    # The switch source is setgid group alchemy-source: the operator pushes, and the switch
+    # service reads and cannot write. Linux clears a folder's setgid bit when a user outside its
+    # group changes its mode, as git does to each folder it makes, so the operator is a member.
+    # The apps' repositories are Forgejo's (cfg.repositories); its uid owns them, and members
+    # of alchemy-repositories read them.
     systemd.tmpfiles.rules = [
-      "d ${cfg.repositories} 2750 ${operator.name} alchemy-repositories -"
       "d ${switchSource} 2750 ${operator.name} alchemy-source -"
     ];
 
     # Git refuses a repository that another user owns unless protected config (here
-    # /etc/gitconfig) lists it: alchemy reads the operator's app repositories, and
-    # alchemy-switch the switch source.
+    # /etc/gitconfig) lists it: alchemy reads Forgejo's app repositories, and alchemy-switch
+    # the switch source.
     programs.git = {
       enable = true;
       config.safe.directory = [ "${cfg.repositories}/*" switchSource ];

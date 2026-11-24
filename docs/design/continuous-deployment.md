@@ -4,13 +4,13 @@
 
 A push to an app's `main` branch releases that commit, and the operator runs no command after the push. The platform builds the commit and releases it only when its tests passed and were signed off. The release waits for the new container's health checks, and Nomad reverts a release that fails them.
 
-This record replaces `pr-previews.md` for apps hosted on the control host: one staged copy per app, fed by `develop`, instead of a preview per pull request, and no forge. It uses that record's terms (image key, ref, reconcile) and holds only what an unattended release adds.
+This record replaces `pr-previews.md` for apps hosted on the control host: one staged copy per app, fed by `develop`, instead of a preview per pull request. Forgejo hosts the repositories (`forge-releases.md`); its CI stays off the release path. It uses that record's terms (image key, ref, reconcile) and holds only what an unattended release adds.
 
 ## Decisions
 
 ### Trigger: a timer reads `main`
 
-The runner's timer reads the `main` commit of each watched app's repository on the control host once a minute, and runs reconcile for each app whose `main` changed. This needs no public route and no forge. A git hook in the repository can come later and run the same reconcile sooner. It changes no decision here.
+The runner's timer reads the `main` commit of each watched app's repository in Forgejo's volume once a minute, and runs reconcile for each app whose `main` changed. This needs no public route and no Forgejo token. A Forgejo webhook in the repository can come later and run the same reconcile sooner. It changes no decision here.
 
 ### Reconcile acts on a change of `main`
 
@@ -36,11 +36,11 @@ An app that has one deployment sets `"stagedCopy": false` in its cartridge (defa
 
 A staged copy deployed before the app's first release starts with empty databases, and no later deploy copies into a database that exists. So the reconcile that makes an app's first release then destroys `<app>-staged` and forgets the tree it tried there: the staged reconcile that runs next deploys `develop` again, as a copy of the released databases. A failed destroy fails that job and leaves the release in place; its message names `ops discard <app>`. An app whose services write a host volume cannot be staged yet; its `develop` push records the refusal as a failed try.
 
-### Repositories on the control host
+### Repositories in Forgejo
 
-Each watched app has a bare repository on the control host, `/srv/git/<app>.git`, and a push to its `main` releases it. The operator pushes over ssh as their own account (`git push cynic main`, with the remote `cynic:/srv/git/<app>.git`), so the release path needs no forge, no deploy key and no network beyond the tailnet. GitHub stays a mirror, off the release path: after a deploy, the runner force-pushes the deployed commit to an app that has a `github` remote, and a failed push never fails the release (`github-mirror.md`).
+Each watched app has a repository in the `apps` organization of Forgejo on the control host (`forge-releases.md`), and a push to its `main` releases it. The operator pushes over ssh on the tailnet (`git push cynic main`, with the remote `ssh://git@<host>:2222/apps/<app>.git`), so the release path needs no deploy key and no network beyond the tailnet. GitHub stays a mirror, off the release path: after a deploy, the runner force-pushes the deployed commit to an app that has a mirror target, and a failed push never fails the release (`github-mirror.md`).
 
-The runner module makes the folder. `ops repo create`, run in an app's checkout, makes that app's repository over ssh as the operator (the `create-repository` operation of `alchemy-runner operator`), adds a remote named after the host, and installs the signoff hook. It never touches a repository that exists. The operator owns each repository; the folder is setgid group `alchemy-repositories`, whose members are the operator and the runner, so the runner reads every object a push writes and cannot change one. The operator must be a member: Linux clears a folder's setgid bit when a user outside its group changes its mode, as git does to each folder it makes, and the objects in that folder then get the operator's own group. Git refuses a repository another user owns, so `/etc/gitconfig` lists the folder in `safe.directory`. The runner's nightly restic backup includes the folder, because it holds the only pushed copy outside the operator's machines.
+`ops repo create`, run in an app's checkout, makes that app's repository through Forgejo's API (the `create-repository` operation of the runner's front end), adds a remote named after the host, and installs the signoff hook. It never touches a repository that exists. Forgejo owns each repository, in its data volume; the runner reads every object a push writes and cannot change one. Git refuses a repository another user owns, so `/etc/gitconfig` lists the folder in `safe.directory`. The runner's nightly restic backup includes Forgejo's volume, because it holds the only pushed copy outside the operator's machines.
 
 Reconcile reads `main` in the repository itself: no fetch and no cache. A release records the repository's root commit as the app's origin, which the full history in the repository gives. Reconcile exports `main`'s tree with `git archive` and builds from that tree. `pr-previews.md` already requires a build from an exported tree, because the host has no checkout.
 

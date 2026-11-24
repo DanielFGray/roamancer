@@ -1,15 +1,12 @@
 /**
  * The GitHub mirror (docs/design/github-mirror.md): after reconcile deploys a commit of a stage's
- * branch, the runner pushes that commit to the app's GitHub repository. The target is the
- * `github` remote of the app's bare repository on the control host, which the operator sets
- * (`ops repo mirror`), and the credential is the repository's own deploy key in OpenBao.
+ * branch, the runner pushes that commit to the app's GitHub repository. The target and its
+ * credential, the GitHub repository's own deploy key, sit together in OpenBao at `keyPath`,
+ * where the operator puts them (`ops repo mirror`).
  */
 import { Context, Duration, Effect, FileSystem, Layer, Option, Redacted } from "effect";
 import * as Exec from "./Exec.ts";
 import { platformMount } from "./Workload.ts";
-
-/** The remote of a bare repository that names the app's GitHub repository. */
-export const remoteName = "github";
 
 /** A GitHub repository, as `owner/name`, and the ssh URL the runner pushes to. */
 export type GitHubRepository = { readonly slug: string; readonly url: string };
@@ -35,21 +32,33 @@ export const parseGitHubRepository = (text: string): Option.Option<GitHubReposit
     ),
   );
 
-/** Where OpenBao holds the private half of `app`'s deploy key, under the key `privateKey`. */
+/**
+ * Where OpenBao holds `app`'s mirror: the GitHub ssh URL under `targetName`, and the private
+ * half of its deploy key under `keyName`.
+ */
 export const keyPath = (app: string) => `${platformMount}/data/mirror/${app}`;
 export const keyName = "privateKey";
+export const targetName = "repository";
+
+/** An app's mirror target, and its deploy key when OpenBao holds one. */
+export type Target = {
+  readonly url: string;
+  readonly privateKey: Option.Option<Redacted.Redacted<string>>;
+};
 
 /**
- * The URL of `repository`'s `github` remote; none when it has none. It reads the whole local
- * config, which exits 0 either way, so a missing remote is not mistaken for a git failure.
+ * The mirror that `keyPath(app)` holds: none without a target, so an app has no mirror until
+ * `ops repo mirror` stores one.
  */
-export const remoteUrl = Effect.fn("Mirror.remoteUrl")(function* (repository: string) {
-  const prefix = `remote.${remoteName}.url=`;
-  const config = yield* Exec.output("git", ["-C", repository, "config", "--local", "--list"]);
-  return Option.fromNullishOr(config.split("\n").find((line) => line.startsWith(prefix))).pipe(
-    Option.map((line) => line.slice(prefix.length)),
+export const targetOf = (
+  stored: Option.Option<Readonly<Record<string, string>>>,
+): Option.Option<Target> =>
+  Option.flatMap(stored, (data) =>
+    Option.map(Option.fromNullishOr(data[targetName]), (url) => ({
+      url,
+      privateKey: Option.map(Option.fromNullishOr(data[keyName]), Redacted.make),
+    })),
   );
-});
 
 /**
  * How long one push may run before it counts as failed. The queue runs one job at a time, so a
@@ -65,9 +74,8 @@ export class PushTimeout extends Context.Reference<Duration.Duration>(
 
 /**
  * Force-push `commit` to `ref` at `url` with the deploy key `privateKey`. The key lives in a
- * temporary file for the push alone. Git writes nothing into `repository` when the `github`
- * remote has no fetch refspec, as `ops repo mirror` sets it; with one, git also tries to update
- * a remote-tracking ref, and prints an error the runner cannot fix after a push that worked.
+ * temporary file for the push alone. A push to a URL, not a remote, writes nothing into
+ * `repository`, which the runner can only read.
  */
 export const push = Effect.fn("Mirror.push")(function* (input: {
   readonly repository: string;

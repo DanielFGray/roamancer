@@ -19,10 +19,13 @@ import * as Signoff from "../SignoffOperations.ts";
 /** The registry's job operations: the fake serves their submits. */
 const jobs = operations.filter((operation): operation is Operation => operation.executor === "job");
 
-/** What the fake serves: the job operations, the secret operations and the signoff ones. */
+/** What the fake serves: the job, repository, secret and signoff operations. */
 const served = [
   ...jobs,
   QueueOperations.CancelJob,
+  Repository.CreateRepository,
+  Repository.RepositoryUrl,
+  Repository.DeleteRepository,
   Secret.SetSecret,
   Secret.SecretKeys,
   Signoff.Signoff,
@@ -37,7 +40,7 @@ export interface FakeHost {
   readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
   readonly logs?: ReadonlyArray<string>;
-  /** The apps that have a bare repository. */
+  /** The apps that have a repository in Forgejo. */
   readonly repositories?: ReadonlyArray<string>;
   /** The key names at each KV path. */
   readonly secrets?: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -47,7 +50,7 @@ export interface FakeHost {
 
 /**
  * The front end as `ssh ctl alchemy-runner connect` reaches it: it lists what it serves for the
- * ops check, and records each submit, secret write and signoff in `inputs` as
+ * ops check, and records each submit, repository change, secret write and signoff in `inputs` as
  * `{ operation, payload }`. A submit answers job 7 and a signoff id 1; reads answer from
  * `host`. The server lives in the spawn's scope.
  */
@@ -57,8 +60,24 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
+  const has = (app: string) => (host.repositories ?? []).includes(app);
+  const url = (app: string) => `ssh://git@forge.test:2222/apps/${app}.git`;
   const handlers = Layer.mergeAll(
     listingLayer(served),
+    RpcGroup.make(Repository.CreateRepository.rpc).toLayerHandler("create-repository", (payload) =>
+      Effect.as(record("create-repository", payload), {
+        created: !has(payload.app),
+        url: url(payload.app),
+      }),
+    ),
+    RpcGroup.make(Repository.RepositoryUrl.rpc).toLayerHandler("repository-url", ({ app }) =>
+      has(app)
+        ? Effect.succeed(url(app))
+        : Effect.fail(new Refused({ message: `${app} has no repository in Forgejo` })),
+    ),
+    RpcGroup.make(Repository.DeleteRepository.rpc).toLayerHandler("delete-repository", (payload) =>
+      Effect.as(record("delete-repository", payload), has(payload.app)),
+    ),
     // Every job the fake queues runs, so a cancel is refused.
     RpcGroup.make(QueueOperations.CancelJob.rpc).toLayerHandler("cancel-job", (payload) =>
       Effect.andThen(
@@ -93,19 +112,11 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
-const operatorServed = [
-  Repository.CreateRepository,
-  Repository.DeleteRepository,
-  Repository.SetMirrorRemote,
-  Host.Version,
-  Host.Dash,
-  Host.Logs,
-  Follow.FollowJob,
-];
+const operatorServed = [Host.Version, Host.Dash, Host.Logs, Follow.FollowJob];
 
 /**
- * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each change
- * in `inputs` as `{ operation, payload }`, and answers reads from `host`.
+ * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each logs
+ * request in `inputs` as `{ operation, payload }`, and answers reads from `host`.
  */
 export const fakeOperator = Effect.fnUntraced(function* (
   inputs: Array<string>,
@@ -113,18 +124,8 @@ export const fakeOperator = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
-  const has = (app: string) => (host.repositories ?? []).includes(app);
   const handlers = Layer.mergeAll(
     listingLayer(operatorServed),
-    RpcGroup.make(Repository.CreateRepository.rpc).toLayerHandler("create-repository", (payload) =>
-      Effect.as(record("create-repository", payload), !has(payload.app)),
-    ),
-    RpcGroup.make(Repository.DeleteRepository.rpc).toLayerHandler("delete-repository", (payload) =>
-      Effect.as(record("delete-repository", payload), has(payload.app)),
-    ),
-    RpcGroup.make(Repository.SetMirrorRemote.rpc).toLayerHandler("set-mirror-remote", (payload) =>
-      record("set-mirror-remote", payload),
-    ),
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
       host.revision === undefined
         ? Effect.fail(new Refused({ message: "this runner has no revision" }))

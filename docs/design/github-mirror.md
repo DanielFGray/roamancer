@@ -4,8 +4,8 @@ Status: built 2026-11-20 on branch `feat/github-mirror`; live after the next `op
 
 After reconcile deploys a commit of an app's `main` or `develop`, the runner pushes that
 commit to the app's GitHub repository. GitHub then shows what runs, and third-party services that
-read GitHub keep working. The bare repository on the control host stays the source of truth
-(`continuous-deployment.md`).
+read GitHub keep working. The app's repository in Forgejo stays the source of truth
+(`forge-releases.md`).
 
 ## Decisions
 
@@ -19,15 +19,17 @@ read GitHub keep working. The bare repository on the control host stays the sour
   deploy is not published before it deploys.
 - The push is a force-push to `refs/heads/main` or `refs/heads/develop`. A commit that exists only
   on GitHub's branch, such as a pull request merged on GitHub, leaves the branch at the next
-  mirror. Land changes on the control host. Other GitHub branches and tags stay as they are.
+  mirror. Land changes in Forgejo. Other GitHub branches and tags stay as they are.
 - `ops rollback` does not move GitHub. The mirror follows deploys of the branch, not what runs.
 
 ### Which apps
 
-An app is mirrored when its bare repository on the control host has the git remote `github`
-(`remote.github.url`). The GitHub name can differ from the app name (`dfg-rocks` →
-`DanielFGray/dfg.rocks`), so the remote names the target. An app without the remote is not
-mirrored and shows nothing.
+An app is mirrored when OpenBao holds a target for it: the GitHub ssh URL at
+`platform/data/mirror/<app>`, key `repository`, next to its deploy key. The GitHub name can
+differ from the app name (`dfg-rocks` → `DanielFGray/dfg.rocks`), so the target names it. An
+app without a target is not mirrored and shows nothing. A target without its deploy key is a
+failed mirror. The target lives in OpenBao, not in the repository's git config, because Forgejo
+owns the repositories and the operator cannot write them.
 
 ### The key
 
@@ -47,20 +49,19 @@ stage; a later failed try leaves it. The `mirrors` table holds one row per mirro
 | `status`, `detail` | `pushed` or `failed`, and the sentence `ops dash` shows. |
 
 A deploy sets `deployed_commit`. Each reconcile run, which the timer queues every minute, then
-pushes when `deployed_commit` differs from `pushed_commit` and the remote exists. So a failed
-push is tried again each minute, and an app that gets its remote later catches up without a new
-deploy. A failed push is a status, not a failed job, as an unreachable repository is.
+pushes when `deployed_commit` differs from `pushed_commit` and the target exists. So a failed
+push is tried again each minute, and an app that gets its target later catches up without a new
+deploy. A failed push, or a failed read of the target, is a status, not a failed job, as an
+unreachable repository is.
 
 ### The push
 
-The runner reads the repositories and never writes them (`Repositories.ts`). `ops repo mirror`
-sets the remote's URL and no fetch refspec, so a push writes nothing into the bare repository.
-A remote added with `git remote add` also has a fetch refspec: each push still works and exits 0,
-but git prints an error for the remote-tracking ref it cannot write.
+The runner reads the repositories and never writes them (`Repositories.ts`). It pushes to the
+target's URL, not to a remote, so git writes nothing into the repository.
 
 ```sh
 GIT_SSH_COMMAND='ssh -i <key file> -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes' \
-  git -C /srv/git/<app>.git push <url> +<commit>:refs/heads/<branch>
+  git -C /var/lib/nomad/forge/data/repositories/apps/<app>.git push <url> +<commit>:refs/heads/<branch>
 ```
 
 A push that runs longer than two minutes fails (`Mirror.PushTimeout`): the queue runs one job at a
@@ -73,14 +74,16 @@ The job unit has `ssh` on its PATH.
 
 Run from the workstation, with the operator's `gh` login and a current `ops login`:
 
-1. Read `main` and `develop` on GitHub and on the control host, and list each commit that the
-   first push removes from a GitHub branch. Ask before it continues, unless `--yes`.
+1. Read `main` and `develop` on GitHub and in Forgejo, and list each commit that the first
+   push removes from a GitHub branch. Ask before it continues, unless `--yes`. An app with no
+   repository in Forgejo is refused here.
 2. Generate an ed25519 key pair in a temporary folder.
 3. Add the public key to the GitHub repository as a deploy key with write access, titled
    `roamancer mirror`.
 4. Store the private key at `platform/data/mirror/<app>` (`ops secret set`'s request).
 5. Delete the repository's older deploy keys with the same title, so a rerun rotates the key.
-6. Set `remote.github.url` in the bare repository on the control host, as the operator.
+6. Store the target, the GitHub ssh URL, at the same path, key `repository`. It goes in after
+   the key, so reconcile never finds a target without a key.
 
 The private key leaves the workstation only to OpenBao. The temporary folder is removed.
 
@@ -95,12 +98,11 @@ The private key leaves the workstation only to OpenBao. The temporary folder is 
 ## Known limits
 
 - foreman lands agent pull requests on GitHub. With a force-push mirror, a merge on GitHub that
-  never reached the control host leaves GitHub's branch at the next deploy. Land on the control
-  host, or move foreman's landing there (`forge-releases.md`).
-- `forge-releases.md` replaces the bare repositories with Forgejo. Forgejo has push mirrors of its
-  own, which then replace this one.
-- Nothing turns a mirror off but removing the remote: `git -C /srv/git/<app>.git remote remove
-  github` on the control host.
+  never reached Forgejo leaves GitHub's branch at the next deploy. Land in Forgejo, or move
+  foreman's landing there (`forge-releases.md`).
+- Forgejo's own push mirrors would push every branch on every push, before a deploy, so the
+  runner keeps this one.
+- No `ops` command turns a mirror off. Delete `platform/data/mirror/<app>` in OpenBao by hand.
 - The upgrade that adds `deployed_commit` fills it from rows whose last result is a release or a
   staged deploy. A stage whose last try failed after an earlier deploy has none, so it reaches
   GitHub at its next deploy.

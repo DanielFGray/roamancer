@@ -583,7 +583,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       `;
     });
 
-    /** Forget the stage's mirror record, as when its repository lost the `github` remote. */
+    /** Forget the stage's mirror record, as when its app lost its mirror target. */
     const removeMirror = Effect.fn("Store.removeMirror")(function* (stage: string) {
       yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
     });

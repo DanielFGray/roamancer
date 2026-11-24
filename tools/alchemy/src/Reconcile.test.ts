@@ -5,12 +5,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, type FileSystem, Layer, Option, Redacted } from "effect";
+import { Effect, type FileSystem, Layer, Option } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { Nomad, type AllocationSummary } from "./Nomad.ts";
 import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } from "./Reconcile.ts";
+import * as Mirror from "./Mirror.ts";
 import { PushTimeout } from "./Mirror.ts";
 import { liveRef } from "./Signoff.ts";
 import { Registry } from "./Registry.ts";
@@ -140,7 +141,10 @@ const harness = () => {
     token: true,
     deployFails: false,
     registryDigest: Option.some(digest),
+    // The GitHub repository OpenBao names as the mirror target; none means no mirror.
+    mirrorTarget: Option.none<string>(),
     mirrorKeyMissing: false,
+    mirrorReadFails: false,
     // What OpenObserve holds for every job: two days of samples, an hour of them, or no answer.
     history: "measured" as "measured" | "young" | "unavailable",
     destroyFails: false,
@@ -178,11 +182,19 @@ const harness = () => {
     repositories: repo.repositories,
     site: { registry: "registry.cluster:5000", registryCaDir: "/var/lib/registry-ca" },
     tokenValid: Effect.sync(() => knobs.token),
-    // A local remote ignores the key; only its absence matters to these tests.
-    mirrorKey: () =>
-      knobs.mirrorKeyMissing
-        ? Effect.fail({ _tag: "OpenBaoError", message: "no key at platform/data/mirror/shop" })
-        : Effect.succeed(Redacted.make("unused key")),
+    // A local target ignores the key; only its absence matters to these tests.
+    mirrorTarget: () =>
+      knobs.mirrorReadFails
+        ? Effect.fail({ _tag: "OpenBaoError", message: "OpenBao did not answer" })
+        : Effect.succeed(
+            Mirror.targetOf(
+              Option.map(knobs.mirrorTarget, (url): Readonly<Record<string, string>> =>
+                knobs.mirrorKeyMissing
+                  ? { repository: url }
+                  : { repository: url, privateKey: "unused key" },
+              ),
+            ),
+          ),
     memoryHistory: (job) =>
       Effect.sync(() => void calls.historyAsked.push(job)).pipe(
         Effect.andThen(
@@ -677,12 +689,11 @@ describe("reconcileStage", () => {
 });
 
 describe("GitHub mirror", () => {
-  /** A bare repository that stands for the app's GitHub repository, set as the `github` remote. */
+  /** A bare repository that stands for the app's GitHub repository, as its mirror target. */
   const github = (h: ReturnType<typeof harness>) => {
     const path = join(h.repo.root, "github.git");
     h.repo.git("init", "--bare", "--quiet", "-b", "main", path);
-    // As `ops repo mirror` sets it: a URL and no fetch refspec.
-    h.repo.git("-C", h.repo.repo, "config", "remote.github.url", path);
+    h.knobs.mirrorTarget = Option.some(path);
     return {
       path,
       head: (branch = "main") =>
@@ -769,7 +780,7 @@ describe("GitHub mirror", () => {
       const failed = await h.mirror();
       assert.equal(failed?.status, "failed");
       assert.equal(failed?.pushedCommit, null);
-      assert.match(failed?.detail ?? "", /no key at platform\/data\/mirror\/shop/);
+      assert.match(failed?.detail ?? "", /no privateKey at platform\/data\/mirror\/shop/);
       assert.equal(remote.head(), "");
 
       h.knobs.mirrorKeyMissing = false;
@@ -822,9 +833,33 @@ describe("GitHub mirror", () => {
       assert.equal((await h.reconcile())._tag, "Success");
       assert.equal(remote.head(), released.commit, "no new deploy was needed");
 
-      h.repo.git("-C", h.repo.repo, "config", "--unset", "remote.github.url");
+      h.knobs.mirrorTarget = Option.none();
       assert.equal((await h.reconcile())._tag, "Success");
       assert.equal(await h.mirror(), null);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("keeps a failed read of the target off an app with no mirror on record", async () => {
+    const h = harness();
+    try {
+      const released = await shipped(h, "one");
+      h.knobs.mirrorReadFails = true;
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.equal(await h.mirror(), null, "an app that may have no mirror gets no record");
+
+      h.knobs.mirrorReadFails = false;
+      const remote = github(h);
+      await shipped(h, "two");
+      assert.equal((await h.reconcile())._tag, "Success");
+      assert.notEqual(remote.head(), released.commit);
+      await shipped(h, "three");
+      h.knobs.mirrorReadFails = true;
+      assert.equal((await h.reconcile())._tag, "Success");
+      const failed = await h.mirror();
+      assert.equal(failed?.status, "failed", "a mirror on record shows the failed read");
+      assert.match(failed?.detail ?? "", /OpenBao did not answer/);
     } finally {
       h.cleanup();
     }

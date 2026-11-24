@@ -13,9 +13,9 @@ export type Paths = {
   /** Where the front end keeps uploaded trees until their build job ends. */
   readonly spool: string;
   /**
-   * The bare repositories the operator pushes apps to, `<app>.git` each, which reconcile
-   * reads. nixos/modules/alchemy-runner.nix makes this folder; `ops repo create` makes each
-   * repository (src/Repositories.ts).
+   * The apps' repositories, `<app>.git` each, which reconcile reads: Forgejo's `apps`
+   * organization in its data volume. Forgejo makes the folder and each repository (src/Forge.ts);
+   * nixos/modules/alchemy-runner.nix `repositories` names the same folder.
    */
   readonly repositories: string;
   /** Where a Postgres upgrade keeps its dump, the only copy of the data off the data folders. */
@@ -27,7 +27,7 @@ export const production: Paths = {
   rpcSocket: "/run/alchemy/rpc.sock",
   tokenFile: "/run/alchemy/openbao.token",
   spool: "/var/lib/alchemy/builds",
-  repositories: "/srv/git",
+  repositories: "/var/lib/nomad/forge/data/repositories/apps",
   postgresUpgrades: "/var/lib/alchemy/postgres-upgrades",
 };
 
@@ -44,5 +44,5 @@ export const under = (root: string): Paths => ({
 /** The spool file of the upload `spool` names. */
 export const spoolFile = (paths: Paths, spool: string) => `${paths.spool}/${spool}.tar`;
 
-/** The bare repository of `app` in the `repositories` folder. */
+/** The repository of `app` in the `repositories` folder. */
 export const repositoryOf = (repositories: string, app: string) => `${repositories}/${app}.git`;

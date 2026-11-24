@@ -70,6 +70,10 @@ let
       capabilities = ["mount-readwrite"]
     }
 
+    host_volume "forgejo-data" {
+      capabilities = ["mount-readwrite"]
+    }
+
     host_volume "traefik-acme" {
       capabilities = ["mount-readwrite"]
     }

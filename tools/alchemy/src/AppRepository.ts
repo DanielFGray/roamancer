@@ -1,18 +1,20 @@
 /**
- * Workstation `ops repo`. `create` puts an app on push-to-deploy: it makes the app's bare
- * repository on the control host (src/Repositories.ts), adds a remote named after the host
- * that points at it, and installs the signoff pre-push hook unless another tool owns that
- * hook. Reconcile watches every repository there, so no host rebuild is needed; the next
- * signed-off push to `main` releases. `delete` removes the repository. `mirror` gives the
- * repository a GitHub mirror (docs/design/github-mirror.md).
+ * Workstation `ops repo`. `create` puts an app on push-to-deploy: it makes the app's repository
+ * in Forgejo (src/Forge.ts), adds a remote named after the host that points at it, and installs
+ * the signoff pre-push hook unless another tool owns that hook. Reconcile watches every
+ * repository there, so no host rebuild is needed; the next signed-off push to `main` releases.
+ * `delete` removes the repository. `mirror` gives the app a GitHub mirror
+ * (docs/design/github-mirror.md). `token` stores the operator's Forgejo token, which the others use.
  */
 import { Console, Effect, FileSystem, Option, Redacted } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output, run } from "./Exec.ts";
+import * as Forge from "./Forge.ts";
 import { confirm } from "./Jobs.ts";
 import * as Mirror from "./Mirror.ts";
 import { Remote } from "./Remote.ts";
+import { readValue } from "./secrets.ts";
 import { installHook } from "./Signoff.ts";
 import { Site } from "./Site.ts";
 
@@ -43,7 +45,7 @@ const create = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Make this app's repository on the control host, add it as a remote, and install the signoff hook",
+    "Make this app's repository in Forgejo, add it as a remote, and install the signoff hook",
   ),
 );
 
@@ -58,16 +60,14 @@ const delete_ = Command.make(
   },
   Effect.fn(function* ({ app, yes }) {
     yield* confirm(
-      `Delete the repository of ${app} on the control host? Its history there is gone, and ${app} is never released again.`,
+      `Delete the repository of ${app} in Forgejo? Its history there is gone, and ${app} is never released again.`,
       yes,
     );
     const deleted = yield* (yield* Remote).deleteRepository(app);
     yield* Console.log(deleted ? `${app}: deleted its repository` : `${app}: had no repository`);
   }),
 ).pipe(
-  Command.withDescription(
-    "Delete an app's repository on the control host, so reconcile stops releasing it",
-  ),
+  Command.withDescription("Delete an app's repository in Forgejo, so reconcile stops releasing it"),
 );
 
 const mirror = Command.make(
@@ -152,7 +152,8 @@ const mirror = Command.make(
         );
       }),
     );
-    yield* remote.setMirrorRemote(app, github.url);
+    // The target goes in after its key, so reconcile never finds a target without a key.
+    yield* remote.setSecret(Mirror.keyPath(app), Mirror.targetName, Redacted.make(github.url));
     yield* Console.log(
       `${app}: mirrors to ${github.url}. The next reconcile run pushes the deployed commits; \`ops dash\` shows how it went.`,
     );
@@ -163,12 +164,25 @@ const mirror = Command.make(
   ),
 );
 
+const token = Command.make(
+  "token",
+  {},
+  Effect.fn(function* () {
+    const value = yield* readValue("Forgejo access token");
+    yield* (yield* Remote).setSecret(Forge.tokenPath, Forge.tokenKey, value);
+    yield* Console.log(`Stored the Forgejo token at ${Forge.tokenPath}.`);
+  }),
+).pipe(
+  Command.withDescription(
+    "Store the operator's Forgejo token (scopes write:organization and write:repository), typed or piped on stdin; create, delete and mirror use it",
+  ),
+);
+
 /** The title of the deploy key `ops repo mirror` adds; a rerun replaces the keys with this title. */
 const keyTitle = "roamancer mirror";
 
 /**
- * The commits on GitHub's `main` and `develop` that the control host's branch of the same name
- * lacks, one `git log --oneline` line each, by branch. The first mirror push removes them. GitHub
+ * The commits on GitHub's `main` and `develop` that Forgejo's branch of the same name lacks, one `git log --oneline` line each, by branch. The first mirror push removes them. GitHub
  * is read through the `gh` login, so a private repository works.
  */
 const droppedCommits = Effect.fn("AppRepository.droppedCommits")(function* (
@@ -229,8 +243,8 @@ const addRemote = Effect.fn("AppRepository.addRemote")(function* (
 });
 
 const repo = Command.make("repo").pipe(
-  Command.withDescription("App repositories on the control host, whose pushes to main release"),
-  Command.withSubcommands([create, delete_, mirror]),
+  Command.withDescription("App repositories in Forgejo, whose pushes to main release"),
+  Command.withSubcommands([create, delete_, mirror, token]),
 );
 
 export const commands = [repo];

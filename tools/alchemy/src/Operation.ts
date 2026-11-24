@@ -9,6 +9,7 @@ import { Effect, Option, Schema as S } from "effect";
 import { type FileSystem, type Layer, type Path, SchemaAST } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { Rpc, RpcGroup } from "effect/rpc";
+import type { Forge } from "./Forge.ts";
 import type { jobServices } from "./JobServices.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { LoginRequired } from "./queue/Errors.ts";
@@ -39,6 +40,7 @@ export type FrontEndServices =
   | Spool
   | KvSecrets
   | LoginToken
+  | Forge
   | FileSystem.FileSystem;
 
 /**
@@ -114,8 +116,8 @@ const answered =
 export const direct = answered<"direct", FrontEndServices>("direct");
 
 /**
- * Answered by `alchemy-runner operator`, which `ops` starts over ssh as the operator: for actions
- * on files the runner user cannot write, such as an app's bare repository.
+ * Answered by `alchemy-runner operator`, which `ops` starts over ssh as the operator: for reads
+ * the runner user may not make, such as a Nomad job's logs.
  */
 export const operator = answered<"operator", OperatorServices>("operator");
 

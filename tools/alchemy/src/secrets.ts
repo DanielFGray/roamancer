@@ -94,7 +94,7 @@ export const secret = Command.make("secret").pipe(
  * A secret's value: typed at a hidden prompt, or read from stdin without its one trailing
  * newline when stdin is not a terminal. An empty value is refused.
  */
-const readValue = Effect.fn("readValue")(function* (message: string) {
+export const readValue = Effect.fn("readValue")(function* (message: string) {
   const stdio = yield* Stdio.Stdio;
   const value = (yield* stdio.stdinIsTerminal)
     ? yield* Prompt.run(Prompt.Password({ message }))

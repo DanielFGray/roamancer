@@ -129,7 +129,7 @@ describe("Remote", () => {
     assert.deepEqual(log, ["ssh -t ctl '/run/current-system/sw/bin/alchemy-gate' 'login'"]);
   });
 
-  it("deletes a repository as the operator, and says whether one existed", async () => {
+  it("deletes a repository through the front end", async () => {
     const { log, inputs, error } = await execute(
       Effect.all([
         Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
@@ -138,7 +138,7 @@ describe("Remote", () => {
       { host: { repositories: ["shop"] } },
     );
     assert.deepEqual(error, undefined);
-    assert.deepEqual(log, ["ssh ctl alchemy-runner operator", "ssh ctl alchemy-runner operator"]);
+    assert.deepEqual(log, ["ssh ctl alchemy-runner connect", "ssh ctl alchemy-runner connect"]);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
@@ -150,7 +150,7 @@ describe("Remote", () => {
 
   it("names the runner as older when it has no operator executor", async () => {
     const { error } = await execute(
-      Effect.flatMap(Remote, (remote) => remote.deleteRepository("shop")),
+      Effect.flatMap(Remote, (remote) => remote.dash()),
       { olderRunner: true, output: () => "Usage: alchemy-runner\n" },
     );
     assert.match(String(error), /run ops switch/);
@@ -231,7 +231,7 @@ describe("retireApp", () => {
 describe("repo mirror", () => {
   const run = (args: ReadonlyArray<string>) =>
     Command.runWith(repoCommands[0], { version: "test" })(["mirror", ...args]);
-  /** A fake host and GitHub: GitHub's main has one commit the host's main lacks. */
+  /** A fake Forgejo and GitHub: GitHub's main has one commit Forgejo's main lacks. */
   const reply = (line: string) => {
     if (line.startsWith("ssh-keygen ")) {
       const key = line.split(" -f ")[1] ?? "";
@@ -241,17 +241,19 @@ describe("repo mirror", () => {
     if (line.includes("ls-remote --heads https://github.com/o/shop.git")) {
       return "aaa\trefs/heads/main\n";
     }
-    if (line.includes("ls-remote --heads ctl:")) return "bbb\trefs/heads/main\n";
+    if (line.includes("ls-remote --heads ssh://git@forge.test:2222/apps/shop.git")) {
+      return "bbb\trefs/heads/main\n";
+    }
     if (line.includes(" log --oneline refs/github/main ^refs/host/main"))
       return "aaa merged on GitHub\n";
     if (line.includes("repos/o/shop/keys --jq")) return "11\n";
     return "";
   };
 
-  it("stores the new key before it deletes the older one, then sets the host's remote", async () => {
+  it("stores the new key before it deletes the older one, then the target", async () => {
     const { log, inputs, error } = await execute(
       run(["shop", "https://github.com/o/shop", "--yes"]),
-      { output: reply },
+      { output: reply, host: { repositories: ["shop"] } },
     );
     assert.equal(error, undefined);
     const at = (part: string) => log.findIndex((line) => line.includes(part));
@@ -260,7 +262,7 @@ describe("repo mirror", () => {
     const stored = log.indexOf("ssh ctl alchemy-runner connect", at("deploy-key add"));
     assert.ok(stored > at("deploy-key add"));
     assert.ok(at("--method DELETE repos/o/shop/keys/11") > stored);
-    assert.ok(log.indexOf("ssh ctl alchemy-runner operator", stored) > at("--method DELETE"));
+    assert.ok(log.lastIndexOf("ssh ctl alchemy-runner connect") > at("--method DELETE"));
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
@@ -269,8 +271,12 @@ describe("repo mirror", () => {
           payload: { path: "platform/data/mirror/shop", key: "privateKey", value: "PRIVATE KEY\n" },
         },
         {
-          operation: "set-mirror-remote",
-          payload: { app: "shop", url: "git@github.com:o/shop.git" },
+          operation: "set-secret",
+          payload: {
+            path: "platform/data/mirror/shop",
+            key: "repository",
+            value: "git@github.com:o/shop.git",
+          },
         },
       ],
     );
@@ -278,9 +284,22 @@ describe("repo mirror", () => {
   });
 
   it("changes nothing without --yes when there is no terminal to ask on", async () => {
-    const { log, error } = await execute(run(["shop", "o/shop"]), { output: reply });
+    const { log, inputs, error } = await execute(run(["shop", "o/shop"]), {
+      output: reply,
+      host: { repositories: ["shop"] },
+    });
     assert.match(String(error), /pass --yes/);
-    assert.ok(log.every((line) => !/ssh-keygen|deploy-key|connect|operator/.test(line)));
+    assert.ok(log.every((line) => !/ssh-keygen|deploy-key/.test(line)));
+    assert.deepEqual(inputs, []);
+  });
+
+  it("refuses an app with no repository in Forgejo before it makes a key", async () => {
+    const { log, inputs, error } = await execute(run(["shop", "o/shop", "--yes"]), {
+      output: reply,
+    });
+    assert.match(String(error), /shop has no repository in Forgejo/);
+    assert.ok(log.every((line) => !/ssh-keygen|deploy-key/.test(line)));
+    assert.deepEqual(inputs, []);
   });
 
   it("refuses a repository on another host before it calls anything", async () => {

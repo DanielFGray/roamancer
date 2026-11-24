@@ -34,6 +34,7 @@ import * as QueuePaths from "./queue/Paths.ts";
 import * as QueueRun from "./queue/Run.ts";
 import * as QueueServe from "./queue/Serve.ts";
 import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
+import { Forge } from "./Forge.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
@@ -109,6 +110,7 @@ const queueStoreLayer = (filename: string) =>
 
 const queueLayer = (paths: typeof QueuePaths.production) =>
   Layer.mergeAll(QueueServe.layerRpcServer(paths)).pipe(
+    Layer.provideMerge(Forge.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         storeLayer(paths.database),

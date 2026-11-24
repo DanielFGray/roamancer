@@ -2,7 +2,8 @@
  * How the front end reads and writes secrets for the secret operations (SecretOperations.ts):
  * with the `ops login` runner token it holds, the one jobs use. While that token lasts, whoever
  * can reach the rpc socket can set secrets and see which keys are set, as they can already
- * deploy. No value leaves OpenBao through a read: the front end answers with key names only.
+ * deploy. No value leaves the front end: an rpc answers with key names only, and a value the
+ * front end reads, such as the Forgejo token (Forge.ts), is for its own calls.
  */
 import { Context, Effect, FileSystem, Layer, Option, Redacted } from "effect";
 import { layerWithToken, OpenBao } from "../OpenBao.ts";
@@ -42,6 +43,12 @@ export class KvSecrets extends Context.Service<
       token: Redacted.Redacted<string>,
       path: string,
     ) => Effect.Effect<ReadonlyArray<string>, { readonly message: string }>;
+    /** The value of `key` at the KV v2 `path`; none when nothing is stored there. */
+    readonly value: (
+      token: Redacted.Redacted<string>,
+      path: string,
+      key: string,
+    ) => Effect.Effect<Option.Option<Redacted.Redacted<string>>, { readonly message: string }>;
   }
 >()("queue/KvSecrets") {
   /** OpenBao's KV v2, read and written with the token each call is given and nothing else. */
@@ -53,6 +60,12 @@ export class KvSecrets extends Context.Service<
     keys: (token, path) =>
       Effect.flatMap(OpenBao, (bao) => bao.readKvKeys(path)).pipe(
         Effect.map(Option.getOrElse((): ReadonlyArray<string> => [])),
+        Effect.provide(layerWithToken(token)),
+      ),
+    value: (token, path, key) =>
+      Effect.flatMap(OpenBao, (bao) => bao.readKvData(path)).pipe(
+        Effect.map(Option.flatMap((data) => Option.fromNullishOr(data[key]))),
+        Effect.map(Option.map(Redacted.make)),
         Effect.provide(layerWithToken(token)),
       ),
   });

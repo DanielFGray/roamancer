@@ -1,4 +1,4 @@
-{ site, postgres, ... }:
+{ config, site, postgres, ... }:
 let
   cluster = site.cluster;
   # One data folder and Nomad host volume per Postgres major (docs/design/postgres-upgrades.md),
@@ -11,6 +11,8 @@ let
     }
   '') postgres.majors);
   legacyFolder = "/var/lib/nomad/postgres-data";
+  forgeData = config.services.alchemyRunner.forgeData;
+  forgeFolder = builtins.dirOf forgeData;
 in
 {
   imports = [ ../modules/nomad-node.nix ];
@@ -26,7 +28,22 @@ in
     "d /var/lib/nomad/valkey-data 0770 nomad nomad -"
     # The Garage image (garage-image.nix) runs as the container's root, which is host nomad.
     "d /var/lib/nomad/garage-data 0700 nomad nomad -"
+    # Forgejo (platform/forge) keeps the apps' repositories in its data volume, and reconcile
+    # reads them there (alchemyRunner.repositories). Only alchemy-repositories may enter the
+    # parent. The rootless image runs as container uid 1000, host uid 100999, which must own
+    # the volume; under its 022 umask every repository is readable by whoever enters. The
+    # cartridge sets the repository root outside the image's HOME, which its entrypoint makes
+    # 0700 on every start.
+    "d ${forgeFolder} 0750 root alchemy-repositories -"
+    "d ${forgeData} 0755 100999 100999 -"
   ];
+
+  # Podman runs as nomad, and it must enter the guarded parent to bind-mount Forgejo's volume.
+  users.groups.alchemy-repositories.members = [ "nomad" ];
+
+  # Forgejo's built-in ssh server, for git pushes from the tailnet only. It runs with host
+  # networking, because a cartridge route is HTTPS and a named port's host port is dynamic.
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 2222 ];
 
   # One-time move of the cluster that ran before data folders carried a major: the folder
   # /var/lib/nomad/postgres-data held Postgres 17. A running container keeps its bind mount
@@ -130,6 +147,10 @@ in
       }
       host_volume "garage-data" {
         path = "/var/lib/nomad/garage-data"
+        read_only = false
+      }
+      host_volume "forgejo-data" {
+        path = "${forgeData}"
         read_only = false
       }
     }

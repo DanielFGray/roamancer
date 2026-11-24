@@ -54,7 +54,7 @@ export const ReconcileStage = Operation.job("reconcile", {
           Effect.exit,
           Effect.map((exit) => exit._tag === "Success"),
         ),
-        mirrorKey: (app) => bao.readKv(Mirror.keyPath(app), Mirror.keyName),
+        mirrorTarget: (app) => Effect.map(bao.readKvData(Mirror.keyPath(app)), Mirror.targetOf),
         memoryHistory: (name) => MemoryReservation.history(name).pipe(Effect.provide(services)),
         released: (app) =>
           Deployments.use((deployments) => deployments.latest(app)).pipe(

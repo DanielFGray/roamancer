@@ -5,7 +5,7 @@
  * either records why it waits or builds and deploys the tree with no prompt: a push is the
  * approval. A queue job runs it, so it takes turns with deploys.
  */
-import { Cause, Console, Effect, FileSystem, Option, type Redacted, Schema as S } from "effect";
+import { Cause, Console, Effect, FileSystem, Match, Option, Schema as S } from "effect";
 import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 import { runBuild, type BuildSite } from "./BuildJob.ts";
 import * as Cartridge from "./Cartridge.ts";
@@ -70,7 +70,7 @@ export const decide = (input: {
 
 /**
  * The commit and tree at the head of `ref` in the bare repository `repository`, or none when
- * it has no such branch. Fails when the repository cannot be read. The operator owns the
+ * it has no such branch. Fails when the repository cannot be read. Forgejo owns the
  * repository and the runner reads it; the host's git config lists the folder in
  * `safe.directory`, without which git refuses a repository another user owns.
  */
@@ -102,7 +102,7 @@ export interface ReconcileDeps {
   readonly jobId: number;
   /** Deploy each branch's tree even when reconcile already tried it (ReconcileSubmit `retry`). */
   readonly retry: boolean;
-  /** The folder of the apps' bare repositories (queue/Paths.ts `repositoryOf`). */
+  /** The folder of the apps' repositories in Forgejo's volume (queue/Paths.ts `repositoryOf`). */
   readonly repositories: string;
   readonly site: BuildSite;
   /** Whether the job holds a token OpenBao accepts. */
@@ -122,11 +122,11 @@ export interface ReconcileDeps {
   readonly memoryHistory: (
     job: string,
   ) => Effect.Effect<Option.Option<MemoryReservation.MemoryHistory>, { readonly message: string }>;
-  /** The private half of `app`'s GitHub deploy key (Mirror.ts `keyPath`). */
-  readonly mirrorKey: (
+  /** `app`'s GitHub mirror target; none when it has no mirror (Mirror.ts `targetOf`). */
+  readonly mirrorTarget: (
     app: string,
   ) => Effect.Effect<
-    Redacted.Redacted<string>,
+    Option.Option<Mirror.Target>,
     { readonly _tag: string; readonly message?: string }
   >;
 }
@@ -183,11 +183,11 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
 });
 
 /**
- * Push the stage's last deployed commit to GitHub when the app's repository has a `github`
- * remote and GitHub does not hold that commit yet (docs/design/github-mirror.md). It runs after
- * every reconcile run, so a failed push is tried again a minute later, and an app that gets its
- * remote after a deploy catches up with no new deploy. A failure is a status on show in
- * `ops dash`, not a failed job, as an unreachable repository is.
+ * Push the stage's last deployed commit to GitHub when the app has a mirror target and GitHub
+ * does not hold that commit yet (docs/design/github-mirror.md). It runs after every reconcile
+ * run, so a failed push is tried again a minute later, and an app that gets its target after a
+ * deploy catches up with no new deploy. A failure, also a failed read of the target, is a
+ * status on show in `ops dash`, not a failed job, as an unreachable repository is.
  */
 const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   app: string,
@@ -201,9 +201,14 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   if (Option.isNone(deployed)) return;
   const commit = deployed.value;
   const repository = repositoryOf(deps.repositories, app);
-  // A repository that cannot be read already shows as unreachable in the reconcile record.
-  const url = yield* Mirror.remoteUrl(repository).pipe(Effect.option, Effect.map(Option.flatten));
-  if (Option.isNone(url)) {
+  const mirror = yield* deps.mirrorTarget(app).pipe(
+    Effect.match({
+      onFailure: (error): Option.Option<MirrorRead> => Option.some({ _tag: "Unreadable", error }),
+      onSuccess: (found): Option.Option<MirrorRead> =>
+        Option.map(found, (target) => ({ _tag: "Target", ...target })),
+    }),
+  );
+  if (Option.isNone(mirror)) {
     yield* store.removeMirror(target.stage);
     return;
   }
@@ -212,27 +217,50 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
     Option.flatMap(before, (row) => Option.fromNullishOr(row.pushedCommit)),
   );
   if (pushed === commit) return;
-  const what = `commit ${short(commit)} to ${url.value}`;
-  const outcome = yield* deps.mirrorKey(app).pipe(
-    Effect.flatMap((privateKey) =>
-      Mirror.push({ repository, url: url.value, commit, ref: target.ref, privateKey }),
-    ),
-    Effect.match({
-      onSuccess: () => ({
-        pushedCommit: commit,
-        status: "pushed" as const,
-        detail: `pushed ${what}`,
-      }),
-      onFailure: (error) => ({
-        pushedCommit: pushed,
-        status: "failed" as const,
-        detail: `${what}: ${describeFailure(error)} (ops wait ${deps.jobId})`,
-      }),
-    }),
-  );
+  // A failed read says nothing of whether the app has a mirror, so it marks only one on record.
+  if (mirror.value._tag === "Unreadable" && Option.isNone(before)) return;
+  const failed = (what: string, error: { readonly _tag: string; readonly message?: string }) => ({
+    pushedCommit: pushed,
+    status: "failed" as const,
+    detail: `${what}: ${describeFailure(error)} (ops wait ${deps.jobId})`,
+  });
+  const outcome = yield* Match.valueTags(mirror.value, {
+    Unreadable: ({ error }) => Effect.succeed(failed(`commit ${short(commit)}`, error)),
+    Target: ({ url, privateKey }) => {
+      const what = `commit ${short(commit)} to ${url}`;
+      return Option.match(privateKey, {
+        onNone: () =>
+          Effect.succeed(
+            failed(what, {
+              _tag: "MissingDeployKey",
+              message: `no ${Mirror.keyName} at ${Mirror.keyPath(app)}; run ops repo mirror again`,
+            }),
+          ),
+        onSome: (key) =>
+          Mirror.push({ repository, url, commit, ref: target.ref, privateKey: key }).pipe(
+            Effect.match({
+              onSuccess: () => ({
+                pushedCommit: commit,
+                status: "pushed" as const,
+                detail: `pushed ${what}`,
+              }),
+              onFailure: (error) => failed(what, error),
+            }),
+          ),
+      });
+    },
+  });
   yield* store.saveMirror({ stage: target.stage, ...outcome });
   yield* Console.log(`${target.stage}: mirror ${outcome.status}: ${outcome.detail}`);
 });
+
+/** What reading an app's mirror target found, when it found one or could not read it. */
+type MirrorRead =
+  | ({ readonly _tag: "Target" } & Mirror.Target)
+  | {
+      readonly _tag: "Unreadable";
+      readonly error: { readonly _tag: string; readonly message?: string };
+    };
 
 /** Save and print the outcome; returns the saved state for the next step. */
 const note = Effect.fn("Reconcile.note")(function* (

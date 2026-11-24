@@ -430,6 +430,29 @@ describe("Compose", () => {
     }
   });
 
+  it("gives Forgejo its migration login, the Postgres server's address and its tailnet URL", async () => {
+    const cartridge = readCartridge("../platform/forge/cartridge.json");
+    const { constructors, nomadJobCalls } = makeConstructors();
+
+    await Effect.runPromise(compose(expand(cartridge), constructors));
+
+    const forgejo = nomadJobCalls.find((call) => call.id === "forgejo");
+    assert.ok(forgejo);
+    const login = forgejo.props.secrets?.find((secret) => secret._tag === "PostgresCredentials");
+    assert.ok(login && login._tag === "PostgresCredentials");
+    assert.equal(login.credentialPath.endsWith("platform_forge.migration"), true);
+    assert.deepEqual(
+      [login.usernameEnv, login.passwordEnv, login.address?.env],
+      ["FORGEJO__database__USER", "FORGEJO__database__PASSWD", "FORGEJO__database__HOST"],
+    );
+    assert.ok(login.address?.server);
+    assert.deepEqual(
+      forgejo.props.environment.find((entry) => entry.name === "FORGEJO__server__ROOT_URL"),
+      // The fake Tailscale Serve resource's URL: the job learns its own tailnet address.
+      { name: "FORGEJO__server__ROOT_URL", value: "https://cynic.tail.example:9000" },
+    );
+  });
+
   it("resolves otel-collector connection to openobserve resource id", async () => {
     const cartridge = readCartridge("../platform/observability/cartridge.json");
     const resources = expand(cartridge);

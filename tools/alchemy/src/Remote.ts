@@ -31,7 +31,6 @@ import { type Rpc, RpcClient, type RpcClientError, RpcGroup } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Exec from "./Exec.ts";
 import * as Git from "./Git.ts";
-import { production, repositoryOf } from "./queue/Paths.ts";
 import { type Connection, protocolOver } from "./RpcConnection.ts";
 import * as Secrets from "./SecretOperations.ts";
 import * as Signoffs from "./SignoffOperations.ts";
@@ -87,42 +86,27 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       );
     });
 
-    /** The ssh URL of `app`'s bare repository on the host, which may not exist yet. */
+    /** The ssh URL of `app`'s repository in Forgejo; refused when it has none. */
     const repositoryUrl = Effect.fn("Remote.repositoryUrl")(function* (app: string) {
-      return `${yield* site.host}:${repositoryOf(production.repositories, app)}`;
+      return yield* ask(yield* site.host, Repository.RepositoryUrl, { app }, (client, sent) =>
+        client("repository-url", sent),
+      );
     });
 
     /**
-     * Make `app`'s bare repository on the host unless it has one, as the operator, and return
-     * the URL to push to.
+     * Make `app`'s repository in Forgejo unless it has one: whether it made one, and the ssh
+     * URL to push to.
      */
     const createRepository = Effect.fn("Remote.createRepository")(function* (app: string) {
-      const created = yield* ask(
-        yield* site.host,
-        Repository.CreateRepository,
-        { app },
-        (client, sent) => client("create-repository", sent),
+      return yield* ask(yield* site.host, Repository.CreateRepository, { app }, (client, sent) =>
+        client("create-repository", sent),
       );
-      return { created, url: yield* repositoryUrl(app) };
     });
 
-    /** Delete `app`'s bare repository on the host as the operator; whether there was one. */
+    /** Delete `app`'s repository in Forgejo; whether there was one. */
     const deleteRepository = Effect.fn("Remote.deleteRepository")(function* (app: string) {
       return yield* ask(yield* site.host, Repository.DeleteRepository, { app }, (client, sent) =>
         client("delete-repository", sent),
-      );
-    });
-
-    /**
-     * Point `app`'s bare repository on the host at its GitHub repository, as the operator.
-     * Reconcile mirrors an app whose repository has the mirror remote.
-     */
-    const setMirrorRemote = Effect.fn("Remote.setMirrorRemote")(function* (
-      app: string,
-      url: string,
-    ) {
-      yield* ask(yield* site.host, Repository.SetMirrorRemote, { app, url }, (client, sent) =>
-        client("set-mirror-remote", sent),
       );
     });
 
@@ -267,7 +251,6 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       repositoryUrl,
       createRepository,
       deleteRepository,
-      setMirrorRemote,
       dash,
       logs,
       setSecret,

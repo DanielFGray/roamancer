@@ -46,7 +46,7 @@ beside it.
 
 Releases:
 
-- `ops repo create` makes an app's repository on the control host. A push to its `main` releases
+- `ops repo create` makes an app's repository in Forgejo (`platform-forge`). A push to its `main` releases
   the pushed tree once its checks have a signoff and its current migrations contain no SQL. The
   image is pinned by digest, and the plan runs before the deploy.
 - Each deployment is recorded. `ops rollback <app> <n>` deploys an earlier one again, image and
@@ -208,9 +208,12 @@ Set `OPS_HOST` to use a control host other than `cluster.server`.
    [Nomad access control](nixos/cynic/nomad-acl-operations.md), and
    [OpenBao](nixos/cynic/openbao-operations.md). Then [set up backups](nixos/backup-operations.md).
 3. Apply later host changes with `ops rebuild [host]`.
-4. Deploy the platform cartridges (`platform-data`, `platform-ingress`, and others) with
-   `ops deploy --stage <name>`.
-5. In an app repository, run `ops repo create` and `ops signoff`, then `git push <host> main`.
+4. Deploy the platform cartridges (`platform-data`, `platform-ingress`, `platform-forge`, and
+   others) with `ops deploy --stage <name>`.
+5. In Forgejo, make the admin account, the `apps` organization and a token with
+   `write:organization` and `write:repository`, and add your ssh key. Store the token with
+   `ops repo token`.
+6. In an app repository, run `ops repo create` and `ops signoff`, then `git push <host> main`.
 
 Put `tools/alchemy/scripts` on your `PATH` to run `ops`. The full command list, and how cartridges,
 secrets, and staged releases work, is in [tools/alchemy/README.md](tools/alchemy/README.md).

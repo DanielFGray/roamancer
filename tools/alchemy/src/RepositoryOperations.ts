@@ -1,59 +1,75 @@
 /**
- * The apps' bare repositories (Repositories.ts), as operator operations: the operator owns the
- * repositories folder, so `alchemy-runner operator` makes, deletes and configures them.
+ * The apps' repositories in Forgejo (Forge.ts), as direct operations: the front end calls
+ * Forgejo's API with the operator's Forgejo token, which the `ops login` token reads.
  */
-import { Effect, Schema as S } from "effect";
+import { Effect, Option, Schema as S } from "effect";
 import { Rpc } from "effect/rpc";
-import * as Mirror from "./Mirror.ts";
+import { Forge } from "./Forge.ts";
 import * as Operation from "./Operation.ts";
-import { production } from "./queue/Paths.ts";
-import * as Repositories from "./Repositories.ts";
 
-/** Make an app's bare repository unless it has one; answers whether it made one. */
-export const CreateRepository = Operation.operator(
+/** Make an app's repository unless it has one; whether it made one, and its ssh URL. */
+export const CreateRepository = Operation.direct(
   Rpc.make("create-repository", {
     payload: { app: S.NonEmptyString },
-    success: S.Boolean,
+    success: S.Struct({ created: S.Boolean, url: S.String }),
     error: Operation.Refused,
   }),
   {
-    summary: "Make an app's bare repository, so reconcile releases its pushes to main",
+    summary: "Make an app's repository in Forgejo, so reconcile releases its pushes to main",
     serve: (group) =>
       group.toLayerHandler("create-repository", ({ app }) =>
-        Repositories.create(production.repositories, app).pipe(Effect.mapError(Operation.refuse)),
+        Effect.gen(function* () {
+          return yield* (yield* Forge).createRepository(app);
+        }).pipe(Effect.mapError(Operation.refuse)),
       ),
   },
 );
 
-/** Delete an app's bare repository; answers whether there was one. */
-export const DeleteRepository = Operation.operator(
+/** The ssh URL of an app's repository; refused when it has none. */
+export const RepositoryUrl = Operation.direct(
+  Rpc.make("repository-url", {
+    payload: { app: S.NonEmptyString },
+    success: S.String,
+    error: Operation.Refused,
+  }),
+  {
+    summary: "Answer the ssh URL of an app's repository in Forgejo",
+    serve: (group) =>
+      group.toLayerHandler("repository-url", ({ app }) =>
+        Effect.gen(function* () {
+          return yield* (yield* Forge).repositoryUrl(app);
+        }).pipe(
+          Effect.mapError(Operation.refuse),
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new Operation.Refused({
+                    message: `${app} has no repository in Forgejo; run ops repo create`,
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        ),
+      ),
+  },
+);
+
+/** Delete an app's repository; whether there was one. */
+export const DeleteRepository = Operation.direct(
   Rpc.make("delete-repository", {
     payload: { app: S.NonEmptyString },
     success: S.Boolean,
     error: Operation.Refused,
   }),
   {
-    summary: "Delete an app's bare repository, so reconcile stops releasing the app",
+    summary: "Delete an app's repository in Forgejo, so reconcile stops releasing the app",
     serve: (group) =>
       group.toLayerHandler("delete-repository", ({ app }) =>
-        Repositories.remove(production.repositories, app).pipe(Effect.mapError(Operation.refuse)),
-      ),
-  },
-);
-
-/** Point an app's bare repository's mirror remote at `url`. */
-export const SetMirrorRemote = Operation.operator(
-  Rpc.make("set-mirror-remote", {
-    payload: { app: S.NonEmptyString, url: S.NonEmptyString },
-    error: Operation.Refused,
-  }),
-  {
-    summary: "Point an app's repository at its GitHub repository, which reconcile mirrors to",
-    serve: (group) =>
-      group.toLayerHandler("set-mirror-remote", ({ app, url }) =>
-        Repositories.setRemoteUrl(production.repositories, app, Mirror.remoteName, url).pipe(
-          Effect.mapError(Operation.refuse),
-        ),
+        Effect.gen(function* () {
+          return yield* (yield* Forge).deleteRepository(app);
+        }).pipe(Effect.mapError(Operation.refuse)),
       ),
   },
 );

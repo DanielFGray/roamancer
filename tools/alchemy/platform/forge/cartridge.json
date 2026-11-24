@@ -1,0 +1,82 @@
+{
+  "apiVersion": "roamancer/v2",
+  "name": "platform-forge",
+  "postgres": [
+    {
+      "database": "platform_forge",
+      "extensions": [],
+      "shadow": false
+    }
+  ],
+  "services": [
+    {
+      "name": "forgejo",
+      "image": "codeberg.org/forgejo/forgejo:17.0.2-rootless",
+      "hostPort": 3000,
+      "containerPort": 3000,
+      "healthCheck": {
+        "type": "http",
+        "path": "/api/healthz"
+      },
+      "cpu": 500,
+      "memoryMB": 512,
+      "networkMode": "host",
+      "storage": {
+        "volume": "forgejo-data",
+        "mountPath": "/var/lib/gitea"
+      },
+      "command": "sh",
+      "args": [
+        "-ec",
+        "domain=$(printf '%s' \"$FORGEJO__server__ROOT_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$domain\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
+      ],
+      "environment": [
+        { "name": "FORGEJO__server__ROOT_URL", "route": "forgejo" },
+        { "name": "FORGEJO__server__HTTP_PORT", "value": "3000" },
+        { "name": "FORGEJO__server__START_SSH_SERVER", "value": "true" },
+        { "name": "FORGEJO__server__SSH_PORT", "value": "2222" },
+        { "name": "FORGEJO__server__SSH_LISTEN_PORT", "value": "2222" },
+        { "name": "FORGEJO__server__LFS_START_SERVER", "value": "false" },
+        { "name": "FORGEJO__database__DB_TYPE", "value": "postgres" },
+        { "name": "FORGEJO__database__NAME", "value": "platform_forge" },
+        { "name": "FORGEJO__database__SSL_MODE", "value": "disable" },
+        { "name": "FORGEJO__security__INSTALL_LOCK", "value": "true" },
+        { "name": "FORGEJO__service__DISABLE_REGISTRATION", "value": "true" },
+        { "name": "FORGEJO__service__REQUIRE_SIGNIN_VIEW", "value": "true" },
+        { "name": "FORGEJO__repository__DEFAULT_BRANCH", "value": "main" },
+        { "name": "FORGEJO__repository__ROOT", "value": "/var/lib/gitea/repositories" },
+        { "name": "FORGEJO__actions__ENABLED", "value": "false" },
+        { "name": "FORGEJO__mailer__ENABLED", "value": "false" },
+        { "name": "FORGEJO__log__MODE", "value": "console" }
+      ],
+      "connections": [],
+      "secrets": [
+        {
+          "_tag": "PostgresCredentials",
+          "database": "platform_forge",
+          "login": "migration",
+          "usernameEnv": "FORGEJO__database__USER",
+          "passwordEnv": "FORGEJO__database__PASSWD",
+          "addressEnv": "FORGEJO__database__HOST"
+        },
+        {
+          "_tag": "GeneratedSecret",
+          "key": "secret_key",
+          "env": "FORGEJO__security__SECRET_KEY",
+          "bytes": 32
+        },
+        {
+          "_tag": "GeneratedSecret",
+          "key": "internal_token",
+          "env": "FORGEJO__security__INTERNAL_TOKEN",
+          "bytes": 32
+        }
+      ],
+      "routes": [
+        {
+          "access": "tailnet"
+        }
+      ]
+    }
+  ]
+}
