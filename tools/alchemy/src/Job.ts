@@ -155,7 +155,9 @@ export const PostgresCredentialsDeclaration = S.TaggedStruct("PostgresCredential
 }).check(atLeastOneEnvironmentVariable);
 /**
  * A random value the platform makes on the first deploy and keeps in OpenBao at
- * `secret/data/<app>/generated`, for a key such as a session signing secret. The value is the hex
+ * `secret/data/<app>/generated` (a platform cartridge's at
+ * `platform/data/stages/<stage>/generated`; GeneratedSecret.ts `generatedSecretPath`), for a key
+ * such as a session signing secret. The value is the hex
  * text of `bytes` random bytes, so it has twice as many characters.
  */
 export const GeneratedSecretDeclaration = S.TaggedStruct("GeneratedSecret", {

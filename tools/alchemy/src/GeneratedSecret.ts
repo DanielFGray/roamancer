@@ -16,6 +16,7 @@ import * as S from "effect/Schema";
 import { GeneratedBytes, SecretKey, SecretPath } from "./Job.ts";
 import { OpenBao } from "./OpenBao.ts";
 import { OperationJournal } from "./OperationJournal.ts";
+import { isPlatformStage, platformMount } from "./Workload.ts";
 
 export const GeneratedSecretProps = S.Struct({
   path: SecretPath,
@@ -34,8 +35,16 @@ export const GeneratedSecret = Alchemy.Resource<GeneratedSecret>("Generated.Secr
 /** The size of a server's admin password. */
 export const adminPasswordBytes = 32;
 
-/** Where an app's generated secrets live, apart from the keys an operator sets at `secret/data/<app>`. */
-export const generatedSecretPath = (app: string) => `secret/data/${app}/generated`;
+/**
+ * Where a cartridge's generated secrets live: where its jobs' workload role reads (Workload.ts
+ * `workloadRole`). An app's sit beside the keys an operator sets at `secret/data/<app>`, and its staged
+ * copy reads the live app's. A platform cartridge has no staged copy, and its role reads only the
+ * platform mount, so its secrets sit with its stage's other credentials.
+ */
+export const generatedSecretPath = (app: string) =>
+  isPlatformStage(app)
+    ? `${platformMount}/data/stages/${app}/generated`
+    : `secret/data/${app}/generated`;
 
 const provision = Effect.fn("GeneratedSecret.provision")(function* (input: {
   readonly id: string;

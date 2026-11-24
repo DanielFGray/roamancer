@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { Effect, Redacted } from "effect";
+import { generatedSecretPath } from "./GeneratedSecret.ts";
 import { AccessDrift, OpenBao } from "./OpenBao.ts";
 import { devOpenBao } from "./testing/devOpenBao.ts";
 import { appRole, platformRole, workloadAuthMount } from "./Workload.ts";
@@ -144,6 +145,23 @@ describe("workload access against OpenBao", () => {
     await assertReach(token, {
       read: ["platform/data/servers/postgres", "platform/data/stages/platform-data/valkey"],
       deny: ["platform/data/servers/valkey", "secret/data/platform-data", "secret/data/foo"],
+    });
+  });
+
+  it("lets each job read the generated secrets of its own cartridge, and no other's", async () => {
+    const forge = await login(platformRole, {
+      job: "forgejo",
+      app: "platform-forge",
+      stage: "platform-forge",
+    });
+    await assertReach(forge, {
+      read: [generatedSecretPath("platform-forge")],
+      deny: [generatedSecretPath("platform-data"), generatedSecretPath("foo")],
+    });
+    const app = await login(appRole, { job: "foo", app: "foo", stage: "foo" });
+    await assertReach(app, {
+      read: [generatedSecretPath("foo")],
+      deny: [generatedSecretPath("foo-bar"), generatedSecretPath("platform-forge")],
     });
   });
 
