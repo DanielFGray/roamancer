@@ -29,6 +29,10 @@ Reconcile never deploys it. So a broken Forgejo stops app releases but not its o
 - `SECRET_KEY` and `INTERNAL_TOKEN` are generated secrets in OpenBao. Forgejo makes its JWT and
   ssh host keys in its volume, which the nightly backup holds.
 - Registration, mail and Actions are off, and every page needs a login.
+- Every tailnet route is a port of one host name, and a browser sends a host's cookies to every
+  port. Forgejo's default cookie names (`session`, `persistent`) are names other apps use, so a
+  login failed on another app's `session` cookie. The cartridge names them `forgejo_session`
+  and `forgejo_persistent`. The tailnet apps still receive each other's cookies.
 
 ### Reconcile reads the repositories in Forgejo's volume
 

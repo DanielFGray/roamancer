@@ -43,6 +43,8 @@
         { "name": "FORGEJO__security__INSTALL_LOCK", "value": "true" },
         { "name": "FORGEJO__service__DISABLE_REGISTRATION", "value": "true" },
         { "name": "FORGEJO__service__REQUIRE_SIGNIN_VIEW", "value": "true" },
+        { "name": "FORGEJO__session__COOKIE_NAME", "value": "forgejo_session" },
+        { "name": "FORGEJO__security__COOKIE_REMEMBER_NAME", "value": "forgejo_persistent" },
         { "name": "FORGEJO__repository__DEFAULT_BRANCH", "value": "main" },
         { "name": "FORGEJO__repository__ROOT", "value": "/var/lib/gitea/repositories" },
         { "name": "FORGEJO__actions__ENABLED", "value": "false" },
