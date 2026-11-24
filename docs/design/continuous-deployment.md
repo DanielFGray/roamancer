@@ -20,7 +20,7 @@ Reconcile releases `main` when its tree differs from the last tree that reconcil
 - A build or deploy that fails is not tried again on each timer run. The next push tries again, or `ops reconcile <app>`, which releases the same tree again when the failure came from outside the tree, such as a full disk. A retry still needs the signoff and a valid token. The queue keeps a retry job apart from the timer's job for the same app, because a retry merged into a timer job would skip the tried tree.
 - A tree without a signoff, or a run without a valid token, is not a try. Reconcile releases that tree when the signoff or the login arrives.
 
-An app with no repository on the control host is never released: a push to `main` there is the only release.
+An app with no repository in Forgejo is never released: a push to `main` there is the only release.
 
 ### Stage: `develop` deploys the staged copy
 

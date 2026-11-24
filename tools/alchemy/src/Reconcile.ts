@@ -147,7 +147,7 @@ export const reconcileStage = Effect.fn("Reconcile.reconcileStage")(function* (
   const app = Option.getOrElse(base, () => stage);
   if (!(yield* Repositories.has(deps.repositories, app))) {
     return yield* new JobCommandError({
-      message: `'${app}' has no repository on the control host; run \`ops repo create\` in its checkout`,
+      message: `'${app}' has no repository in Forgejo; run \`ops repo create\` in its checkout`,
     });
   }
   const [live, staged] = targets(app);
