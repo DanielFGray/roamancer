@@ -189,6 +189,7 @@ export type ManagedEnvKey =
       readonly login: "api" | "migration";
     }
   | { readonly kind: "databaseName"; readonly env: string; readonly database: string }
+  | { readonly kind: "address"; readonly env: string }
   | {
       readonly kind: "databaseRole";
       readonly env: string;
@@ -230,6 +231,9 @@ export const managedEnvKeys = (cartridge: DevDbCartridge): ReadonlyArray<Managed
       const { login } = secret;
       if (secret.urlEnv !== undefined) {
         byEnv.set(secret.urlEnv, { kind: "url", env: secret.urlEnv, database, login });
+      }
+      if (secret.addressEnv !== undefined) {
+        byEnv.set(secret.addressEnv, { kind: "address", env: secret.addressEnv });
       }
       if (secret.usernameEnv !== undefined) {
         byEnv.set(secret.usernameEnv, {
@@ -287,6 +291,10 @@ export const managedEnvValues = (
     }
     if (key.kind === "databaseRole") {
       values[key.env] = postgresRoles(key.database)[key.role];
+      continue;
+    }
+    if (key.kind === "address") {
+      values[key.env] = `${devPostgresHost}:${devPostgresPort}`;
       continue;
     }
     const role = postgresLoginRole(key.database, key.login);

@@ -363,6 +363,10 @@ const resolveSecrets = (secrets: ReadonlyArray<ExpandedSecretReference>, state: 
                     server: database.resource.server,
                     database: database.resource.name,
                   },
+            address:
+              value.address === undefined
+                ? undefined
+                : { env: value.address.env, server: database.resource.server },
           }),
         ),
       ),

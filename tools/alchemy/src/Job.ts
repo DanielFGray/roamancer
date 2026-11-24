@@ -70,12 +70,15 @@ const PostgresUrlReference = S.Struct({
   server: ResourceName,
   database: DatabaseIdentifier,
 });
+// The server's `host:port`, for software that takes the address apart from the login.
+const PostgresAddressReference = S.Struct({ env: EnvironmentVariable, server: ResourceName });
 const PostgresCredentialsReference = S.TaggedStruct("PostgresCredentials", {
   role: ResourceName,
   credentialPath: DatabaseCredentialPath,
   usernameEnv: S.optionalKey(EnvironmentVariable),
   passwordEnv: S.optionalKey(EnvironmentVariable),
   url: S.optionalKey(PostgresUrlReference),
+  address: S.optionalKey(PostgresAddressReference),
 });
 const ValkeyUrlReference = S.Struct({
   env: EnvironmentVariable,
@@ -106,8 +109,11 @@ export const SecretReference = S.Union([
 export type SecretReference = typeof SecretReference.Type;
 
 const atLeastOneEnvironmentVariable = S.makeFilter(
-  (value: { usernameEnv?: string; passwordEnv?: string; urlEnv?: string }) =>
-    value.usernameEnv === undefined && value.passwordEnv === undefined && value.urlEnv === undefined
+  (value: { usernameEnv?: string; passwordEnv?: string; urlEnv?: string; addressEnv?: string }) =>
+    value.usernameEnv === undefined &&
+    value.passwordEnv === undefined &&
+    value.urlEnv === undefined &&
+    value.addressEnv === undefined
       ? "at least one environment variable is required"
       : undefined,
 );
@@ -144,6 +150,8 @@ export const PostgresCredentialsDeclaration = S.TaggedStruct("PostgresCredential
   usernameEnv: S.optionalKey(EnvironmentVariable),
   passwordEnv: S.optionalKey(EnvironmentVariable),
   urlEnv: S.optionalKey(EnvironmentVariable),
+  /** The server's `host:port`, for software that takes the address apart from the login. */
+  addressEnv: S.optionalKey(EnvironmentVariable),
 }).check(atLeastOneEnvironmentVariable);
 /**
  * A random value the platform makes on the first deploy and keeps in OpenBao at
@@ -264,6 +272,7 @@ export const ExpandedPostgresCredentials = S.TaggedStruct("PostgresCredentials",
   usernameEnv: S.optionalKey(EnvironmentVariable),
   passwordEnv: S.optionalKey(EnvironmentVariable),
   url: S.optionalKey(S.Struct({ env: EnvironmentVariable })),
+  address: S.optionalKey(S.Struct({ env: EnvironmentVariable })),
 });
 export const ExpandedValkeyCredentials = S.TaggedStruct("ValkeyCredentials", {
   access: S.String.check(S.isPattern(/^[a-z][a-z0-9_]{0,39}$/)),
@@ -410,6 +419,12 @@ const postgresUrlLines = (url: typeof PostgresUrlReference.Type) => [
   "{{- end }}",
 ];
 
+const postgresAddressLines = (address: typeof PostgresAddressReference.Type) => [
+  '{{- range nomadService "' + address.server + '" }}',
+  address.env + '={{ printf "%s:%d" .Address .Port | toJSON }}' + lineEnd,
+  "{{- end }}",
+];
+
 // ValkeyAccess and the admin credential hex-encode their passwords, so the URL needs no escaping.
 const valkeyUrlLines = (url: typeof ValkeyUrlReference.Type) => [
   "{{- $username := .Data.username }}",
@@ -465,6 +480,7 @@ const toSecretTemplate = (secrets: ReadonlyArray<SecretReference>) => ({
               ? []
               : [value.passwordEnv + "={{ .Data.password | toJSON }}" + lineEnd]),
             ...(value.url === undefined ? [] : postgresUrlLines(value.url)),
+            ...(value.address === undefined ? [] : postgresAddressLines(value.address)),
             "{{- end }}",
           ].join("\n"),
         ),

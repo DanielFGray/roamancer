@@ -210,4 +210,25 @@ describe("database environment entries", () => {
       [undefined, "giglist_dev", "giglist_dev_owner", "giglist_dev_visitor"],
     );
   });
+
+  it("gives an addressEnv the workstation cluster's host:port", () => {
+    const withAddress = S.decodeUnknownSync(DevDbCartridge)({
+      name: "giglist",
+      postgres: [{ database: "giglist" }],
+      services: [
+        {
+          secrets: [
+            {
+              _tag: "PostgresCredentials",
+              database: "giglist",
+              login: "migration",
+              addressEnv: "DATABASE_ADDRESS",
+            },
+          ],
+        },
+      ],
+    });
+    const values = managedEnvValues(managedEnvKeys(withAddress), () => "pw");
+    assert.equal(values.DATABASE_ADDRESS, "127.0.0.1:5417");
+  });
 });

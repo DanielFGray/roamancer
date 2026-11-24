@@ -317,6 +317,38 @@ describe("Nomad workload rendering", () => {
     );
   });
 
+  it("gives the PostgreSQL server's host:port to software that takes it apart from the login", () => {
+    const job = S.decodeUnknownSync(Job)({
+      workload,
+      name: "proof-app",
+      image: "registry.example.test/proof-app:trial",
+      hostPort: "dynamic",
+      containerPort: 8080,
+      cpu: 250,
+      memoryMB: 256,
+      networkMode: "bridge",
+      environment: [],
+      connections: [],
+      secrets: [
+        {
+          _tag: "PostgresCredentials",
+          role: "alchemy-proof-app-database",
+          credentialPath: "database/creds/alchemy-proof-app-database",
+          usernameEnv: "PGUSER",
+          address: { env: "PGADDRESS", server: "shared-postgres" },
+        },
+      ],
+    });
+
+    const template = toJobSpec(job, "ProofStack/app").TaskGroups[0].Tasks[0].Templates[0]
+      .EmbeddedTmpl;
+
+    assert.match(
+      template,
+      /\{\{- range nomadService "shared-postgres" \}\}\nPGADDRESS=\{\{ printf "%s:%d" \.Address \.Port \| toJSON \}\}/,
+    );
+  });
+
   it("assembles a Valkey URL from the ACL credential and the server address", () => {
     const job = S.decodeUnknownSync(Job)({
       workload,

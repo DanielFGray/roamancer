@@ -427,6 +427,7 @@ const mapSecret = (
       usernameEnv: secret.usernameEnv,
       passwordEnv: secret.passwordEnv,
       url: secret.urlEnv === undefined ? undefined : { env: secret.urlEnv },
+      address: secret.addressEnv === undefined ? undefined : { env: secret.addressEnv },
     };
     return result;
   }
