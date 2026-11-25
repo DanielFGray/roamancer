@@ -83,8 +83,9 @@ export const readHead = Effect.fn("Reconcile.readHead")(function* (
     Exec.output("git", ["-C", repository, ...args]).pipe(Effect.map((text) => text.trim()));
   // show-ref --exists exits 2 only for a missing ref, and 1 when git cannot read it, such as a
   // ref file the runner may not read. for-each-ref skips such a ref with exit 0, which read as
-  // "no branch".
-  const exists = yield* Exec.exitCode("git", ["-C", repository, "show-ref", "--exists", ref]);
+  // "no branch". Its output is discarded: it prints "reference does not exist" for a missing
+  // branch, which is no error here.
+  const exists = yield* Exec.status("git", ["-C", repository, "show-ref", "--exists", ref]);
   if (exists === 2) return Option.none<{ commit: string; tree: string }>();
   if (exists !== 0) {
     return yield* new Exec.OpsError({

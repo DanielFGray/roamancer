@@ -76,17 +76,20 @@ export const output = Effect.fn("Exec.output")(function* (
   return text;
 }, Effect.scoped);
 
-/** Whether a program exits 0, with its output discarded. */
-export const succeeds = Effect.fn("Exec.succeeds")(function* (
+/** A program's exit code, with its output discarded. */
+export const status = Effect.fn("Exec.status")(function* (
   command: string,
   args: ReadonlyArray<string>,
 ) {
   const spawner = yield* ChildProcessSpawner;
-  const code = yield* spawner
+  return yield* spawner
     .exitCode(ChildProcess.make(command, args, { stdout: "ignore", stderr: "ignore" }))
     .pipe(Effect.mapError(couldNotStart(command)));
-  return code === 0;
 });
+
+/** Whether a program exits 0, with its output discarded. */
+export const succeeds = (command: string, args: ReadonlyArray<string>) =>
+  Effect.map(status(command, args), (code) => code === 0);
 
 /** Quote one word for the remote shell that `ssh` hands its command line to. */
 export const quote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
