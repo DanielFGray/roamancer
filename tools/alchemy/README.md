@@ -355,6 +355,8 @@ The cartridge's `alerts` entry names the same server, account and token, plus we
 - OpenObserve refuses a rule whose stream holds no data yet, so deploy the job that feeds a new stream first.
 - OpenObserve lets two alerts share a name. Each deploy keeps one alert of the rule's name and deletes the others, so a failed run cannot leave a copy that posts twice. A plan compares each alert's fields with its rule and shows a hand edit as an update.
 
+platform-observability posts its alerts to Tavern's Bots channel as barkeep's bot. barkeep ignores messages from bots, its own included, so a post starts no agent turn; an @mention on an alert does. Store barkeep's token with `sed -n 's/^BARKEEP_TAVERN_TOKEN=//p' ~/.config/barkeep/prod.env | scripts/ops secret set bot_token platform/observability`; a plan fails while the key is unset. A new barkeep token needs the same command again: until then every alert post is refused, and a plan shows the destination as an update. The rules: a job whose restart count rose by 2 or more in 15 minutes, a new failed allocation, 20 or more ERROR log lines from one service in 5 minutes (only apps that send OTLP logs), and a Traefik service whose p95 over 10 minutes is above 2 seconds. Each posts at most once per 30 minutes.
+
 ## Current limits
 
 The pinned runtime package and testground image build successfully. On 2026-10-20, a fresh disposable VM booted an earlier host-owned staged controller (since removed), deployed a sample ReleaseSet as the `alchemy` account, and reconciled both routes after reboot with a final plan reporting no changes. Traefik follows a moved allocation from its Nomad tags, so no long-running watcher is needed. The control host now installs `alchemy-runner` from the root flake.

@@ -20,12 +20,24 @@ const observability = () =>
   );
 
 describe("platform observability cartridge", () => {
-  it("loads, and declares OpenObserve before the collector that sends to it", async () => {
+  it("loads, and declares OpenObserve before the collector that sends to it and its alerts", async () => {
     const resources = expand(await observability());
     assert.deepEqual(
-      resources.map((resource) => ("service" in resource ? resource.service.name : resource._tag)),
-      ["TailscaleServe", "openobserve", "otel-collector"],
+      resources
+        .map((resource) => ("service" in resource ? resource.service.name : resource._tag))
+        .slice(0, 4),
+      ["TailscaleServe", "openobserve", "otel-collector", "OpenObserveDestination"],
     );
+  });
+
+  it("sends each alert as a Tavern message whose body is JSON", async () => {
+    const { alerts } = await observability();
+    assert.ok(alerts);
+    for (const destination of alerts.destinations) {
+      // OpenObserve fills in each {variable}; plain text stands in for the values here.
+      const filled = destination.body.replace(/\{[a-z_]+\}/g, "value");
+      assert.deepEqual(JSON.parse(filled), { message: { body: JSON.parse(filled).message.body } });
+    }
   });
 
   it("reads each dashboard file as an OpenObserve dashboard", async () => {
@@ -131,6 +143,13 @@ describe("platform observability cartridge", () => {
       "platform/data/stages/platform-observability/openobserve",
     );
     assert.deepEqual(keys, ["root_password", "automation_token"]);
+  });
+
+  it("lists the Tavern bot token among the keys `ops secret set` accepts", async () => {
+    const keys = kvKeys(await observability()).get(
+      "platform/data/stages/platform-observability/tavern",
+    );
+    assert.deepEqual(keys, ["bot_token"]);
   });
 });
 

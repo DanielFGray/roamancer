@@ -104,5 +104,100 @@
       "platform/observability/dashboards/nomad.json",
       "platform/observability/dashboards/feedback.json"
     ]
+  },
+  "alerts": {
+    "server": "openobserve",
+    "username": "automation.default@sa.internal",
+    "token": {
+      "path": "platform/data/stages/platform-observability/openobserve",
+      "key": "automation_token"
+    },
+    "destinations": [
+      {
+        "name": "tavern_bots",
+        "url": "https://tavern.danielfgray.com/api/v1/channels/914052bd-e6d3-40f1-a058-1e434fce5721/messages",
+        "token": {
+          "path": "platform/data/stages/platform-observability/tavern",
+          "key": "bot_token"
+        },
+        "body": "{\"message\":{\"body\":\"[{alert_status}] {alert_name}: {rows}\"}}"
+      }
+    ],
+    "rules": [
+      {
+        "destination": "tavern_bots",
+        "every": 1,
+        "period": 5,
+        "silence": 30,
+        "name": "restart_loop",
+        "description": "A job restarted 3 or more times in 15 minutes",
+        "stream": {
+          "type": "metrics",
+          "name": "nomad_client_allocs_restart"
+        },
+        "query": {
+          "_tag": "PromQL",
+          "promql": "round(sum by (exported_job) (increase(nomad_client_allocs_restart[15m])))",
+          "operator": ">=",
+          "value": 2
+        },
+        "row": "{exported_job}: restart count rose by {value} in 15 min"
+      },
+      {
+        "destination": "tavern_bots",
+        "every": 1,
+        "period": 5,
+        "silence": 30,
+        "name": "failed_allocation",
+        "description": "A job has a new failed allocation",
+        "stream": {
+          "type": "metrics",
+          "name": "nomad_nomad_job_summary_failed"
+        },
+        "query": {
+          "_tag": "PromQL",
+          "promql": "max by (exported_job) (delta(nomad_nomad_job_summary_failed[10m]))",
+          "operator": ">",
+          "value": 0.5
+        },
+        "row": "{exported_job}: a new failed allocation"
+      },
+      {
+        "destination": "tavern_bots",
+        "every": 1,
+        "period": 5,
+        "silence": 30,
+        "name": "error_spike",
+        "description": "A service logged 20 or more ERROR lines in 5 minutes",
+        "stream": {
+          "type": "logs",
+          "name": "default"
+        },
+        "query": {
+          "_tag": "Sql",
+          "sql": "SELECT service_name, count(*) AS errors FROM \"default\" WHERE severity_number >= 17 GROUP BY service_name HAVING count(*) >= 20 ORDER BY errors DESC LIMIT 20"
+        },
+        "row": "{service_name}: {errors} ERROR lines in 5 min"
+      },
+      {
+        "destination": "tavern_bots",
+        "every": 1,
+        "period": 5,
+        "silence": 30,
+        "name": "slow_p95",
+        "description": "A service answered with a p95 over 2 seconds across 10 minutes",
+        "stream": {
+          "type": "metrics",
+          "name": "traefik_service_request_duration_seconds_bucket"
+        },
+        "query": {
+          "_tag": "PromQL",
+          "promql": "histogram_quantile(0.95, sum by (service, le) (rate(traefik_service_request_duration_seconds_bucket[10m])))",
+          "operator": ">",
+          "value": 2
+        },
+        "row": "{service}: p95 {value} s over 10 min"
+      }
+    ]
   }
 }
