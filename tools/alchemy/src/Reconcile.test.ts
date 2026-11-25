@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, type FileSystem, Layer, Option } from "effect";
+import { Effect, type FileSystem, Layer, Option, Result } from "effect";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
 import * as Cartridge from "./Cartridge.ts";
@@ -119,6 +119,24 @@ describe("reading main", () => {
       assert.deepEqual(await head(repo.repo), first);
       const second = repo.push("two", { "a.txt": "2" });
       assert.deepEqual(await head(repo.repo), second);
+    } finally {
+      rmSync(repo.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("reading a ref git cannot read", () => {
+  it("fails instead of reading no branch", async () => {
+    const repo = origin();
+    try {
+      repo.push("one", { "a.txt": "1" });
+      const refFile = `${repo.repo}/refs/heads/main`;
+      chmodSync(refFile, 0o000);
+      const read = await Effect.runPromise(
+        readHead(repo.repo, liveRef).pipe(Effect.provide(runtime), Effect.result),
+      );
+      chmodSync(refFile, 0o644);
+      assert.ok(Result.isFailure(read), "an unreadable main is an error, not a missing branch");
     } finally {
       rmSync(repo.root, { recursive: true, force: true });
     }

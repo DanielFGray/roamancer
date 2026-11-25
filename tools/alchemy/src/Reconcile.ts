@@ -70,7 +70,8 @@ export const decide = (input: {
 
 /**
  * The commit and tree at the head of `ref` in the bare repository `repository`, or none when
- * it has no such branch. Fails when the repository cannot be read. Forgejo owns the
+ * it has no such branch. Fails when the repository or the ref cannot be read, or the ref names
+ * no commit. Forgejo owns the
  * repository and the runner reads it; the host's git config lists the folder in
  * `safe.directory`, without which git refuses a repository another user owns.
  */
@@ -80,14 +81,17 @@ export const readHead = Effect.fn("Reconcile.readHead")(function* (
 ) {
   const git = (...args: ReadonlyArray<string>) =>
     Exec.output("git", ["-C", repository, ...args]).pipe(Effect.map((text) => text.trim()));
-  // A for-each-ref pattern also matches refs below it, such as refs/heads/main/x, so the
-  // listing is filtered to the exact name.
-  const listing = yield* git("for-each-ref", "--format=%(refname) %(objectname)", ref);
-  const commit = listing
-    .split("\n")
-    .map((line) => line.split(" "))
-    .find(([name]) => name === ref)?.[1];
-  if (commit === undefined) return Option.none<{ commit: string; tree: string }>();
+  // show-ref --exists exits 2 only for a missing ref, and 1 when git cannot read it, such as a
+  // ref file the runner may not read. for-each-ref skips such a ref with exit 0, which read as
+  // "no branch".
+  const exists = yield* Exec.exitCode("git", ["-C", repository, "show-ref", "--exists", ref]);
+  if (exists === 2) return Option.none<{ commit: string; tree: string }>();
+  if (exists !== 0) {
+    return yield* new Exec.OpsError({
+      message: `git could not read ${ref} in ${repository} (show-ref --exists exited ${exists})`,
+    });
+  }
+  const commit = yield* git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
   return Option.some({ commit, tree: yield* git("rev-parse", `${commit}^{tree}`) });
 });
 
