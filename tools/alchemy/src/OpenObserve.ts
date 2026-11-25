@@ -1,11 +1,11 @@
 /**
  * Reaching the platform's OpenObserve server as a service account: the dashboard upload
- * (OpenObserveDashboard.ts) and the memory history of a release (MemoryReservation.ts) both
- * sign in this way.
+ * (OpenObserveDashboard.ts), the alerts (OpenObserveAlert.ts) and the memory history of a release
+ * (MemoryReservation.ts) all sign in this way.
  */
 import { Effect, Redacted, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import type { KvKey } from "./Job.ts";
+import { KvKey, ResourceName } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import {
@@ -15,11 +15,12 @@ import {
 } from "./ServiceRegistration.ts";
 
 /** The Nomad service of an OpenObserve server, and a service account whose token is its password. */
-export interface OpenObserveAccess {
-  readonly server: string;
-  readonly username: string;
-  readonly token: KvKey;
-}
+export const OpenObserveAccess = S.Struct({
+  server: ResourceName,
+  username: S.String,
+  token: KvKey,
+});
+export type OpenObserveAccess = typeof OpenObserveAccess.Type;
 
 /** Where an OpenObserve server answers, and the credentials to send it. */
 export interface OpenObserveServer {

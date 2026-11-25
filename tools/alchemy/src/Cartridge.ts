@@ -18,6 +18,13 @@ import {
   KvKey,
   ResourceName,
 } from "./Job.ts";
+import { OpenObserveAccess } from "./OpenObserve.ts";
+import {
+  AlertDestination,
+  AlertRule,
+  OpenObserveAlertProps,
+  OpenObserveDestinationProps,
+} from "./OpenObserveAlert.ts";
 import { DashboardDocument, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 import { ExtensionName, postgresRoles, PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { type DerivedInstance, isDerivedInstance } from "./DerivedInstance.ts";
@@ -91,12 +98,20 @@ const ObjectStoreEntry = S.Struct({
  * may declare dashboards: an app's cartridge reaches the host as JSON without its files.
  */
 const DashboardsEntry = S.Struct({
-  // The cartridge's OpenObserve service.
-  server: ResourceName,
-  // An OpenObserve service account. The token at `token` is its password.
-  username: S.String,
-  token: KvKey,
+  // The cartridge's OpenObserve service, and a service account whose token is its password.
+  ...OpenObserveAccess.fields,
   files: S.NonEmptyArray(S.String.check(S.isPattern(/^[a-z0-9-]+(\/[a-z0-9-]+)*\.json$/))),
+});
+
+/**
+ * The OpenObserve alerts a cartridge keeps: webhook destinations, and rules that each post to
+ * one of them. Only platform cartridges may declare alerts, as only they hold the OpenObserve
+ * service account.
+ */
+const AlertsEntry = S.Struct({
+  ...OpenObserveAccess.fields,
+  destinations: S.NonEmptyArray(AlertDestination),
+  rules: S.Array(AlertRule),
 });
 
 export const Cartridge = S.Struct({
@@ -115,6 +130,7 @@ export const Cartridge = S.Struct({
   objectStore: S.optionalKey(ObjectStoreEntry),
   services: S.Array(CartridgeJob),
   dashboards: S.optionalKey(DashboardsEntry),
+  alerts: S.optionalKey(AlertsEntry),
 }).check(
   S.makeFilter((cartridge) => {
     const issues: Array<string> = [];
@@ -197,11 +213,29 @@ export const Cartridge = S.Struct({
       if (!cartridge.services.some((service) => service.name === server)) {
         issues.push(`Dashboards name '${server}', which is not a service of this cartridge`);
       }
-      const names = files.map(dashboardName);
       issues.push(
-        ...names
-          .filter((name, index) => names.indexOf(name) !== index)
-          .map((name) => `two dashboard files are named '${name}.json'`),
+        ...duplicated(files.map(dashboardName)).map(
+          (name) => `two dashboard files are named '${name}.json'`,
+        ),
+      );
+    }
+    if (cartridge.alerts !== undefined) {
+      const { server, destinations, rules } = cartridge.alerts;
+      if (!cartridge.services.some((service) => service.name === server)) {
+        issues.push(`Alerts name '${server}', which is not a service of this cartridge`);
+      }
+      const destinationNames = destinations.map((destination) => destination.name);
+      issues.push(
+        ...duplicated(destinationNames).map((name) => `two alert destinations are named '${name}'`),
+        ...duplicated(rules.map((rule) => rule.name)).map(
+          (name) => `two alert rules are named '${name}'`,
+        ),
+        ...rules
+          .filter((rule) => !destinationNames.includes(rule.destination))
+          .map(
+            (rule) =>
+              `Alert rule '${rule.name}' names destination '${rule.destination}', which is not declared`,
+          ),
       );
     }
     const jobGraph = buildJobGraph(allJobs);
@@ -356,6 +390,9 @@ const namespaceIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
     ...(cartridge.dashboards === undefined
       ? []
       : ["an app cartridge cannot declare `dashboards`: its files do not reach the host"]),
+    ...(cartridge.alerts === undefined
+      ? []
+      : ["an app cartridge cannot declare `alerts`: the OpenObserve account is the platform's"]),
     ...postgresNamespaceIssues(
       app,
       cartridge.postgres.map((entry) => entry.database),
@@ -393,7 +430,9 @@ export type ExpandedResource =
       readonly _tag: "OpenObserveDashboard";
       readonly name: string;
       readonly dashboard: OpenObserveDashboardProps;
-    };
+    }
+  | { readonly _tag: "OpenObserveDestination"; readonly destination: OpenObserveDestinationProps }
+  | { readonly _tag: "OpenObserveAlert"; readonly alert: OpenObserveAlertProps };
 
 /** The Postgres role name of a dev database's fixed login (`ops dev db`, which has no OpenBao). */
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
@@ -603,8 +642,30 @@ export const expand = (
     ...objectStoreResource,
     ...generatedResource,
     ...orderedJobResources(cartridge, revision),
+    // After the jobs: alerts name their server job, and each rule its destination.
+    ...alertResources(cartridge),
   ];
 };
+
+const alertResources = (cartridge: Cartridge): ReadonlyArray<ExpandedResource> => {
+  if (cartridge.alerts === undefined) return [];
+  const { destinations, rules, ...access } = cartridge.alerts;
+  return [
+    ...destinations.map((destination): ExpandedResource => ({
+      _tag: "OpenObserveDestination",
+      destination: { ...access, destination },
+    })),
+    ...rules.map((rule): ExpandedResource => ({
+      _tag: "OpenObserveAlert",
+      alert: { ...access, rule },
+    })),
+  ];
+};
+
+/** Each name that occurs more than once in `names`, once. */
+const duplicated = (names: ReadonlyArray<string>) => [
+  ...new Set(names.filter((name, index) => names.indexOf(name) !== index)),
+];
 
 /**
  * The cartridge a stage named `name` deploys, and the app commit it runs (`GIT_COMMIT`, see
@@ -727,7 +788,7 @@ export const PlatformCartridge = Cartridge.check(
 
 /**
  * Each OpenBao KV path the cartridge reads, with the keys it reads there: the secrets of its
- * services and the token of its dashboards.
+ * services, the token of its dashboards and alerts, and the tokens of its alert destinations.
  */
 export const kvKeys = (cartridge: Cartridge) => {
   const references: ReadonlyArray<KvKey> = [
@@ -737,6 +798,12 @@ export const kvKeys = (cartridge: Cartridge) => {
       ),
     ),
     ...(cartridge.dashboards === undefined ? [] : [cartridge.dashboards.token]),
+    ...(cartridge.alerts === undefined
+      ? []
+      : [
+          cartridge.alerts.token,
+          ...cartridge.alerts.destinations.map((destination) => destination.token),
+        ]),
   ];
   return new Map(
     [...new Set(references.map((reference) => reference.path))].map((path) => [

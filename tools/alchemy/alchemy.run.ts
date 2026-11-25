@@ -10,6 +10,7 @@ import { ValkeyAccess } from "./src/ValkeyAccess.ts";
 import { GeneratedSecret } from "./src/GeneratedSecret.ts";
 import { TailscaleServe } from "./src/TailscaleServe.ts";
 import { OpenObserveDashboard } from "./src/OpenObserveDashboard.ts";
+import { OpenObserveAlert, OpenObserveDestination } from "./src/OpenObserveAlert.ts";
 import { GarageBucket } from "./src/GarageBucket.ts";
 import * as Cartridge from "./src/Cartridge.ts";
 import * as Package from "./src/Package.ts";
@@ -98,6 +99,8 @@ const stack = Alchemy.Stack(
       | Alchemy.Provider<GeneratedSecret>
       | Alchemy.Provider<TailscaleServe>
       | Alchemy.Provider<OpenObserveDashboard>
+      | Alchemy.Provider<OpenObserveDestination>
+      | Alchemy.Provider<OpenObserveAlert>
       | Alchemy.Provider<GarageBucket>
     >(resources, {
       NomadJob,
@@ -106,6 +109,8 @@ const stack = Alchemy.Stack(
       GeneratedSecret,
       TailscaleServe,
       OpenObserveDashboard,
+      OpenObserveDestination,
+      OpenObserveAlert,
       GarageBucket,
     }).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.

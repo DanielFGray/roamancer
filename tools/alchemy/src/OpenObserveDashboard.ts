@@ -3,10 +3,15 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Effect, Option, Schema as S } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { KvKey, ResourceName } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
-import { locate, OpenObserveError, type OpenObserveServer, signedIn } from "./OpenObserve.ts";
+import {
+  locate,
+  OpenObserveAccess,
+  OpenObserveError,
+  type OpenObserveServer,
+  signedIn,
+} from "./OpenObserve.ts";
 import type { RegistrationRetry } from "./ServiceRegistration.ts";
 
 /**
@@ -25,11 +30,7 @@ export const DashboardDocument = S.StructWithRest(
 export type DashboardDocument = typeof DashboardDocument.Type;
 
 export const OpenObserveDashboardProps = S.Struct({
-  // The Nomad service of the OpenObserve server.
-  server: ResourceName,
-  // An OpenObserve service account; its token is its password.
-  username: S.String,
-  token: KvKey,
+  ...OpenObserveAccess.fields,
   dashboard: DashboardDocument,
 });
 export type OpenObserveDashboardProps = typeof OpenObserveDashboardProps.Type;

@@ -185,6 +185,31 @@ describe("cartridge v2", () => {
       );
     });
 
+    it("rejects alerts, which sign in as the platform's OpenObserve account", () => {
+      const { files: _files, ...access } = dashboards("shop");
+      assert.throws(
+        () =>
+          S.decodeUnknownSync(AppCartridge)(
+            app({
+              services: [job({ name: "shop" })],
+              alerts: {
+                ...access,
+                destinations: [
+                  {
+                    name: "bots",
+                    url: "https://chat.example/api/v1/channels/c1/messages",
+                    token: { path: "secret/data/shop", key: "bot_token" },
+                    body: "{}",
+                  },
+                ],
+                rules: [],
+              },
+            }),
+          ),
+        { message: /an app cartridge cannot declare `alerts`/ },
+      );
+    });
+
     it("rejects dashboards whose server is not a service of the cartridge", () => {
       assert.throws(
         () => S.decodeUnknownSync(Cartridge)(app({ dashboards: dashboards("openobserve") })),

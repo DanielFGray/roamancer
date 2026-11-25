@@ -14,6 +14,7 @@ import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import { GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import type { OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
+import type { OpenObserveAlertProps, OpenObserveDestinationProps } from "./OpenObserveAlert.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 
 const readCartridge = (rel: string) => {
@@ -40,6 +41,8 @@ const makeConstructors = () => {
   const tailscaleServeCalls: Array<{ id: string; props: TailscaleServeProps }> = [];
   const dashboardCalls: Array<{ id: string; props: OpenObserveDashboardProps }> = [];
   const garageBucketCalls: Array<{ id: string; props: GarageBucketProps }> = [];
+  const destinationCalls: Array<{ id: string; props: OpenObserveDestinationProps }> = [];
+  const alertCalls: Array<{ id: string; props: OpenObserveAlertProps }> = [];
   // Alchemy keys resources by logical ID within a stack, so a repeated ID would merge two resources.
   const declaredIds = new Set<string>();
   const declare = <A>(id: string, output: A) =>
@@ -96,6 +99,14 @@ const makeConstructors = () => {
       dashboardCalls.push({ id, props });
       return declare(id, { dashboardId: `${id}-oo`, hash: "1" });
     },
+    OpenObserveDestination: (id: string, props: OpenObserveDestinationProps) => {
+      destinationCalls.push({ id, props });
+      return declare(id, { name: `${props.destination.name}-out` });
+    },
+    OpenObserveAlert: (id: string, props: OpenObserveAlertProps) => {
+      alertCalls.push({ id, props });
+      return declare(id, { alertId: `${id}-oo` });
+    },
   };
 
   return {
@@ -107,6 +118,8 @@ const makeConstructors = () => {
     tailscaleServeCalls,
     dashboardCalls,
     garageBucketCalls,
+    destinationCalls,
+    alertCalls,
   };
 };
 
@@ -496,5 +509,55 @@ describe("Compose", () => {
       id: "openobserve-dashboard-services-oo",
       name: "services",
     });
+  });
+
+  it("points each alert at its server's output and its destination's output", async () => {
+    const access = {
+      server: "openobserve",
+      username: "automation.default@sa.internal",
+      token: {
+        path: "platform/data/stages/platform-observability/openobserve",
+        key: "automation_token",
+      },
+    };
+    const cartridge = {
+      ...readCartridge("../platform/observability/cartridge.json"),
+      alerts: {
+        ...access,
+        destinations: [
+          {
+            name: "bots",
+            url: "https://chat.example/api/v1/channels/c1/messages",
+            token: { path: "platform/data/stages/platform-observability/tavern", key: "bot_token" },
+            body: '{"message":{"body":"{alert_name}"}}',
+          },
+        ] as const,
+        rules: [
+          {
+            name: "restart_loop",
+            description: "",
+            destination: "bots",
+            stream: { type: "metrics" as const, name: "nomad_client_allocs_restart" },
+            query: { _tag: "PromQL" as const, promql: "up", operator: ">=" as const, value: 2 },
+            period: 15,
+            every: 1,
+            silence: 30,
+            row: "{exported_job}",
+          },
+        ],
+      },
+    };
+    const { constructors, destinationCalls, alertCalls } = makeConstructors();
+
+    await Effect.runPromise(compose(expand(cartridge), constructors));
+
+    assert.deepEqual(
+      destinationCalls.map((call) => [call.id, call.props.server]),
+      [["openobserve-destination-bots", "openobserve-nomad"]],
+    );
+    assert.deepEqual(
+      alertCalls.map((call) => [call.id, call.props.server, call.props.rule.destination]),
+      [["openobserve-alert-restart_loop", "openobserve-nomad", "bots-out"]],
+    );
   });
 });

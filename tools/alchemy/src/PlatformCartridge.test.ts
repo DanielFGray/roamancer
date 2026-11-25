@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { NodeFileSystem } from "@effect/platform-node";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Cartridge, expand, decodeFile, kvKeys, loadDashboards } from "./Cartridge.ts";
 import * as Package from "./Package.ts";
@@ -130,6 +131,66 @@ describe("platform observability cartridge", () => {
       "platform/data/stages/platform-observability/openobserve",
     );
     assert.deepEqual(keys, ["root_password", "automation_token"]);
+  });
+});
+
+describe("platform alerts", () => {
+  const observabilityPath = fileURLToPath(
+    new URL("../platform/observability/cartridge.json", import.meta.url),
+  );
+  const tokenPath = "platform/data/stages/platform-observability/openobserve";
+  const rule = (destination: string) => ({
+    name: "restart_loop",
+    description: "",
+    destination,
+    stream: { type: "metrics", name: "nomad_client_allocs_restart" },
+    query: { _tag: "PromQL", promql: "up", operator: ">=", value: 2 },
+    period: 15,
+    every: 1,
+    silence: 30,
+    row: "{exported_job}",
+  });
+  const withAlerts = (ruleDestination: string) =>
+    S.decodeUnknownSync(Cartridge)({
+      ...JSON.parse(readFileSync(observabilityPath, "utf8")),
+      alerts: {
+        server: "openobserve",
+        username: "automation.default@sa.internal",
+        token: { path: tokenPath, key: "automation_token" },
+        destinations: [
+          {
+            name: "bots",
+            url: "https://chat.example/api/v1/channels/c1/messages",
+            token: { path: tokenPath, key: "tavern_bot_token" },
+            body: "{}",
+          },
+        ],
+        rules: [rule(ruleDestination)],
+      },
+    });
+
+  it("declares each destination after the jobs, and each rule after its destination", async () => {
+    const resources = expand(withAlerts("bots"));
+    assert.deepEqual(resources.map((resource) => resource._tag).slice(-4), [
+      "NomadService",
+      "NomadService",
+      "OpenObserveDestination",
+      "OpenObserveAlert",
+    ]);
+  });
+
+  it("lists the destination token among the keys `ops secret set` accepts", async () => {
+    assert.deepEqual(kvKeys(withAlerts("bots")).get(tokenPath), [
+      "root_password",
+      "automation_token",
+      "tavern_bot_token",
+    ]);
+  });
+
+  it("rejects a rule whose destination is not declared", async () => {
+    assert.throws(() => withAlerts("elsewhere"), {
+      message: /Alert rule 'restart_loop' names destination 'elsewhere', which is not declared/,
+    });
   });
 });
 

@@ -9,6 +9,7 @@ import { GeneratedSecretProvider } from "./GeneratedSecret.ts";
 import { TailscaleServeProvider } from "./TailscaleServe.ts";
 import { TailnetServices } from "./Tailnet.ts";
 import { OpenObserveDashboardProvider } from "./OpenObserveDashboard.ts";
+import { OpenObserveAlertProvider, OpenObserveDestinationProvider } from "./OpenObserveAlert.ts";
 import { GarageBucketProvider } from "./GarageBucket.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as OperationHistory from "./OperationJournal.ts";
@@ -22,6 +23,8 @@ export const providers = Layer.mergeAll(
   GeneratedSecretProvider(),
   TailscaleServeProvider.pipe(Layer.provide(TailnetServices.layerNoDeps)),
   OpenObserveDashboardProvider(),
+  OpenObserveDestinationProvider(),
+  OpenObserveAlertProvider(),
   GarageBucketProvider(),
 ).pipe(
   Layer.provide(

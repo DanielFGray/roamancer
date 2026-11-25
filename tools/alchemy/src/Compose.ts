@@ -12,6 +12,12 @@ import { adminPasswordBytes, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import { serverAdminPath } from "./Workload.ts";
 import type { DashboardAttributes, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
+import type {
+  AlertAttributes,
+  DestinationAttributes,
+  OpenObserveAlertProps,
+  OpenObserveDestinationProps,
+} from "./OpenObserveAlert.ts";
 
 type NomadJobOutput = {
   readonly id: string;
@@ -84,6 +90,10 @@ export type DeployedState = {
   readonly generatedSecrets: ReadonlyArray<DeployedGeneratedSecret>;
   readonly postgresDatabases: ReadonlyArray<DeployedPostgresDatabase>;
   readonly tailnetServes: ReadonlyArray<DeployedServe>;
+  readonly alertDestinations: ReadonlyArray<{
+    readonly name: string;
+    readonly resource: DestinationAttributes;
+  }>;
   readonly outputs: ReadonlyArray<{
     readonly kind: string;
     readonly id: string;
@@ -119,6 +129,14 @@ export type Constructors<R> = {
     id: string,
     props: OpenObserveDashboardProps,
   ) => Effect.Effect<DashboardAttributes, never, R>;
+  readonly OpenObserveDestination: (
+    id: string,
+    props: OpenObserveDestinationProps,
+  ) => Effect.Effect<DestinationAttributes, never, R>;
+  readonly OpenObserveAlert: (
+    id: string,
+    props: OpenObserveAlertProps,
+  ) => Effect.Effect<AlertAttributes, never, R>;
 };
 
 /** The logical ID of a job's Tailscale Serve lease; readers of the state find it by this ID. */
@@ -264,33 +282,76 @@ export const compose = <R>(
         ),
         // The server is the declared job's output, so each dashboard waits for that job.
         Match.when({ _tag: "OpenObserveDashboard" }, ({ name, dashboard }) =>
-          Option.match(
-            Arr.findFirst(state.services, (entry) => entry.name === dashboard.server),
-            {
-              onNone: () =>
-                Effect.fail(
-                  new ComposeError({
-                    message: `unresolved dashboard server '${dashboard.server}'`,
-                  }),
-                ),
-              onSome: (server) =>
-                constructors
-                  .OpenObserveDashboard(dashboardResourceId(name), {
-                    ...dashboard,
-                    server: server.resource.id,
-                  })
-                  .pipe(
-                    Effect.map((resource) => ({
-                      ...state,
-                      outputs: Arr.append(state.outputs, {
-                        kind: "OpenObserveDashboard",
-                        id: resource.dashboardId,
-                        name,
-                      }),
-                    })),
+          Effect.gen(function* () {
+            const server = yield* declaredServer(state, "dashboard", dashboard.server);
+            const resource = yield* constructors.OpenObserveDashboard(dashboardResourceId(name), {
+              ...dashboard,
+              server,
+            });
+            return {
+              ...state,
+              outputs: Arr.append(state.outputs, {
+                kind: "OpenObserveDashboard",
+                id: resource.dashboardId,
+                name,
+              }),
+            };
+          }),
+        ),
+        Match.when({ _tag: "OpenObserveDestination" }, ({ destination }) =>
+          Effect.gen(function* () {
+            const server = yield* declaredServer(state, "alert", destination.server);
+            const name = destination.destination.name;
+            const resource = yield* constructors.OpenObserveDestination(
+              `openobserve-destination-${name}`,
+              { ...destination, server },
+            );
+            return {
+              ...state,
+              alertDestinations: Arr.append(state.alertDestinations, { name, resource }),
+              outputs: Arr.append(state.outputs, {
+                kind: "OpenObserveDestination",
+                id: resource.name,
+                name,
+              }),
+            };
+          }),
+        ),
+        // The destination is the declared destination's output, so OpenObserve holds it before
+        // the alert that names it, and the alert is deleted first.
+        Match.when({ _tag: "OpenObserveAlert" }, ({ alert }) =>
+          Effect.gen(function* () {
+            const server = yield* declaredServer(state, "alert", alert.server);
+            const { rule } = alert;
+            const destination = yield* Option.match(
+              Arr.findFirst(state.alertDestinations, (entry) => entry.name === rule.destination),
+              {
+                onNone: () =>
+                  Effect.fail(
+                    new ComposeError({
+                      message: `unresolved alert destination '${rule.destination}'`,
+                    }),
                   ),
-            },
-          ),
+                onSome: Effect.succeed,
+              },
+            );
+            const resource = yield* constructors.OpenObserveAlert(
+              `openobserve-alert-${rule.name}`,
+              {
+                ...alert,
+                server,
+                rule: { ...rule, destination: destination.resource.name },
+              },
+            );
+            return {
+              ...state,
+              outputs: Arr.append(state.outputs, {
+                kind: "OpenObserveAlert",
+                id: resource.alertId,
+                name: rule.name,
+              }),
+            };
+          }),
         ),
         Match.exhaustive,
       ),
@@ -310,8 +371,23 @@ const initialState = (): DeployedState => ({
   generatedSecrets: Arr.empty<DeployedGeneratedSecret>(),
   postgresDatabases: Arr.empty<DeployedPostgresDatabase>(),
   tailnetServes: Arr.empty<DeployedServe>(),
+  alertDestinations: Arr.empty<{
+    readonly name: string;
+    readonly resource: DestinationAttributes;
+  }>(),
   outputs: Arr.empty<{ readonly kind: string; readonly id: string; readonly name: string }>(),
 });
+
+/** The resource ID of the declared OpenObserve job `server`, which a `kind` resource names. */
+const declaredServer = (state: DeployedState, kind: string, server: string) =>
+  Option.match(
+    Arr.findFirst(state.services, (entry) => entry.name === server),
+    {
+      onNone: () =>
+        Effect.fail(new ComposeError({ message: `unresolved ${kind} server '${server}'` })),
+      onSome: (job) => Effect.succeed(job.resource.id),
+    },
+  );
 
 const resolveConnections = (service: ExpandedJob, state: DeployedState) =>
   Effect.forEach(service.connections, (connection) =>

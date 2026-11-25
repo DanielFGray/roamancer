@@ -348,6 +348,13 @@ The repository holds the dashboards. OpenObserve changes a dashboard's hash on e
 
 The service account is `automation`, created once in the OpenObserve UI (IAM, Service Accounts). Store its token with `ops secret set automation_token` in `platform/observability`; a plan fails while the key is unset.
 
+The cartridge's `alerts` entry names the same server, account and token, plus webhook destinations and rules (`src/OpenObserveAlert.ts`). Only platform cartridges may declare alerts.
+
+- A destination is a webhook URL, the OpenBao key of the token sent as `Authorization: Bearer`, and `body`, the message template. OpenObserve sends the template text as the request body after it fills in `{alert_name}`, `{alert_status}`, `{rows}` and its other variables. It escapes `{rows}` for JSON, but not `{alert_name}` or `{alert_description}`, so rule names are `[a-z0-9_]` and a template leaves the description out. A deploy writes the template under the destination's name, then the destination. OpenObserve keeps the token in clear and returns it, so a plan compares it with OpenBao's and shows a rotated token as an update.
+- A rule names its destination, a stream, and a `PromQL` query with a condition or a `Sql` query. Every `every` minutes it evaluates the last `period` minutes. A PromQL rule fires when a series meets the condition at any step; a SQL rule fires when the query returns a row, so its condition is a `HAVING` clause. After a message it sends none for `silence` minutes. `row` renders each result row into `{rows}`.
+- OpenObserve refuses a rule whose stream holds no data yet, so deploy the job that feeds a new stream first.
+- OpenObserve lets two alerts share a name. Each deploy keeps one alert of the rule's name and deletes the others, so a failed run cannot leave a copy that posts twice. A plan compares each alert's fields with its rule and shows a hand edit as an update.
+
 ## Current limits
 
 The pinned runtime package and testground image build successfully. On 2026-10-20, a fresh disposable VM booted an earlier host-owned staged controller (since removed), deployed a sample ReleaseSet as the `alchemy` account, and reconciled both routes after reboot with a final plan reporting no changes. Traefik follows a moved allocation from its Nomad tags, so no long-running watcher is needed. The control host now installs `alchemy-runner` from the root flake.
