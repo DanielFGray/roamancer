@@ -20,7 +20,7 @@ Every app answers the same health request in the same way, and reconcile reads t
   {"status":"error","commit":"<GIT_COMMIT>","failed":["database"]}
   ```
 
-`commit` is the value of the `GIT_COMMIT` environment variable. The platform sets it in every task of a release, a staged deploy and a rollback (`Cartridge.ts`). When it is not set, as in local development, the app reports `"commit":"unknown"`.
+`commit` is the value of the `GIT_COMMIT` environment variable. The platform sets it in every task of a release, a staged deploy, a rollback and an `ops deploy` of an app, which runs the commit of the newest recorded deployment (`Cartridge.resolve`). When it is not set, as in local development, the app reports `"commit":"unknown"`.
 
 `failed` names dependencies, not error text. The endpoint is public, so the app logs the detail and keeps it out of the response.
 

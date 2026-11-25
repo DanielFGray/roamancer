@@ -607,31 +607,47 @@ export const expand = (
 };
 
 /**
- * The cartridge a stage named `name` deploys. A platform cartridge is read from
- * `platform/<folder>/cartridge.json` under `root`; a folder's name need not match its
- * cartridge's name (platform/data holds platform-data). Its jobs reserve what
- * {@link reservedMemorySetting} names. Any other name is an app, whose cartridge lives in its
- * own repository: the file in CARTRIDGE_FILE when `ops` sent one, otherwise the newest
- * deployment recorded on this host. An app's reservations are in that file.
+ * The cartridge a stage named `name` deploys, and the app commit it runs (`GIT_COMMIT`, see
+ * {@link expand}). A platform cartridge is read from `platform/<folder>/cartridge.json` under
+ * `root`; a folder's name need not match its cartridge's name (platform/data holds
+ * platform-data). Its jobs reserve what {@link reservedMemorySetting} names, and it runs no app
+ * commit. Any other name is an app, whose cartridge lives in its own repository: the file in
+ * CARTRIDGE_FILE when `ops` sent one, with the commit in REVISION, otherwise the newest
+ * deployment recorded on this host, with that deployment's commit. A deploy of the record must
+ * keep its commit: without one the job spec changes, and Nomad restarts the job. An app's
+ * reservations are in its cartridge.
  */
 export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, name: string) {
   const platform = yield* findPlatform(root, name);
   if (Option.isSome(platform)) {
     const reserved = yield* Config.option(Config.schema(ReservedMemory, reservedMemorySetting));
-    return Option.match(reserved, {
-      onNone: () => platform.value,
-      onSome: (byJob) => withReservations(platform.value, byJob),
-    });
+    return {
+      cartridge: Option.match(reserved, {
+        onNone: () => platform.value,
+        onSome: (byJob) => withReservations(platform.value, byJob),
+      }),
+      revision: Option.none<string>(),
+    };
   }
   const sent = yield* Config.option(Config.String("CARTRIDGE_FILE"));
-  const cartridge = yield* Option.match(sent, {
-    onSome: (path) => decodeFile(path, AppCartridge),
+  const deployed = yield* Option.match(sent, {
+    onSome: (path) =>
+      Effect.all({
+        cartridge: decodeFile(path, AppCartridge),
+        revision: Config.option(Config.String("REVISION")),
+      }),
     onNone: () =>
       Effect.gen(function* () {
         const deployments = yield* Deployments;
         const latest = yield* deployments.latest(name).pipe(Effect.mapError(configError));
         return yield* Option.match(latest, {
-          onSome: (deployment) => decodeText(deployment.cartridge, AppCartridge),
+          onSome: (deployment) =>
+            decodeText(deployment.cartridge, AppCartridge).pipe(
+              Effect.map((cartridge) => ({
+                cartridge,
+                revision: Option.some(deployment.revision),
+              })),
+            ),
           onNone: () =>
             Effect.fail(
               configError(
@@ -641,12 +657,12 @@ export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, n
         });
       }),
   });
-  if (cartridge.name !== name) {
+  if (deployed.cartridge.name !== name) {
     return yield* Effect.fail(
-      configError(`stage '${name}' was given the cartridge of '${cartridge.name}'`),
+      configError(`stage '${name}' was given the cartridge of '${deployed.cartridge.name}'`),
     );
   }
-  return cartridge;
+  return deployed;
 });
 
 /**

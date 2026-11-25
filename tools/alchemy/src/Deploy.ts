@@ -145,7 +145,7 @@ const checkSecrets = Effect.fn("checkSecrets")(function* (
   const cartridgeName = Cartridge.liveName(name);
   const cartridge =
     cartridgeFile === undefined
-      ? yield* Cartridge.resolve(Package.root, cartridgeName)
+      ? (yield* Cartridge.resolve(Package.root, cartridgeName)).cartridge
       : yield* appCartridgeAt(cartridgeFile, cartridgeName);
   const references = Cartridge.kvKeys(cartridge);
   yield* requireSecrets(name, references, yield* storedKeys(references));

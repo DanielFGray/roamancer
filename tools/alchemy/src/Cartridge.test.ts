@@ -882,20 +882,21 @@ describe("cartridge v2", () => {
 
     it("finds a platform cartridge by its name, not its folder", async () => {
       const found = await run(resolve(root, "platform-data"));
-      assert.equal(found.name, "platform-data");
+      assert.equal(found.cartridge.name, "platform-data");
+      assert.deepEqual(found.revision, Option.none());
     });
 
     it("gives the platform's Postgres the image and data volume of the running major", async () => {
       const setting = JSON.parse(readFileSync(join(root, "platform/data/postgres.json"), "utf8"));
       const found = await run(resolve(root, "platform-data"));
-      const postgres = found.servers.find((server) => server.service.name === "postgres");
+      const postgres = found.cartridge.servers.find((server) => server.service.name === "postgres");
       assert.equal(postgres?.service.image, setting.images[String(setting.major)]);
       assert.equal(postgres?.service.storage?.volume, `postgres-data-${setting.major}`);
     });
 
     it("gives it the major POSTGRES_MAJOR names, which the upgrade's pointing back deploys", async () => {
       const found = await run(resolve(root, "platform-data"), { POSTGRES_MAJOR: "17" });
-      const postgres = found.servers.find((server) => server.service.name === "postgres");
+      const postgres = found.cartridge.servers.find((server) => server.service.name === "postgres");
       assert.equal(postgres?.service.storage?.volume, "postgres-data-17");
     });
 
@@ -903,7 +904,7 @@ describe("cartridge v2", () => {
       const found = await run(resolve(root, "platform-data"), {
         RESERVED_MEMORY: JSON.stringify({ postgres: 256 }),
       });
-      const reserved = found.servers.map((server) => [
+      const reserved = found.cartridge.servers.map((server) => [
         server.service.name,
         server.service.reservedMemoryMB,
       ]);
@@ -914,9 +915,13 @@ describe("cartridge v2", () => {
       ]);
     });
 
-    it("reads an app from the file ops sent", async () => {
-      const found = await run(resolve(root, "giglist"), { CARTRIDGE_FILE: giglistFile });
-      assert.equal(found.name, "giglist");
+    it("reads an app from the file ops sent, with the commit in REVISION", async () => {
+      const found = await run(resolve(root, "giglist"), {
+        CARTRIDGE_FILE: giglistFile,
+        REVISION: "abc123",
+      });
+      assert.equal(found.cartridge.name, "giglist");
+      assert.deepEqual(found.revision, Option.some("abc123"));
     });
 
     it("refuses a sent cartridge whose name is not the stage", async () => {
@@ -925,7 +930,7 @@ describe("cartridge v2", () => {
       });
     });
 
-    it("reads an app from its newest recorded deployment", async () => {
+    it("reads an app from its newest recorded deployment, with that deployment's commit", async () => {
       const found = await run(
         Effect.gen(function* () {
           const deployments = yield* Deployments.Deployments;
@@ -934,7 +939,8 @@ describe("cartridge v2", () => {
           return yield* resolve(root, "giglist");
         }),
       );
-      assert.equal(found.name, "giglist");
+      assert.equal(found.cartridge.name, "giglist");
+      assert.deepEqual(found.revision, Option.some("r"));
     });
 
     it("refuses an app with neither", async () => {

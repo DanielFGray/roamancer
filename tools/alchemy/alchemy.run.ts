@@ -26,12 +26,10 @@ const stack = Alchemy.Stack(
     // of the form `giglist-staged` deploys a staged instance of giglist instead: the same services
     // under suffixed names, on the candidate image, with no public route.
     const stage = yield* Alchemy.Stage;
-    // The app commit this deploy runs, sent by a release, ops stage and ops rollback.
-    const revision = yield* Config.option(Config.String("REVISION"));
     const resources = yield* Option.match(Cartridge.baseName(stage), {
       onNone: () =>
         Effect.gen(function* () {
-          const cartridge = yield* Cartridge.resolve(Package.root, stage);
+          const { cartridge, revision } = yield* Cartridge.resolve(Package.root, stage);
           // After expand: a dashboard names its server job, which compose must declare first.
           return [
             ...Cartridge.expand(cartridge, revision),
@@ -43,7 +41,9 @@ const stack = Alchemy.Stack(
           // A staged stage has no default image: without one the run would deploy the
           // live image again, which is the opposite of what the stage asked for.
           const image = yield* Config.String("STAGED_IMAGE");
-          const cartridge = yield* Cartridge.resolve(Package.root, base);
+          const { cartridge } = yield* Cartridge.resolve(Package.root, base);
+          // The candidate's commit, which ops stage sends; the record's commit is the live one.
+          const revision = yield* Config.option(Config.String("REVISION"));
           const deployments = yield* Deployments.Deployments;
           const released = Option.isSome(yield* deployments.latest(base));
           // The stack fails only with ConfigError; a refused cartridge is one.

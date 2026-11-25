@@ -101,7 +101,7 @@ export const status = Effect.fn("queue.status")(function* (name: string) {
  * job's current version deployed successfully.
  */
 export const stageImage = Effect.fn("queue.stageImage")(function* (name: string, stable: boolean) {
-  const cartridge = yield* Cartridge.resolve(Package.root, name);
+  const { cartridge } = yield* Cartridge.resolve(Package.root, name);
   const nomad = yield* Nomad;
   // Only application services run the candidate image; a server keeps its own.
   const jobs = cartridge.services.map((service) => `${service.name}${Cartridge.stagedSuffix}`);
