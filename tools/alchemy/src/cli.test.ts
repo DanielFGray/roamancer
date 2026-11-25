@@ -11,7 +11,9 @@ import { mapQueuedFailure } from "./queue/Run.ts";
 import * as Deployments from "./Deployments.ts";
 import * as Package from "./Package.ts";
 import { OpenBao, OpenBaoError } from "./OpenBao.ts";
-import { Nomad } from "./Nomad.ts";
+import { Nomad, NomadError } from "./Nomad.ts";
+import { reservedMemorySetting } from "./Cartridge.ts";
+import { FetchHttpClient, type HttpClient } from "effect/http";
 import { PostgresSetting, dataVolume } from "./PostgresMajor.ts";
 import { readFileSync } from "node:fs";
 import { unusedNomad } from "./testing/unused.ts";
@@ -191,11 +193,13 @@ describe("planOrDeploy of the platform data stage", () => {
     postgresVolume?: string;
     env?: Record<string, string>;
     major?: number;
+    held?: Record<string, number>;
   }) =>
     record({
       program: (env) => planOrDeploy("deploy", "platform-data", env, options.major),
       env: options.env ?? {},
       postgresVolume: options.postgresVolume,
+      held: options.held,
     });
 
   // The platform's running major, and a major that is not it.
@@ -221,6 +225,16 @@ describe("planOrDeploy of the platform data stage", () => {
     }
   });
 
+  it("sends each held reservation when the history cannot be read, and none for an unheld job", async () => {
+    const { reserved, error } = await deploy({
+      postgresVolume: dataVolume(running),
+      held: { postgres: 256 },
+      env: { [reservedMemorySetting]: JSON.stringify({ valkey: 64 }) },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(reserved, [JSON.stringify({ postgres: 256 })]);
+  });
+
   it("lets the upgrade job deploy the major it names, and drops one that arrives in the environment", async () => {
     const named = await deploy({ postgresVolume: dataVolume(other), major: running });
     assert.deepEqual(named.log, [
@@ -240,16 +254,25 @@ const record = (options: {
   ) => Effect.Effect<
     unknown,
     unknown,
-    Spawner.ChildProcessSpawner | Deployments.Deployments | OpenBao | FileSystem.FileSystem | Nomad
+    | Spawner.ChildProcessSpawner
+    | Deployments.Deployments
+    | OpenBao
+    | FileSystem.FileSystem
+    | HttpClient.HttpClient
+    | Nomad
   >;
   readonly env: Record<string, string>;
   readonly cartridge?: string;
   readonly alchemyExit?: number;
   /** The host volume the deployed Postgres job mounts; none when the job does not exist. */
   readonly postgresVolume?: string;
+  /** The MB Nomad holds for a job's server task, by job name; other jobs are not registered. */
+  readonly held?: Readonly<Record<string, number>>;
 }) =>
   Effect.gen(function* () {
     const log: Array<string> = [];
+    // The reservations each Alchemy run was sent.
+    const reserved: Array<unknown> = [];
     const fs = yield* FileSystem.FileSystem;
     const env = { ...options.env };
     if (options.cartridge !== undefined) {
@@ -273,6 +296,9 @@ const record = (options: {
           ? command.options.env?.["POSTGRES_MAJOR"]
           : undefined;
         log.push(major === undefined ? line : `${line} (POSTGRES_MAJOR=${major})`);
+        if (ChildProcess.isStandardCommand(command)) {
+          reserved.push(command.options.env?.[reservedMemorySetting]);
+        }
         return Effect.succeed(handle(options.alchemyExit ?? 0));
       }),
     );
@@ -332,6 +358,17 @@ const record = (options: {
       Nomad,
       Nomad.of({
         ...unusedNomad,
+        job: (name) =>
+          Effect.succeed(
+            Option.map(Option.fromNullishOr(options.held?.[name]), (heldMB) =>
+              serverSnapshot(name, heldMB),
+            ),
+          ),
+        // No OpenObserve answers, so every history is unreadable.
+        service: (name) =>
+          Effect.fail(
+            new NomadError({ op: `service ${name}`, cause: "no OpenObserve in this test" }),
+          ),
         jobSpec: () =>
           Effect.succeed(
             options.postgresVolume === undefined
@@ -345,10 +382,29 @@ const record = (options: {
     const error = yield* options.program(env).pipe(
       Effect.as(Option.none()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
-      Effect.provide(Layer.mergeAll(spawner, deployments, openbao, nomad)),
+      Effect.provide(Layer.mergeAll(spawner, deployments, openbao, nomad, FetchHttpClient.layer)),
     );
-    return { log, error: Option.getOrUndefined(error) };
+    return { log, reserved, error: Option.getOrUndefined(error) };
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
+
+/** A registered job whose server task reserves `heldMB` and may grow to twice that. */
+const serverSnapshot = (name: string, heldMB: number) => ({
+  ID: name,
+  Type: "service",
+  Version: 1,
+  Status: "running",
+  Stable: true,
+  JobModifyIndex: 1,
+  Meta: null,
+  TaskGroups: [
+    {
+      Name: name,
+      Tasks: [
+        { Name: "server", Config: {}, Resources: { MemoryMB: heldMB, MemoryMaxMB: heldMB * 2 } },
+      ],
+    },
+  ],
+});
 
 const handle = (code: number) =>
   Spawner.makeHandle({

@@ -471,13 +471,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
 
   const reserved = yield* Effect.forEach(cartridge.services, (service) => {
     const job = target.live ? service.name : `${service.name}${Cartridge.stagedSuffix}`;
-    return deps.memoryHistory(job).pipe(
-      Effect.map((history) => MemoryReservation.reservationFor(service.memoryMB, history)),
-      // A history that cannot be read costs only memory: the service reserves all of its
-      // memoryMB, as every service did before reservations were measured.
-      Effect.catch((error) =>
-        Effect.succeed(MemoryReservation.Reservation.cases.Ceiling.make({ reason: error.message })),
-      ),
+    return MemoryReservation.measure(service.memoryMB, deps.memoryHistory(job)).pipe(
       Effect.tap((reservation) =>
         Console.log(MemoryReservation.describe(job, service.memoryMB, reservation)),
       ),
@@ -526,10 +520,7 @@ const pinCartridge = (
       image: pinned,
       reservedMemoryMB: Option.match(Option.fromNullishOr(reserved.get(service.name)), {
         onNone: () => service.memoryMB,
-        onSome: MemoryReservation.Reservation.match({
-          Measured: ({ reservedMB }) => reservedMB,
-          Ceiling: () => service.memoryMB,
-        }),
+        onSome: (reservation) => MemoryReservation.reservedOf(service.memoryMB, reservation),
       }),
     })),
   });

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DateTime, Effect, Option, Redacted } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { query, reservationFor } from "./MemoryReservation.ts";
+import { query, Reservation, reservationFor, settle } from "./MemoryReservation.ts";
 import { signedIn } from "./OpenObserve.ts";
 
 const now = DateTime.makeUnsafe("2026-11-21T12:00:00Z");
@@ -39,6 +39,38 @@ describe("reservationFor", () => {
     const young = Option.some({ peakBytes: 50 * MB, hours: 23 });
     assert.equal(reservationFor(256, young)._tag, "Ceiling");
     assert.equal(reservationFor(256, Option.none())._tag, "Ceiling");
+  });
+});
+
+describe("settle", () => {
+  const measured = (reservedMB: number) =>
+    Reservation.cases.Measured.make({ reservedMB, peakMB: reservedMB - 32 });
+
+  it("takes the measure for a job Nomad holds no reservation for", () => {
+    assert.deepEqual(settle(512, Option.none(), measured(224)), measured(224));
+  });
+
+  it("keeps the held reservation while the measure is within a quarter of it", () => {
+    for (const fresh of [192, 224, 320]) {
+      const kept = settle(512, Option.some(256), measured(fresh));
+      assert.equal(kept._tag, "Kept", `${fresh}`);
+      assert.equal(kept._tag === "Kept" && kept.reservedMB, 256);
+    }
+  });
+
+  it("moves to the measure once it leaves the band", () => {
+    assert.deepEqual(settle(512, Option.some(256), measured(160)), measured(160));
+    assert.deepEqual(settle(512, Option.some(256), measured(352)), measured(352));
+  });
+
+  it("keeps the held reservation when the history cannot be used, at most the ceiling", () => {
+    const unread = Reservation.cases.Ceiling.make({ reason: "OpenObserve is down" });
+    assert.deepEqual(
+      settle(512, Option.some(256), unread),
+      Reservation.cases.Kept.make({ reservedMB: 256, reason: "OpenObserve is down" }),
+    );
+    const lowered = settle(192, Option.some(256), unread);
+    assert.equal(lowered._tag === "Kept" && lowered.reservedMB, 192);
   });
 });
 

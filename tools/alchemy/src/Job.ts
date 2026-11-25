@@ -253,8 +253,8 @@ const JobBaseFields = {
   cpu: S.Number.check(S.isInt(), S.isGreaterThan(0)),
   // The most memory the task may use.
   memoryMB: S.Number.check(S.isInt(), S.isGreaterThan(0)),
-  // What Nomad sets aside for the task. A release pins it from measured use
-  // (docs/design/memory-reservations.md); the task may grow past it up to `memoryMB` while the
+  // What Nomad sets aside for the task. A release, or a deploy of a platform stage, sets it from
+  // measured use (docs/design/memory-reservations.md); the task may grow past it up to `memoryMB` while the
   // node has free memory (memory oversubscription, nixos/cynic/nomad-acl.nix). Absent: Nomad
   // sets aside all of `memoryMB`.
   reservedMemoryMB: S.optionalKey(S.Number.check(S.isInt(), S.isGreaterThan(0))),
@@ -572,10 +572,13 @@ export const usesCanary = (job: Job) =>
 // allocation at promotion, so it must keep serving for that poll plus a margin.
 const canaryShutdownDelayNanos = 15_000_000_000;
 
+/** The task that runs a job's image; it carries the job's memory (`taskResources`). */
+export const serverTaskName = "server";
+
 export const toJobSpec = (job: Job, owner: string) => {
   const canary = usesCanary(job);
   const serverTask = toTask(job, {
-    name: "server",
+    name: serverTaskName,
     ports: ["service", ...(job.ports ?? []).map((port) => port.name)],
     command: job.command,
     args: job.args,

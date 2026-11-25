@@ -4,12 +4,14 @@
  * `planOrDeploy`. This module imports no queue front end, so an operation can use it.
  */
 import { Console, Effect, FileSystem, Layer, Option, Runtime, Schema as S } from "effect";
+import type { HttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import type { PlatformError } from "effect/PlatformError";
 import * as Cartridge from "./Cartridge.ts";
 import { CliError } from "./CliError.ts";
 import * as Deployments from "./Deployments.ts";
+import * as MemoryReservation from "./MemoryReservation.ts";
 import type { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Package from "./Package.ts";
@@ -51,6 +53,11 @@ export const stageArgv = (command: "plan" | "deploy" | "destroy" | "drift", stag
  * major on an empty folder beside live apps. Only the upgrade job names `postgresMajor`, the
  * major its deploy runs; `POSTGRES_MAJOR` is the channel to the Alchemy child process, so any
  * value arriving in `env` is dropped.
+ *
+ * A platform stage's memory reservations are settled here for the same reason: every plan and
+ * deploy of it renders the numbers its jobs run with, so a deploy made for another reason does
+ * not reset them. They reach the child in `Cartridge.reservedMemorySetting`, which only this
+ * function sets.
  */
 export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   command: "plan" | "deploy",
@@ -58,7 +65,11 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   inherited: Record<string, string>,
   postgresMajor?: number,
 ) {
-  const { POSTGRES_MAJOR: _dropped, ...env } = inherited;
+  const {
+    POSTGRES_MAJOR: _major,
+    [Cartridge.reservedMemorySetting]: _reserved,
+    ...env
+  } = inherited;
   if (postgresMajor !== undefined) env["POSTGRES_MAJOR"] = String(postgresMajor);
   else if (command === "deploy" && stage === platformDataStage) {
     yield* PostgresUpgrade.requireUpgraded();
@@ -70,6 +81,14 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   const recorded = cartridgeFile !== undefined && origin !== undefined && revision !== undefined;
   if (recorded) yield* checkDeployment(stage, cartridgeFile, origin, revision);
   yield* checkSecrets(stage, cartridgeFile);
+  if (cartridgeFile === undefined) {
+    const platform = yield* Cartridge.findPlatform(Package.root, stage);
+    if (Option.isSome(platform)) {
+      env[Cartridge.reservedMemorySetting] = JSON.stringify(
+        yield* MemoryReservation.platformReservations(platform.value),
+      );
+    }
+  }
   yield* runAlchemy(stageArgv(command, stage), env);
   if (recorded && command === "deploy") {
     yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
@@ -82,7 +101,12 @@ const platformDataStage = "platform-data";
 export const postgresHostLayer = (env: Record<string, string>) =>
   Layer.unwrap(
     Effect.context<
-      ChildProcessSpawner | Deployments.Deployments | FileSystem.FileSystem | Nomad | OpenBao
+      | ChildProcessSpawner
+      | Deployments.Deployments
+      | FileSystem.FileSystem
+      | HttpClient.HttpClient
+      | Nomad
+      | OpenBao
     >().pipe(
       Effect.map((services) =>
         PostgresUpgrade.PostgresHost.layerDeploying((major) =>

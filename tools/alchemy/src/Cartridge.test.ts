@@ -899,6 +899,21 @@ describe("cartridge v2", () => {
       assert.equal(postgres?.service.storage?.volume, "postgres-data-17");
     });
 
+    it("gives a platform job the reservation RESERVED_MEMORY names, and the rest none", async () => {
+      const found = await run(resolve(root, "platform-data"), {
+        RESERVED_MEMORY: JSON.stringify({ postgres: 256 }),
+      });
+      const reserved = found.servers.map((server) => [
+        server.service.name,
+        server.service.reservedMemoryMB,
+      ]);
+      assert.deepEqual(reserved, [
+        ["postgres", 256],
+        ["valkey", undefined],
+        ["garage", undefined],
+      ]);
+    });
+
     it("reads an app from the file ops sent", async () => {
       const found = await run(resolve(root, "giglist"), { CARTRIDGE_FILE: giglistFile });
       assert.equal(found.name, "giglist");

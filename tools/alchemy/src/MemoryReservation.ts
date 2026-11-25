@@ -1,12 +1,24 @@
 /**
- * The memory a release reserves for each service: the service's highest measured use over the
- * last week plus a margin, at most its `memoryMB` (docs/design/memory-reservations.md). The
- * measure is the RSS that Nomad publishes per allocation; the otel collector stores it in
- * OpenObserve, which this module asks.
+ * The memory a job reserves: its highest measured use over the last week plus a margin, at most
+ * its `memoryMB` (docs/design/memory-reservations.md). A release measures each service; a
+ * platform deploy measures each job and keeps the reservation Nomad holds unless the measure
+ * moved past {@link settleBand}. The measure is the RSS that Nomad publishes per allocation; the
+ * otel collector stores it in OpenObserve, which this module asks.
  */
-import { Array as Arr, DateTime, Duration, Effect, Option, Order, Schema as S } from "effect";
+import {
+  Array as Arr,
+  Console,
+  DateTime,
+  Duration,
+  Effect,
+  Option,
+  Order,
+  Schema as S,
+} from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Cartridge from "./Cartridge.ts";
+import { serverTaskName } from "./Job.ts";
+import { Nomad, type JobSnapshot } from "./Nomad.ts";
 import { locate, OpenObserveError, signedIn } from "./OpenObserve.ts";
 import * as Package from "./Package.ts";
 
@@ -19,6 +31,8 @@ export interface MemoryHistory {
 export const Reservation = S.TaggedUnion({
   // Derived from the job's history.
   Measured: { reservedMB: S.Number, peakMB: S.Number },
+  // What Nomad holds for the job, because the measure stayed within the band or could not be used.
+  Kept: { reservedMB: S.Number, reason: S.String },
   // The whole of `memoryMB`, because the history could not be used.
   Ceiling: { reason: S.String },
 });
@@ -53,11 +67,118 @@ export const reservationFor = (
     },
   });
 
-/** One line for the release's output: what `job` reserves and why. */
+/**
+ * A reservation moves only when the measured one differs from the one Nomad holds by more than
+ * this share of it. A reservation is part of the job spec, so each move restarts the job; the
+ * band keeps a deploy made for another reason from restarting a job whose peak barely moved.
+ * Above the band the peak has outgrown the held reservation.
+ */
+export const settleBand = 0.25;
+
+/**
+ * The reservation a job keeps, given the one Nomad holds for it (`held`) and a fresh
+ * `measured` one. A job Nomad holds none for takes the measure. Otherwise the held one stays
+ * while the measure lies within {@link settleBand} of it or could not be used, at most the
+ * job's `memoryMB`.
+ */
+export const settle = (
+  ceilingMB: number,
+  held: Option.Option<number>,
+  measured: Reservation,
+): Reservation =>
+  Option.match(held, {
+    onNone: () => measured,
+    onSome: (heldMB) => {
+      const reservedMB = Math.min(heldMB, ceilingMB);
+      return Reservation.match(measured, {
+        Measured: (fresh) =>
+          Math.abs(fresh.reservedMB - reservedMB) <= reservedMB * settleBand
+            ? Reservation.cases.Kept.make({
+                reservedMB,
+                reason: `7-day peak ${fresh.peakMB} MB, which would reserve ${fresh.reservedMB} MB`,
+              })
+            : fresh,
+        Kept: (kept) => kept,
+        Ceiling: ({ reason }) => Reservation.cases.Kept.make({ reservedMB, reason }),
+      });
+    },
+  });
+
+/** The MB a reservation sets aside for a job whose `memoryMB` is `ceilingMB`. */
+export const reservedOf = (ceilingMB: number, reservation: Reservation) =>
+  Reservation.match(reservation, {
+    Measured: ({ reservedMB }) => reservedMB,
+    Kept: ({ reservedMB }) => reservedMB,
+    Ceiling: () => ceilingMB,
+  });
+
+/**
+ * The reservation `history` gives a job whose `memoryMB` is `ceilingMB`. A history that
+ * cannot be read costs only memory: the job reserves all of its memoryMB, as every job did
+ * before reservations were measured.
+ */
+export const measure = <E extends { readonly message: string }, R>(
+  ceilingMB: number,
+  history: Effect.Effect<Option.Option<MemoryHistory>, E, R>,
+) =>
+  history.pipe(
+    Effect.map((found) => reservationFor(ceilingMB, found)),
+    Effect.catch((error) =>
+      Effect.succeed(Reservation.cases.Ceiling.make({ reason: error.message })),
+    ),
+  );
+
+/**
+ * The reservation Nomad holds for a registered job: its server task's `MemoryMB` when the task
+ * may grow past it. A task without `MemoryMaxMB` reserves all its memory, which is no
+ * reservation (`taskResources` in Job.ts).
+ */
+export const registered = (snapshot: JobSnapshot): Option.Option<number> =>
+  Option.fromNullishOr(
+    snapshot.TaskGroups.flatMap((group) => group.Tasks).find((task) => task.Name === serverTaskName)
+      ?.Resources,
+  ).pipe(
+    Option.filter((resources) => (resources.MemoryMaxMB ?? 0) > 0),
+    Option.flatMapNullishOr((resources) => resources.MemoryMB),
+  );
+
+/**
+ * The reservations a plan or deploy of a platform cartridge sets, by job name: each job's
+ * measure, settled against what Nomad holds for it. The cartridge is checked in, so it cannot
+ * hold numbers measured on this host; the runner sends these to the Alchemy child
+ * (`Cartridge.reservedMemorySetting`). A job that reserves all its memoryMB is left out, so it
+ * renders as it did before reservations existed. Prints one line per job for the plan's output.
+ */
+export const platformReservations = Effect.fn("MemoryReservation.platformReservations")(function* (
+  cartridge: Cartridge.Cartridge,
+) {
+  const nomad = yield* Nomad;
+  const settled = yield* Effect.forEach(Cartridge.declaredJobs(cartridge), ({ job }) =>
+    Effect.gen(function* () {
+      const held = Option.flatMap(yield* nomad.job(job.name), registered);
+      const reservation = settle(
+        job.memoryMB,
+        held,
+        yield* measure(job.memoryMB, history(job.name)),
+      );
+      yield* Console.log(describe(job.name, job.memoryMB, reservation));
+      return { name: job.name, reservedMB: reservedOf(job.memoryMB, reservation), job };
+    }),
+  );
+  return Object.fromEntries(
+    settled
+      .filter(({ reservedMB, job }) => reservedMB < job.memoryMB)
+      .map(({ name, reservedMB }) => [name, reservedMB]),
+  );
+});
+
+/** One line for a plan's output: what `job` reserves and why. */
 export const describe = (job: string, ceilingMB: number, reservation: Reservation) =>
   Reservation.match(reservation, {
     Measured: ({ reservedMB, peakMB }) =>
       `${job} reserves ${reservedMB} of ${ceilingMB} MB (7-day peak ${peakMB} MB)`,
+    Kept: ({ reservedMB, reason }) =>
+      `${job} keeps its reservation of ${reservedMB} of ${ceilingMB} MB (${reason})`,
     Ceiling: ({ reason }) => `${job} reserves all ${ceilingMB} MB: ${reason}`,
   });
 

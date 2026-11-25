@@ -609,13 +609,20 @@ export const expand = (
 /**
  * The cartridge a stage named `name` deploys. A platform cartridge is read from
  * `platform/<folder>/cartridge.json` under `root`; a folder's name need not match its
- * cartridge's name (platform/data holds platform-data). Any other name is an app, whose
- * cartridge lives in its own repository: the file in CARTRIDGE_FILE when `ops` sent one,
- * otherwise the newest deployment recorded on this host.
+ * cartridge's name (platform/data holds platform-data). Its jobs reserve what
+ * {@link reservedMemorySetting} names. Any other name is an app, whose cartridge lives in its
+ * own repository: the file in CARTRIDGE_FILE when `ops` sent one, otherwise the newest
+ * deployment recorded on this host. An app's reservations are in that file.
  */
 export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, name: string) {
   const platform = yield* findPlatform(root, name);
-  if (Option.isSome(platform)) return platform.value;
+  if (Option.isSome(platform)) {
+    const reserved = yield* Config.option(Config.schema(ReservedMemory, reservedMemorySetting));
+    return Option.match(reserved, {
+      onNone: () => platform.value,
+      onSome: (byJob) => withReservations(platform.value, byJob),
+    });
+  }
   const sent = yield* Config.option(Config.String("CARTRIDGE_FILE"));
   const cartridge = yield* Option.match(sent, {
     onSome: (path) => decodeFile(path, AppCartridge),
@@ -641,6 +648,32 @@ export const resolve = Effect.fn("Cartridge.resolve")(function* (root: string, n
   }
   return cartridge;
 });
+
+/**
+ * The setting in which the runner sends a platform stage's memory reservations to the Alchemy
+ * child: a JSON object of job name to MB (`MemoryReservation.platformReservations`). A job it
+ * does not name keeps what its cartridge says.
+ */
+export const reservedMemorySetting = "RESERVED_MEMORY";
+const ReservedMemory = S.fromJsonString(
+  S.Record(S.String, S.Number.check(S.isInt(), S.isGreaterThan(0))),
+);
+
+const withReservations = (
+  cartridge: Cartridge,
+  byJob: Readonly<Record<string, number>>,
+): Cartridge => {
+  const reserve = (job: typeof CartridgeJob.Type): typeof CartridgeJob.Type =>
+    Option.match(Option.fromNullishOr(byJob[job.name]), {
+      onNone: () => job,
+      onSome: (reservedMemoryMB) => ({ ...job, reservedMemoryMB }),
+    });
+  return {
+    ...cartridge,
+    servers: cartridge.servers.map((server) => ({ ...server, service: reserve(server.service) })),
+    services: cartridge.services.map(reserve),
+  };
+};
 
 /** The platform cartridge named `name` under `root`, none when no platform folder holds it. */
 export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
@@ -826,7 +859,7 @@ const orderedJobResources = (
  * Every job with the resource kind it expands to, in declaration order: servers'
  * services, then services. Node indexes in buildJobGraph are positions in this list.
  */
-const declaredJobs = (cartridge: {
+export const declaredJobs = (cartridge: {
   readonly servers: ReadonlyArray<{
     readonly _tag: "PostgresServer" | "ValkeyServer" | "GarageServer";
     readonly service: CartridgeJob;
