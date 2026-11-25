@@ -41,8 +41,56 @@ describe("platform observability cartridge", () => {
       [
         ["services", "Services", "openobserve"],
         ["nomad", "Nomad cluster", "openobserve"],
+        ["feedback", "Feedback", "openobserve"],
       ],
     );
+  });
+
+  it("configures the feedback table to read fields present on every submission", async () => {
+    const cartridge = await observability();
+    const dashboards = await Effect.runPromise(
+      loadDashboards(Package.root, cartridge).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+    const feedback = dashboards.find(
+      (resource) => resource._tag === "OpenObserveDashboard" && resource.name === "feedback",
+    );
+    assert.ok(feedback && feedback._tag === "OpenObserveDashboard");
+    const document = S.decodeUnknownSync(
+      S.Struct({
+        tabs: S.Array(
+          S.Struct({
+            panels: S.Array(
+              S.Struct({
+                type: S.Literal("table"),
+                queries: S.Array(S.Struct({ query: S.String })),
+              }),
+            ),
+          }),
+        ),
+      }),
+    )(feedback.dashboard.dashboard);
+    const queries = document.tabs.flatMap((tab) =>
+      tab.panels.flatMap((panel) => panel.queries.map((query) => query.query)),
+    );
+    // One record per accepted submission, with the fields every form logs.
+    assert.ok(queries.length > 0);
+    for (const query of queries) {
+      assert.match(
+        query,
+        /FROM "default" WHERE feedback = true ORDER BY _timestamp DESC LIMIT 100$/,
+      );
+      for (const projection of [
+        `to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS "time"`,
+        'service_name AS "app"',
+        'category AS "category"',
+        'message AS "message"',
+      ]) {
+        assert.ok(query.includes(projection), `Expected projection: ${projection}`);
+      }
+      // A form may leave contact and user_id out of every record, and OpenObserve
+      // refuses a query that names a field no record has.
+      assert.doesNotMatch(query, /contact|user_id/);
+    }
   });
 
   it("has the job tab and variable that the fleet page's job links set", async () => {

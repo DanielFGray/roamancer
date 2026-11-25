@@ -101,7 +101,8 @@
     },
     "files": [
       "platform/observability/dashboards/services.json",
-      "platform/observability/dashboards/nomad.json"
+      "platform/observability/dashboards/nomad.json",
+      "platform/observability/dashboards/feedback.json"
     ]
   }
 }
