@@ -42,7 +42,9 @@
         "--providers.nomad.exposedbydefault=false",
         "--providers.nomad.refreshinterval=5s",
         "--providers.file.directory=/var/lib/traefik-routes",
-        "--providers.file.watch=true"
+        "--providers.file.watch=true",
+        "--metrics.otlp=true",
+        "--metrics.otlp.http.endpoint=http://${attr.unique.network.ip-address}:4318/v1/metrics"
       ]
     }
   ]
