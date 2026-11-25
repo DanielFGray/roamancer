@@ -164,6 +164,15 @@ the runner lists no apps and releases nothing.
 
 1. Memory on cynic: measure Forgejo, then set `memoryMB` (512 now). OpenObserve uses 768 MB.
 
+## Restore drill
+
+`tools/alchemy/scripts/forge-restore-drill.sh` restores the newest snapshot of the volume into a
+scratch folder on cynic as root, and checks it against the live volume: `app.ini`, the JWT key, the
+ssh host keys (same fingerprint as live), and each repository (`git fsck --full`, every ref equal
+to the live ref or behind it). It then deletes the scratch folder. It passed on 2026-11-25 with
+snapshot cf4c3057 (34.7 MiB, ten repositories). Forgejo's database is in the Postgres backup and
+is not part of this drill.
+
 ## Sources
 
 - Forgejo Actions security: https://forgejo.org/docs/latest/admin/actions/security/
