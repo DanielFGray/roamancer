@@ -1,0 +1,166 @@
+{
+  "version": 8,
+  "title": "Feedback",
+  "description": "Feedback form submissions. Every app logs one record per accepted submission to the shared logs stream with the fields message, category, contact, page_url, app_version and user_id, marked with feedback; this dashboard lists them by app, category and time.",
+  "defaultDatetimeDuration": {
+    "type": "relative",
+    "relativeTimePeriod": "7d",
+    "startTime": 0,
+    "endTime": 0
+  },
+  "variables": {
+    "list": [],
+    "showDynamicFilters": false
+  },
+  "tabs": [
+    {
+      "tabId": "submissions",
+      "name": "Submissions",
+      "panels": [
+        {
+          "id": "submissions",
+          "type": "table",
+          "title": "Submissions",
+          "description": "The newest 100 accepted feedback-form submissions. Each app logs one record with the feedback marker; service_name is the app. Contact and user are empty when the writer sent none. No rows means that no app has accepted a submission yet. Times are UTC.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": true,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS \"time\", service_name AS \"app\", category AS \"category\", message AS \"message\", coalesce(contact, '') AS \"contact\", coalesce(user_id, '') AS \"user\", page_url AS \"page\", coalesce(app_version, '') AS \"version\" FROM \"default\" WHERE feedback = true ORDER BY _timestamp DESC LIMIT 100",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "time",
+                    "column": "time",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "App",
+                    "alias": "app",
+                    "column": "app",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Category",
+                    "alias": "category",
+                    "column": "category",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Message",
+                    "alias": "message",
+                    "column": "message",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Contact",
+                    "alias": "contact",
+                    "column": "contact",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "User",
+                    "alias": "user",
+                    "column": "user",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Page",
+                    "alias": "page",
+                    "column": "page",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Version",
+                    "alias": "version",
+                    "column": "version",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 0,
+            "w": 192,
+            "h": 24,
+            "i": 1
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        }
+      ]
+    }
+  ]
+}

@@ -41,8 +41,42 @@ describe("platform observability cartridge", () => {
       [
         ["services", "Services", "openobserve"],
         ["nomad", "Nomad cluster", "openobserve"],
+        ["feedback", "Feedback", "openobserve"],
       ],
     );
+  });
+
+  it("queries the feedback dashboard on the marker the feedback forms log", async () => {
+    const cartridge = await observability();
+    const dashboards = await Effect.runPromise(
+      loadDashboards(Package.root, cartridge).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+    const feedback = dashboards.find(
+      (resource) => resource._tag === "OpenObserveDashboard" && resource.name === "feedback",
+    );
+    assert.ok(feedback && feedback._tag === "OpenObserveDashboard");
+    const document = S.decodeUnknownSync(
+      S.Struct({
+        tabs: S.Array(
+          S.Struct({
+            panels: S.Array(
+              S.Struct({ queries: S.Array(S.Struct({ query: S.String })) }),
+            ),
+          }),
+        ),
+      }),
+    )(feedback.dashboard.dashboard);
+    const queries = document.tabs.flatMap((tab) =>
+      tab.panels.flatMap((panel) => panel.queries.map((query) => query.query)),
+    );
+    // One record per accepted submission, with the fields setlist's form logs.
+    assert.ok(queries.length > 0);
+    for (const query of queries) {
+      assert.match(query, /FROM "default" WHERE feedback = true/);
+      for (const column of ["time", "app", "category", "message", "contact", "user", "page", "version"]) {
+        assert.match(query, new RegExp(`AS "${column}"`));
+      }
+    }
   });
 
   it("has the job tab and variable that the fleet page's job links set", async () => {
