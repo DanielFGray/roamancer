@@ -6,16 +6,18 @@
  */
 import * as Alchemy from "alchemy";
 import * as Provider from "alchemy/Provider";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 import { tailnetEntrypoint, tailnetPath } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { dependencyRegistrationRetry, firstServiceLocation } from "./ServiceRegistration.ts";
-import { serviceName, TailnetServices } from "./Tailnet.ts";
+import { routeTag, serviceName, TailnetServices } from "./Tailnet.ts";
 
 export const TailscaleServeProps = S.Struct({
   /** The Nomad job the route reaches; it names the Service and the path Traefik routes on. */
@@ -37,7 +39,10 @@ export const TailscaleServe = Alchemy.Resource<TailscaleServe>("Tailscale.Serve"
 export const ingressService = "traefik";
 
 export const TailscaleStatus = S.Struct({
-  Self: S.Struct({ DNSName: S.NonEmptyString }),
+  Self: S.Struct({
+    DNSName: S.NonEmptyString,
+    AllowedIPs: S.Array(S.String).pipe(S.withDecodingDefaultKey(Effect.succeed([]))),
+  }),
 });
 export type TailscaleStatus = typeof TailscaleStatus.Type;
 
@@ -61,6 +66,23 @@ export const serviceTarget = (status: ServeStatus, job: string): Option.Option<s
   Option.flatMap(Option.fromNullishOr(status.Services[serviceName(job)]), (service) =>
     Option.fromNullishOr(Object.values(service.Web)[0]?.Handlers["/"].Proxy),
   );
+
+/** Whether control has approved the host for a Service with `addresses`. */
+export const isApproved = (status: TailscaleStatus, addresses: ReadonlyArray<string>) =>
+  addresses.some((address) =>
+    status.Self.AllowedIPs.includes(`${address}/${address.includes(":") ? 128 : 32}`),
+  );
+
+/**
+ * tailscaled sends its advertised Services to control in one update for edits close together, so
+ * a clear and a serve in the same second reach control as no change. 15 s apart was measured to
+ * work (2026-11-25).
+ */
+const withdrawalGap = Duration.seconds(15);
+
+/** Approval took about 3 s when measured; the wait allows for a slow control plane. */
+const approvalWait = Duration.seconds(60);
+const approvalPoll = Duration.seconds(2);
 
 /** The route's address: the job's name in place of the host's in the host's MagicDNS name. */
 export const routeUrl = (status: TailscaleStatus, job: string) =>
@@ -111,6 +133,27 @@ export const TailscaleServeProvider = Provider.effect(
       }
     });
 
+    /**
+     * The host's status once control has approved it for the Service: its own AllowedIPs then
+     * hold one of the Service's addresses. Fails when that takes longer than `approvalWait`.
+     */
+    const awaitApproval = (job: string, addresses: ReadonlyArray<string>) =>
+      decodeCommand(TailscaleStatus, ["status", "--json"]).pipe(
+        Effect.repeat({
+          until: (self) => isApproved(self, addresses),
+          schedule: Schedule.spaced(approvalPoll),
+          times: Math.ceil(Duration.toMillis(approvalWait) / Duration.toMillis(approvalPoll)),
+        }),
+        Effect.filterOrFail(
+          (self) => isApproved(self, addresses),
+          () =>
+            new TailscaleServeError({
+              operation: `approve ${serviceName(job)}`,
+              detail: `control did not approve this host within ${Duration.format(approvalWait)}; check autoApprovers for ${routeTag} in the tailnet policy`,
+            }),
+        ),
+      );
+
     return TailscaleServe.Provider.of({
       list: () => Effect.succeed([]),
       stables: ["id"],
@@ -127,12 +170,13 @@ export const TailscaleServeProvider = Provider.effect(
           ),
         );
         const target = `http://${ingress.Address}:${tailnetEntrypoint.port}${tailnetPath(news.job)}`;
-        const { created } = yield* services.defineService(news.job);
+        const { created, addresses } = yield* services.defineService(news.job);
         const served = serviceTarget(status, news.job);
         // An advertise from before the Service existed is never approved, so a new Service
         // starts from a cleared config. Otherwise serving again replaces the target in place.
         if (created && Option.isSome(served)) {
           yield* commandOutput(["serve", "clear", serviceName(news.job)]);
+          yield* Effect.sleep(withdrawalGap);
         }
         if (created || Option.getOrUndefined(served) !== target) {
           yield* commandOutput([
@@ -142,8 +186,9 @@ export const TailscaleServeProvider = Provider.effect(
             target,
           ]);
         }
+        const self = yield* awaitApproval(news.job, addresses);
+        // The old port goes off only once the Service answers, so the route is never down.
         yield* releaseLease(status, output);
-        const self = yield* decodeCommand(TailscaleStatus, ["status", "--json"]);
         return { id: fqn, service: serviceName(news.job), url: routeUrl(self, news.job) };
       }),
       delete: Effect.fn(function* ({ olds, output }) {

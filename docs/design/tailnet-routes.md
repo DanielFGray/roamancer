@@ -28,13 +28,22 @@ The `Tailscale.Serve` resource (`tools/alchemy/src/TailscaleServe.ts`) does thes
 
 The define comes first. A host that advertises a Service before the Service exists is never
 approved, even after the define (measured: not routed after 180 s). So when the define makes a
-new Service, the resource clears the host's config for it and serves it again.
+new Service that the host already advertises, the resource clears the host's config for it,
+waits 15 s, and serves it again. tailscaled sends Service edits close together to control as one
+update: a clear and a serve in the same second reached control as no change, and the host was not
+approved (2026-11-25, svc:forgejo). 15 s apart worked.
+
+The resource then waits up to 60 s until the host's own `AllowedIPs` (`tailscale status --json`)
+hold one of the Service's addresses, which is control's approval. It fails when that does not
+happen, so a deploy does not succeed with a dead route. Only then does it turn off an old leased
+port.
 
 Delete clears the host's config for the Service, then deletes the Service. A delete while the host
 still advertises it also works: the route stops within 20 s.
 
 The resource output is `{ id, service, url }`. A route stored before Services has the output
-`{ id, port, url }` and the props `{ path }`. Its next reconcile or delete turns off that port.
+`{ id, port, url }` and the props `{ path }`. Its next reconcile, once the Service is approved, or
+its delete turns off that port.
 
 ## The API credential
 

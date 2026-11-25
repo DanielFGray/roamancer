@@ -98,10 +98,22 @@ export class TailnetServices extends Context.Service<TailnetServices>()("alchemy
 
     const servicePath = (job: string) => `${api}/tailnet/-/services/${serviceName(job)}`;
 
+    /** Decode a Service from Tailscale's answer. */
+    const decodeService = (response: HttpClientResponse.HttpClientResponse, job: string) =>
+      response.json.pipe(
+        Effect.flatMap(S.decodeUnknownEffect(TailnetService)),
+        Effect.mapError(
+          () =>
+            new TailnetError({
+              message: `Tailscale answered ${serviceName(job)} without tags, ports or addresses`,
+            }),
+        ),
+      );
+
     /**
-     * Define the Service of `job`'s route, or set its tags and ports when they differ; control
-     * assigns its addresses. Whether it was missing: a host that advertised it while it was
-     * missing must advertise it again to be approved.
+     * Define the Service of `job`'s route, or set its tags and ports when they differ. Answers the
+     * addresses control assigned it, and whether it was missing: a host that advertised it while
+     * it was missing must advertise it again to be approved.
      */
     const defineService = Effect.fn("Tailnet.defineService")(function* (job: string) {
       const what = `define ${serviceName(job)}`;
@@ -110,18 +122,10 @@ export class TailnetServices extends Context.Service<TailnetServices>()("alchemy
       const existing =
         response.status === 404
           ? Option.none<TailnetService>()
-          : Option.some(
-              yield* response.json.pipe(
-                Effect.flatMap(S.decodeUnknownEffect(TailnetService)),
-                Effect.mapError(
-                  () =>
-                    new TailnetError({
-                      message: `Tailscale answered ${serviceName(job)} without tags or ports`,
-                    }),
-                ),
-              ),
-            );
-      if (Option.exists(existing, isRouteService)) return { created: false };
+          : Option.some(yield* decodeService(response, job));
+      if (Option.isSome(existing) && isRouteService(existing.value)) {
+        return { created: false, addresses: existing.value.addrs };
+      }
       const request = yield* HttpClientRequest.put(servicePath(job)).pipe(
         HttpClientRequest.bodyJson({
           name: serviceName(job),
@@ -133,8 +137,11 @@ export class TailnetServices extends Context.Service<TailnetServices>()("alchemy
           () => new TailnetError({ message: `could not encode the Service of ${job}` }),
         ),
       );
-      yield* expect(yield* call(request, what), [200], what);
-      return { created: Option.isNone(existing) };
+      const defined = yield* decodeService(
+        yield* expect(yield* call(request, what), [200], what),
+        job,
+      );
+      return { created: Option.isNone(existing), addresses: defined.addrs };
     });
 
     /** Delete the Service of `job`'s route; a missing one is already gone. */
@@ -160,11 +167,15 @@ const TokenAnswer = S.Struct({ access_token: S.NonEmptyString });
 const routePorts = ["tcp:443"];
 
 /** What Tailscale answers for a Service: the parts a route sets. */
-const TailnetService = S.Struct({ tags: S.Array(S.String), ports: S.Array(S.String) });
+const TailnetService = S.Struct({
+  tags: S.Array(S.String),
+  ports: S.Array(S.String),
+  addrs: S.Array(S.String),
+});
 type TailnetService = typeof TailnetService.Type;
 
 /** Whether a stored Service already has exactly a route's tag and ports. */
-export const isRouteService = (service: TailnetService) =>
+export const isRouteService = (service: Pick<TailnetService, "tags" | "ports">) =>
   service.tags.length === 1 &&
   service.tags[0] === routeTag &&
   service.ports.length === routePorts.length &&

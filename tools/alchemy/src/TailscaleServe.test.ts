@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import {
+  isApproved,
   leasedPort,
   routeUrl,
   ServeStatus,
@@ -15,7 +16,7 @@ describe("Tailscale JSON schemas", () => {
   it("decodes the local MagicDNS name and removes no data at the boundary", () => {
     assert.deepEqual(
       S.decodeUnknownSync(TailscaleStatus)({ Self: { DNSName: "cynic.tail.example." } }),
-      { Self: { DNSName: "cynic.tail.example." } },
+      { Self: { DNSName: "cynic.tail.example.", AllowedIPs: [] } },
     );
   });
 
@@ -45,9 +46,25 @@ describe("Tailscale Service target", () => {
   });
 });
 
+describe("Service approval", () => {
+  const addresses = ["100.101.220.76", "fd7a:115c:a1e0::c12a:dc4d"];
+  const status = (allowed: ReadonlyArray<string>) => ({
+    Self: { DNSName: "cynic.tail.example.ts.net.", AllowedIPs: allowed },
+  });
+
+  it("reads approval from the Service address in the host's own AllowedIPs", () => {
+    assert.equal(isApproved(status(["100.99.216.57/32", "100.101.220.76/32"]), addresses), true);
+    assert.equal(isApproved(status(["fd7a:115c:a1e0::c12a:dc4d/128"]), addresses), true);
+  });
+
+  it("reads no approval while the host routes only its own addresses", () => {
+    assert.equal(isApproved(status(["100.99.216.57/32"]), addresses), false);
+  });
+});
+
 describe("Tailnet route address", () => {
   it("puts the job's name in place of the host's in the MagicDNS name", () => {
-    const self = { Self: { DNSName: "cynic.tail.example.ts.net." } };
+    const self = { Self: { DNSName: "cynic.tail.example.ts.net.", AllowedIPs: [] } };
     assert.equal(routeUrl(self, "forgejo"), "https://forgejo.tail.example.ts.net");
   });
 });
