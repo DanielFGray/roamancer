@@ -349,3 +349,25 @@ Design consequences for Alchemy (my inference, not from a source):
 - Whether `/api/{org}/alerts/templates/preview` renders without sending.
 - Traefik CLI flag for the OTLP endpoint, and the form of the `service` label for Nomad-provider routes.
 - Whether apps set a `service_name` that matches their Nomad job name.
+
+## Live check on a scratch server (2026-11-25)
+
+I ran `openobserve/openobserve:v1.1.2` in a local container with a new service account (not root) and a local webhook sink, and Traefik v3.7.18 beside it. These results replace the source readings above where they differ.
+
+- **Alert path.** `/api/v2/default/alerts` works. `/api/default/v2/alerts`, the spelling in the summary above, returns an empty body.
+- **Rights.** A service account created through the API with default rights may create, update and delete templates, destinations and alerts.
+- **Templates and destinations.** As read: POST returns `{"code":200,"id":...,"name":...}`; a second POST of the name gives 400; PUT of a missing name gives 404. `GET` of a destination returns the `Authorization` header in clear.
+- **Alerts.**
+  - Two POSTs of one name make two alerts with two ids. The name filter (`?folder=default&alert_name_substring=<name>`) lists both.
+  - Create fails with 404 "Stream <name> not found" when the alert's `stream_name` holds no data yet. An alert on Traefik's stream can be created only after Traefik has pushed to it.
+  - PUT of the full body returns "Alert Updated". `updated_at` stays `null` after the PUT, so it is no change stamp. `GET` returns the fields in the create body's own units (minutes), with defaults added (`cron`, `align_time`, `ignore_case` ...).
+  - DELETE of a missing id gives 404.
+- **Delete order.** A destination that an alert names gives 409 ("is used by 2 alerts"). A template that a destination names gives 409. Delete alert, then destination, then template.
+- **SSRF guard.** A literal private IP is refused even when it is in `ZO_SSRF_ALLOWED_HOSTS`. An allowed host name passes. Sends to the allowed name go out.
+- **Rendered body.** A custom template `{"message":{"body":"[{alert_status}] {alert_name}: {rows}"}}` with row template `{exported_job} restarted {value} times` posted valid JSON: `{"message":{"body":"[firing] restart_loop: giglist restarted 12 times\n..."}}`, with `Authorization: Bearer ...` and `Content-Type: application/json`. A `"` in a label value arrived as `\\\"`: valid JSON, with a stray backslash in the text. The SQL rule posted `[firing] error_spike: tavern: 25 errors`.
+- **PromQL.** `round`, `increase`, `delta`, `sum by` and `histogram_quantile` work. `increase()` gives fractions, so a message rounds it.
+- **SQL.** `SELECT service_name, count(*) AS errors FROM "default" WHERE severity_number >= 17 GROUP BY service_name HAVING count(*) >= 20` returns only the groups over the limit.
+- **Traefik over OTLP.** Traefik pushed to OpenObserve's `/api/default/v1/metrics`. The streams are `traefik_service_request_duration_seconds_bucket`, `_count`, `_sum`, `_min`, `_max`, plus `traefik_service_requests_total` and the byte counters. Bucket series carry `service` (such as `probe@file`), `code`, `method`, `le`, and resource attributes including `process_command_args`, which holds Traefik's whole command line. `histogram_quantile(0.95, sum by (service, le) (rate(traefik_service_request_duration_seconds_bucket[5m])))` returns one p95 per service.
+- **Bad endpoint.** With the literal endpoint `http://${attr.unique.network.ip-address}:4318/v1/metrics`, Traefik logs "Unable to create OpenTelemetry meter provider" and keeps serving: `/ping` answers 200.
+
+Still unverified: the preview endpoint (it needs a `definition` field I did not work out), live label names in production, and whether Nomad interpolates `${attr.unique.network.ip-address}` in task args.
