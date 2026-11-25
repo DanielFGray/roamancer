@@ -79,6 +79,12 @@ done
 tables=$(sql "$fresh" <<< "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema');")
 echo "Restored $tables tables into $fresh."
 
+# A new database has PostgreSQL's default grants, PUBLIC CONNECT among them. The running
+# app's logins hold CONNECT on the live database only, so the live database's grants are
+# copied to the restored one, in place of its defaults.
+grants=$(sql postgres <<< "SELECT string_agg(format('GRANT %s ON DATABASE %I TO %s;', privilege_type, '$fresh', CASE grantee WHEN 0 THEN 'PUBLIC' ELSE grantee::regrole::text END), ' ') FROM pg_database, aclexplode(coalesce(datacl, acldefault('d', datdba))) WHERE datname = '$database';")
+sql postgres <<< "REVOKE ALL ON DATABASE \"$fresh\" FROM PUBLIC; $grants"
+
 # Without ALLOW_CONNECTIONS false, an app could reconnect between the terminate and the
 # rename, and the rename would fail on its session.
 sql postgres <<SQL

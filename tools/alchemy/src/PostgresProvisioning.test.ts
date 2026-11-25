@@ -1,12 +1,15 @@
 import { describe, it, before, after } from "node:test";
 import * as assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   loginRolePolicy,
   provisionPostgresDatabase,
+  publicCanConnect,
   type PostgresDatabaseDeclaration,
 } from "./PostgresProvisioning.ts";
 import { databaseCreationStatements } from "./OpenBao.ts";
@@ -53,6 +56,27 @@ const declaration = (
   ],
   ...overrides,
 });
+
+/** Whether `username` can open `database` with `password`. */
+const connects = (database: string, username: string, password: string) =>
+  Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`SELECT 1`;
+    }).pipe(
+      Effect.provide(
+        PgClient.layerFrom(
+          PgClient.makeClient({
+            host: "127.0.0.1",
+            port: PORT,
+            database,
+            username,
+            password: Redacted.make(password),
+          }),
+        ),
+      ),
+    ),
+  ).then(Exit.isSuccess);
 
 const query = <A>(database: string, effect: Effect.Effect<A, unknown, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer(database))));
@@ -214,6 +238,42 @@ describe("provisionPostgresDatabase", () => {
       { member: "alchemy_app_needs_api", role: "app_needs_visitor" },
       { member: "alchemy_app_needs_migration", role: "app_needs_owner" },
     ]);
+  });
+
+  it("lets only a database's own logins connect, and takes back a later PUBLIC grant", async () => {
+    const other = declaration({
+      name: "other_app",
+      ownerRole: "other_app_owner",
+      visitorRole: "other_app_visitor",
+      logins: [
+        {
+          name: "alchemy_other_app_api",
+          memberOf: "other_app_visitor",
+          inherit: false,
+          createDatabases: false,
+          password: Redacted.make("other-secret"),
+        },
+      ],
+    });
+    await Effect.runPromise(provisionPostgresDatabase(declaration(), adminLayer));
+    await Effect.runPromise(provisionPostgresDatabase(other, adminLayer));
+
+    assert.equal(await connects("app_needs", "alchemy_app_needs_api", "api-secret"), true);
+    assert.equal(await connects("other_app", "alchemy_other_app_api", "other-secret"), true);
+    assert.equal(await connects("other_app", "alchemy_app_needs_api", "api-secret"), false);
+
+    await query(
+      "postgres",
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`GRANT CONNECT ON DATABASE other_app TO PUBLIC`;
+      }),
+    );
+    const open = () => query("postgres", publicCanConnect("other_app"));
+    assert.deepEqual(await open(), Option.some(true));
+    await Effect.runPromise(provisionPostgresDatabase(other, adminLayer));
+    assert.deepEqual(await open(), Option.some(false));
+    assert.deepEqual(await query("postgres", publicCanConnect("no_such_db")), Option.none());
   });
 
   it("creates a missing extension on an existing database on the next run", async () => {

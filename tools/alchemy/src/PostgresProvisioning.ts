@@ -213,7 +213,10 @@ export const readDatabaseOwner = Effect.fn("PostgresProvisioning.readDatabaseOwn
   return Option.map(Arr.head(databases), (database) => database.owner);
 });
 
-/** Creates the database when missing; fails when it exists under a different owner. */
+/**
+ * Creates the database when missing, and fails when it exists under a different owner. Either
+ * way it then limits who may connect ({@link limitConnect}).
+ */
 export const createDatabase = Effect.fn("PostgresProvisioning.createDatabase")(function* (input: {
   readonly name: string;
   readonly ownerRole: string;
@@ -242,7 +245,40 @@ export const createDatabase = Effect.fn("PostgresProvisioning.createDatabase")(f
             }),
           ),
   });
+  yield* limitConnect(input.name);
   return created;
+});
+
+/**
+ * Takes CONNECT on the database from PUBLIC. PostgreSQL gives PUBLIC CONNECT on every new
+ * database, so without this any login on the cluster could open any app's database. The owner
+ * keeps CONNECT, and every login gets its own grant: `ensureLoginRole` here, and OpenBao's
+ * creation statements (`databaseCreationStatements`). A grant to a group role would not reach
+ * an API login, which does not inherit. TEMPORARY stays with PUBLIC, because a role must
+ * connect before it can use it.
+ */
+export const limitConnect = Effect.fn("PostgresProvisioning.limitConnect")(function* (
+  name: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`REVOKE CONNECT ON DATABASE ${sql(name)} FROM PUBLIC`.pipe(
+    Effect.asVoid,
+    Effect.mapError(
+      () => new PostgresProvisioningError({ operation: "revoke public connect", target: name }),
+    ),
+  );
+});
+
+/** Whether PUBLIC may connect to the database `name`; none when no database has that name. */
+export const publicCanConnect = Effect.fn("PostgresProvisioning.publicCanConnect")(function* (
+  name: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly allowed: boolean }>`
+    SELECT has_database_privilege('public', oid, 'CONNECT') AS allowed
+    FROM pg_database WHERE datname = ${name}
+  `;
+  return Option.map(Arr.head(rows), (row) => row.allowed);
 });
 
 /**

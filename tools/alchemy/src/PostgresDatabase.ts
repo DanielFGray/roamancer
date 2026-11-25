@@ -26,8 +26,10 @@ import {
   createDatabase,
   ensureDatabaseRoles,
   ensureExtensions,
+  limitConnect,
   lockDatabase,
   provisionPostgresDatabase,
+  publicCanConnect,
   PostgresProvisioningError,
   readDatabaseOwner,
   type PostgresDatabaseDeclaration,
@@ -483,6 +485,10 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
               ownerRole,
               extensions: input.news.extensions,
             }).pipe(Effect.provide(adminLayer(target)), catchProvision);
+            yield* limitConnect(target).pipe(
+              Effect.provide(adminLayer("postgres")),
+              catchProvision,
+            );
             return;
           }
           // The copy is built under a temporary name and renamed into place only once it has
@@ -593,9 +599,18 @@ export const PostgresDatabaseProvider = () =>
           const current = Option.map(Arr.head(locations), (location) =>
             connectionUrl(location, news.name),
           );
-          return Option.isSome(current) && Equal.equals(current, stored)
-            ? undefined
-            : { action: "update" as const };
+          if (!(Option.isSome(current) && Equal.equals(current, stored))) {
+            return { action: "update" as const };
+          }
+          // Props cannot show the database's grants either. A database that PUBLIC may open,
+          // or that is missing, takes a reconcile, which revokes the grant. A server that does
+          // not answer takes one too, as a moved one does.
+          const { adminLayer } = yield* adminConnection({ props: news, openBao, nomad });
+          const open = yield* publicCanConnect(news.name).pipe(
+            Effect.provide(adminLayer("postgres")),
+            Effect.catchTag("SqlError", () => Effect.succeed(Option.none<boolean>())),
+          );
+          return Option.getOrElse(open, () => true) ? { action: "update" as const } : undefined;
         }),
         reconcile: Effect.fn(function* ({ news, fqn }) {
           return yield* journal.run(

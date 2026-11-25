@@ -47,6 +47,10 @@ roles, login rules and extensions are production's, with `_dev` in the names.
 - Each dev database `<db>_dev` has an owner role and a visitor role. The API login joins the
   visitor and does not inherit; the migration login inherits the owner and may create
   databases, because graphile-migrate drops and recreates the shadow database.
+- PUBLIC has no CONNECT on the database, so only its owner and its own logins may open it.
+  Each login gets its own grant, because the API login does not inherit one from its group.
+  Each provision run takes back a PUBLIC grant, and each plan of a deployed database checks
+  for one.
 - Every login has a connection limit of 32 and session defaults for statement and
   idle-transaction timeouts, work memory and temp-file size.
 - A comment on each database, the marker, names its app and the date `up` last provisioned it.
