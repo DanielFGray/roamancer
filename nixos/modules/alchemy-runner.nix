@@ -251,8 +251,8 @@ in
         Group = "alchemy";
         ExecStart = "${runnerProgram} fleet serve";
         # HTTPS 443 on this host's MagicDNS name, to the loopback port in
-        # tools/alchemy/src/fleet/Api.ts. App routes are Tailscale Services with names of
-        # their own (docs/design/tailnet-routes.md), so the two never meet. Tailscale keeps the setting, so repeating it is harmless. "-": a
+        # tools/alchemy/src/fleet/Api.ts. Alchemy leases 9000-9099 for app routes, so the
+        # two never meet. Tailscale keeps the setting, so repeating it is harmless. "-": a
         # host that is not logged in to Tailscale (the testground) still serves on loopback.
         ExecStartPost = "-${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 http://127.0.0.1:8780";
         Restart = "on-failure";
