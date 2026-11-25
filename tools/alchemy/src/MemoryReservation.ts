@@ -69,9 +69,9 @@ export const reservationFor = (
 
 /**
  * A reservation moves only when the measured one differs from the one Nomad holds by more than
- * this share of it. A reservation is part of the job spec, so each move restarts the job; the
- * band keeps a deploy made for another reason from restarting a job whose peak barely moved.
- * Above the band the peak has outgrown the held reservation.
+ * this share of it, and by more than one step. A reservation is part of the job spec, so each
+ * move restarts the job; the band keeps a deploy made for another reason from restarting a job
+ * whose peak barely moved. Above the band the peak has outgrown the held reservation.
  */
 export const settleBand = 0.25;
 
@@ -92,7 +92,7 @@ export const settle = (
       const reservedMB = Math.min(heldMB, ceilingMB);
       return Reservation.match(measured, {
         Measured: (fresh) =>
-          Math.abs(fresh.reservedMB - reservedMB) <= reservedMB * settleBand
+          Math.abs(fresh.reservedMB - reservedMB) <= Math.max(reservedMB * settleBand, stepMB)
             ? Reservation.cases.Kept.make({
                 reservedMB,
                 reason: `7-day peak ${fresh.peakMB} MB, which would reserve ${fresh.reservedMB} MB`,
@@ -142,35 +142,51 @@ export const registered = (snapshot: JobSnapshot): Option.Option<number> =>
     Option.flatMapNullishOr((resources) => resources.MemoryMB),
   );
 
+/** A job as a reservation sees it. */
+export interface ReservedJob {
+  readonly name: string;
+  readonly memoryMB: number;
+}
+
 /**
- * The reservations a plan or deploy of a platform cartridge sets, by job name: each job's
- * measure, settled against what Nomad holds for it. The cartridge is checked in, so it cannot
- * hold numbers measured on this host; the runner sends these to the Alchemy child
+ * The reservations a run of a platform cartridge sets, by job name: what `source` gives each
+ * job, settled against what Nomad holds for it. The cartridge is checked in, so it cannot hold
+ * numbers measured on this host; the runner sends these to the Alchemy child
  * (`Cartridge.reservedMemorySetting`). A job that reserves all its memoryMB is left out, so it
- * renders as it did before reservations existed. Prints one line per job for the plan's output.
+ * renders as it did before reservations existed. Prints one line per job for the run's output.
  */
-export const platformReservations = Effect.fn("MemoryReservation.platformReservations")(function* (
+export const platformReservations = <R>(
   cartridge: Cartridge.Cartridge,
-) {
-  const nomad = yield* Nomad;
-  const settled = yield* Effect.forEach(Cartridge.declaredJobs(cartridge), ({ job }) =>
-    Effect.gen(function* () {
-      const held = Option.flatMap(yield* nomad.job(job.name), registered);
-      const reservation = settle(
-        job.memoryMB,
-        held,
-        yield* measure(job.memoryMB, history(job.name)),
-      );
-      yield* Console.log(describe(job.name, job.memoryMB, reservation));
-      return { name: job.name, reservedMB: reservedOf(job.memoryMB, reservation), job };
-    }),
+  source: (job: ReservedJob) => Effect.Effect<Reservation, never, R>,
+) =>
+  Effect.gen(function* () {
+    const nomad = yield* Nomad;
+    const settled = yield* Effect.forEach(Cartridge.declaredJobs(cartridge), ({ job }) =>
+      Effect.gen(function* () {
+        const held = Option.flatMap(yield* nomad.job(job.name), registered);
+        const reservation = settle(job.memoryMB, held, yield* source(job));
+        yield* Console.log(describe(job.name, job.memoryMB, reservation));
+        return { name: job.name, reservedMB: reservedOf(job.memoryMB, reservation), job };
+      }),
+    );
+    return Object.fromEntries(
+      settled
+        .filter(({ reservedMB, job }) => reservedMB < job.memoryMB)
+        .map(({ name, reservedMB }) => [name, reservedMB]),
+    );
+  });
+
+/** A plan's source: the job's measured history. */
+export const measured = (job: ReservedJob) => measure(job.memoryMB, history(job.name));
+
+/**
+ * The source of a deploy that follows no plan, such as the Postgres upgrade's: it measures
+ * nothing, so each job keeps what Nomad holds.
+ */
+export const unmeasured = (_job: ReservedJob) =>
+  Effect.succeed(
+    Reservation.cases.Ceiling.make({ reason: "a deploy without a plan measures nothing" }),
   );
-  return Object.fromEntries(
-    settled
-      .filter(({ reservedMB, job }) => reservedMB < job.memoryMB)
-      .map(({ name, reservedMB }) => [name, reservedMB]),
-  );
-});
 
 /** One line for a plan's output: what `job` reserves and why. */
 export const describe = (job: string, ceilingMB: number, reservation: Reservation) =>

@@ -60,7 +60,14 @@ export const Plan = Operation.job(kinds.plan, {
   subject: ({ stage }) => stage,
   recovery: ({ stage }) => planAgain(stage),
   run: (request, job) =>
-    withSent(request, job.env, (env) => planOrDeploy("plan", request.stage, env)),
+    withSent(request, job.env, (env) => planOrDeploy("plan", request.stage, env)).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (reserved) => writePlanned(request.stage, job.id, reserved),
+        }),
+      ),
+    ),
 });
 
 /** Deploy a stage, after `requireFreshPlan` finds its plan still fresh. */
@@ -73,7 +80,10 @@ export const Deploy = Operation.job(kinds.deploy, {
     Effect.gen(function* () {
       const own = yield* (yield* Store).get(job.id);
       yield* requireFreshPlan(request, own.runnerRevision);
-      yield* withSent(request, job.env, (env) => planOrDeploy("deploy", request.stage, env));
+      const planned = Option.getOrUndefined(yield* readPlanned(request.stage, request.planJobId));
+      yield* withSent(request, job.env, (env) =>
+        planOrDeploy("deploy", request.stage, env, { planned }),
+      );
     }),
 });
 
@@ -190,6 +200,46 @@ const withSent = <A, E, R>(
       return yield* body(sent);
     }),
   );
+
+/**
+ * The memory reservations a plan of a platform stage showed, kept for the deploy that names
+ * it: one file per stage, which each plan of the stage replaces.
+ */
+const plannedFile = (stage: string) => `.alchemy/input/reservations-${stage}.json`;
+const Planned = S.fromJsonString(
+  S.Struct({ planJobId: S.Number, reserved: S.Record(S.String, S.Number) }),
+);
+
+const writePlanned = Effect.fn("writePlanned")(function* (
+  stage: string,
+  planJobId: number,
+  reserved: Readonly<Record<string, number>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(".alchemy/input", { recursive: true });
+  yield* fs.writeFileString(
+    plannedFile(stage),
+    yield* S.encodeEffect(Planned)({ planJobId, reserved }),
+  );
+});
+
+/**
+ * The reservations plan `planJobId` showed for `stage`; none when it was no platform plan.
+ * Fails when a later plan of the stage replaced them: the deploy would not apply what this plan
+ * showed.
+ */
+const readPlanned = Effect.fn("readPlanned")(function* (stage: string, planJobId: number) {
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(plannedFile(stage)))) return Option.none<Record<string, number>>();
+  const stored = yield* S.decodeEffect(Planned)(yield* fs.readFileString(plannedFile(stage)));
+  if (stored.planJobId !== planJobId) {
+    return yield* new PlanStale({
+      planJobId,
+      reason: `plan job ${stored.planJobId} measured the stage's memory since`,
+    });
+  }
+  return Option.some(stored.reserved);
+});
 
 /** Write a recorded deployment's cartridge to `file` and return its ORIGIN and REVISION. */
 const restoreDeployment = Effect.fn("restoreDeployment")(function* (

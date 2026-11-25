@@ -16,7 +16,7 @@ A new app, a staged copy or a build can fail to place on nodes that are two-thir
 ## Rule
 
 - A cartridge service's `memoryMB` is its ceiling: the most memory the task may use. Nomad gets it as `memory_max`.
-- The reservation comes from measured use. Each release computes it once and pins it in the host's copy of the cartridge, the same way it pins the image digest. Each plan or deploy of a platform stage computes it again and keeps the reservation Nomad holds unless the measure moved more than a quarter ("Platform stages").
+- The reservation comes from measured use. Each release computes it once and pins it in the host's copy of the cartridge, the same way it pins the image digest. Each plan of a platform stage computes it again, keeps the reservation Nomad holds unless the measure moved past a band, and its deploy applies what it showed ("Platform stages").
 - Nomad's scheduler already allows memory oversubscription (`nixos/cynic/nomad-acl.nix`), so a task may use more than its reservation, up to its ceiling, when the node has free memory.
 
 ## Where the number comes from
@@ -44,31 +44,35 @@ The rendered job maps `reservedMemoryMB` to Nomad `MemoryMB` and the ceiling to 
 
 ## Platform stages
 
-A platform cartridge is checked in, so it cannot hold a number measured on one host. The runner measures instead, each time it plans or deploys a platform stage (`planOrDeploy`, `MemoryReservation.platformReservations`):
+A platform cartridge is checked in, so it cannot hold a number measured on one host. Only a plan of a platform stage measures (`planOrDeploy`, `MemoryReservation.platformReservations`):
 
 1. For each job of the cartridge, servers included, it measures with the formula above.
 2. It reads the reservation that Nomad holds for the job: the server task's `MemoryMB` when the task has a `MemoryMaxMB`. A task without one holds no reservation.
 3. It settles the two (`MemoryReservation.settle`):
    - With no held reservation, the job takes the measure.
-   - It keeps the held reservation while the measure is within 25% of it. A larger measure means the peak outgrew the reservation; a smaller one frees more than a quarter.
+   - It keeps the held reservation while the measure is within 25% of it, or within one 32 MB step when that is more. A larger measure means the peak outgrew the reservation; a smaller one frees more than the band.
    - It keeps the held reservation when the history cannot be used (OpenObserve down, too few sampled hours), so a missing measure restarts nothing.
    - A held reservation above a lowered `memoryMB` becomes `memoryMB`.
-4. It sends the result to the Alchemy child in `RESERVED_MEMORY`, a JSON object of job name to MB. `Cartridge.resolve` sets each named job's `reservedMemoryMB`. A job whose reservation is all of its `memoryMB` is left out, so it renders as it did before reservations existed. Only `planOrDeploy` sets the setting; a value in the job's environment is dropped.
+4. It prints one line per job and stores the result for the deploy that names the plan, in `.alchemy/input/reservations-<stage>.json` with the plan's job id. Each plan of the stage replaces that file.
+
+The deploy job reads the file and applies exactly those numbers. When a later plan of the stage replaced them, the deploy fails as a stale plan. A deploy that names no plan, such as the Postgres upgrade's, measures nothing: each job keeps what Nomad holds.
+
+The numbers reach the Alchemy child in `RESERVED_MEMORY`, a JSON object of job name to MB. `Cartridge.resolve` sets each named job's `reservedMemoryMB`. A job whose reservation is all of its `memoryMB` is left out, so it renders as it did before reservations existed. Only `planOrDeploy` sets the setting; a value in the job's environment is dropped.
 
 Why this shape:
 
-- **Measuring has no side effects, and a restart does.** A reservation is part of the job spec, so each change restarts the job. The band keeps a deploy made for another reason, such as adding a database to `platform-data`, from restarting Postgres because its peak moved by one 32 MB step.
-- **Nomad holds the state.** The registered job already records the reservation in force, so the runner stores nothing new.
-- **Every render of the stage settles the same way.** The plan, the deploy and the Postgres upgrade's deploys all pass through `planOrDeploy`. Drift compares Alchemy's state with Nomad and does not render the cartridge.
-- **The plan and the deploy measure apart.** Between them a new hourly peak can move the measure across the band's edge, and the deploy then sets a reservation the plan did not show. The band makes this rare, and the deploy prints what each job reserves.
+- **Only a plan the operator saw moves a reservation.** A reservation is part of the job spec, so each change restarts the job. Measuring has no side effects, so every plan measures; the deploy applies what the plan showed.
+- **The band avoids restarts that free little.** It keeps a deploy made for another reason, such as adding a database to `platform-data`, from restarting Postgres or Valkey because a peak moved by one step.
+- **Nomad holds the reservation in force.** The registered job records it, so the only new file is the plan's handoff to its deploy.
+- **Drift is unaffected.** It compares Alchemy's state with Nomad and repairs toward the stored props; it does not render the cartridge.
 
 ## Cost and rollout
 
 - A reservation shrinks only when its app is next released, by a push to `main` or `develop`. Each release restarts the service, as releases do today.
-- A platform job's reservation changes at the first `ops deploy` of its stage after the runner switch, and that deploy restarts it. Nothing deploys a platform stage on its own. Platform services are about 2 GB of the 9.7 GB reserved. Postgres (cgroup peak 506 of 512 MB) and OpenObserve (768 of 768 MB) are expected to keep their whole `memoryMB`.
+- A platform job's reservation changes at the first `ops deploy` of its stage after the runner switch, and that deploy restarts it. Nothing else deploys a platform stage with new numbers. Platform services are about 2 GB of the 9.7 GB reserved. Postgres (cgroup peak 506 of 512 MB) and OpenObserve (768 of 768 MB) are expected to keep their whole `memoryMB`.
 - `ops stage` deploys an operator's staged copy with full reservations.
 - An estimate from the 2026-11-21 cgroup peaks (each since its container started, not a 7-day window): app services would go from about 7.3 GB reserved to about 2.7 GB.
-- Risk: if many services burst toward their ceilings at once, the node runs out of memory, and the kernel kills tasks instead of Nomad refusing to place them. The 25% margin and the page-cache count make this less likely. The nomad dashboard shows reserved and used memory per host, so the gap stays visible.
+- Risk: if many services burst toward their ceilings at once, the node runs out of memory, and the kernel kills tasks instead of Nomad refusing to place them. The 25% headroom and the page-cache count make this less likely. The nomad dashboard shows reserved and used memory per host, so the gap stays visible.
 
 ## Rules this design replaces
 

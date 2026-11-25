@@ -58,6 +58,21 @@ describe("settle", () => {
     }
   });
 
+  it("keeps a small held reservation through a one-step move", () => {
+    for (const [held, fresh] of [
+      [32, 64],
+      [64, 32],
+      [96, 128],
+    ] as const) {
+      assert.equal(
+        settle(512, Option.some(held), measured(fresh))._tag,
+        "Kept",
+        `${held}->${fresh}`,
+      );
+    }
+    assert.deepEqual(settle(512, Option.some(64), measured(128)), measured(128));
+  });
+
   it("moves to the measure once it leaves the band", () => {
     assert.deepEqual(settle(512, Option.some(256), measured(160)), measured(160));
     assert.deepEqual(settle(512, Option.some(256), measured(352)), measured(352));

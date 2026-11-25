@@ -54,17 +54,22 @@ export const stageArgv = (command: "plan" | "deploy" | "destroy" | "drift", stag
  * major its deploy runs; `POSTGRES_MAJOR` is the channel to the Alchemy child process, so any
  * value arriving in `env` is dropped.
  *
- * A platform stage's memory reservations are settled here for the same reason: every plan and
- * deploy of it renders the numbers its jobs run with, so a deploy made for another reason does
- * not reset them. They reach the child in `Cartridge.reservedMemorySetting`, which only this
- * function sets.
+ * A platform stage's memory reservations are settled here for the same reason: every run of it
+ * renders the numbers its jobs run with. Only a plan measures. A deploy applies `planned`, the
+ * numbers its plan showed, and a deploy without them keeps what Nomad holds, so no deploy resizes
+ * a job the operator was not shown. They reach the child in `Cartridge.reservedMemorySetting`,
+ * which only this function sets. Answers what it sent for a platform stage, none for an app.
  */
 export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   command: "plan" | "deploy",
   stage: string,
   inherited: Record<string, string>,
-  postgresMajor?: number,
+  options: {
+    readonly postgresMajor?: number;
+    readonly planned?: Readonly<Record<string, number>>;
+  } = {},
 ) {
+  const { postgresMajor, planned } = options;
   const {
     POSTGRES_MAJOR: _major,
     [Cartridge.reservedMemorySetting]: _reserved,
@@ -81,18 +86,31 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   const recorded = cartridgeFile !== undefined && origin !== undefined && revision !== undefined;
   if (recorded) yield* checkDeployment(stage, cartridgeFile, origin, revision);
   yield* checkSecrets(stage, cartridgeFile);
-  if (cartridgeFile === undefined) {
-    const platform = yield* Cartridge.findPlatform(Package.root, stage);
-    if (Option.isSome(platform)) {
-      env[Cartridge.reservedMemorySetting] = JSON.stringify(
-        yield* MemoryReservation.platformReservations(platform.value),
-      );
-    }
+  const platform =
+    cartridgeFile === undefined
+      ? yield* Cartridge.findPlatform(Package.root, stage)
+      : Option.none<Cartridge.Cartridge>();
+  const reserved = yield* Option.match(platform, {
+    onNone: () => Effect.succeed(Option.none<Readonly<Record<string, number>>>()),
+    onSome: (cartridge) =>
+      Effect.asSome(
+        command === "plan"
+          ? MemoryReservation.platformReservations(cartridge, MemoryReservation.measured)
+          : planned === undefined
+            ? MemoryReservation.platformReservations(cartridge, MemoryReservation.unmeasured)
+            : Console.log(`memory reservations from the plan: ${JSON.stringify(planned)}`).pipe(
+                Effect.as(planned),
+              ),
+      ),
+  });
+  if (Option.isSome(reserved)) {
+    env[Cartridge.reservedMemorySetting] = JSON.stringify(reserved.value);
   }
   yield* runAlchemy(stageArgv(command, stage), env);
   if (recorded && command === "deploy") {
     yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
   }
+  return reserved;
 });
 
 const platformDataStage = "platform-data";
@@ -110,7 +128,7 @@ export const postgresHostLayer = (env: Record<string, string>) =>
     >().pipe(
       Effect.map((services) =>
         PostgresUpgrade.PostgresHost.layerDeploying((major) =>
-          planOrDeploy("deploy", platformDataStage, env, major).pipe(
+          planOrDeploy("deploy", platformDataStage, env, { postgresMajor: major }).pipe(
             Effect.provide(services),
             Effect.mapError((error) => new JobCommandError({ message: String(error.message) })),
           ),

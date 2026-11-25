@@ -194,9 +194,15 @@ describe("planOrDeploy of the platform data stage", () => {
     env?: Record<string, string>;
     major?: number;
     held?: Record<string, number>;
+    command?: "plan" | "deploy";
+    planned?: Record<string, number>;
   }) =>
     record({
-      program: (env) => planOrDeploy("deploy", "platform-data", env, options.major),
+      program: (env) =>
+        planOrDeploy(options.command ?? "deploy", "platform-data", env, {
+          postgresMajor: options.major,
+          planned: options.planned,
+        }),
       env: options.env ?? {},
       postgresVolume: options.postgresVolume,
       held: options.held,
@@ -225,13 +231,30 @@ describe("planOrDeploy of the platform data stage", () => {
     }
   });
 
-  it("sends each held reservation when the history cannot be read, and none for an unheld job", async () => {
+  it("plans each held reservation when the history cannot be read, and none for an unheld job", async () => {
     const { reserved, error } = await deploy({
-      postgresVolume: dataVolume(running),
+      command: "plan",
       held: { postgres: 256 },
       env: { [reservedMemorySetting]: JSON.stringify({ valkey: 64 }) },
     });
     assert.equal(error, undefined);
+    assert.deepEqual(reserved, [JSON.stringify({ postgres: 256 })]);
+  });
+
+  it("deploys the reservations its plan showed", async () => {
+    const { reserved } = await deploy({
+      postgresVolume: dataVolume(running),
+      held: { postgres: 256 },
+      planned: { valkey: 64 },
+    });
+    assert.deepEqual(reserved, [JSON.stringify({ valkey: 64 })]);
+  });
+
+  it("keeps what Nomad holds when a deploy follows no plan, as the upgrade's do", async () => {
+    const { reserved } = await deploy({
+      postgresVolume: dataVolume(running),
+      held: { postgres: 256 },
+    });
     assert.deepEqual(reserved, [JSON.stringify({ postgres: 256 })]);
   });
 
