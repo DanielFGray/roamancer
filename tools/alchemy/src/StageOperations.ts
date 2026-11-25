@@ -115,18 +115,20 @@ export const Rollback = Operation.job(kinds.rollback, {
   subject: ({ name }) => name,
   recovery: ({ name }) => planAgain(name),
   run: ({ name, deploymentId }, job) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.makeDirectory(".alchemy/input", { recursive: true });
-      const cartridgeFile = `.alchemy/input/rollback-${name}-${deploymentId}.json`;
-      const { origin, revision } = yield* restoreDeployment(name, deploymentId, cartridgeFile);
-      yield* planOrDeploy("deploy", name, {
-        ...job.env,
-        CARTRIDGE_FILE: cartridgeFile,
-        ORIGIN: origin,
-        REVISION: revision,
-      });
-    }),
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        // The deployment record keeps the cartridge, so the file lasts only as long as the job.
+        const cartridgeFile = yield* fs.makeTempFileScoped();
+        const { origin, revision } = yield* restoreDeployment(name, deploymentId, cartridgeFile);
+        yield* planOrDeploy("deploy", name, {
+          ...job.env,
+          CARTRIDGE_FILE: cartridgeFile,
+          ORIGIN: origin,
+          REVISION: revision,
+        });
+      }),
+    ),
 });
 
 /**
