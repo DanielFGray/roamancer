@@ -19,6 +19,7 @@ import { commands as postgresCommands } from "./PostgresCommands.ts";
 import { commands as signoffCommands } from "./Signoff.ts";
 import { commands as promoteCommands } from "./Promote.ts";
 import { commands as stageCommands } from "./stage.ts";
+import { commands as tailnetCommands } from "./TailnetCommands.ts";
 import { commands as jobCommands } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
 import { secret } from "./secrets.ts";
@@ -85,6 +86,7 @@ const ops = Command.make("ops").pipe(
     ...signoffCommands,
     ...promoteCommands,
     ...repoCommands,
+    ...tailnetCommands,
     ...retireCommands,
     ...postgresCommands,
     ...devCommands,

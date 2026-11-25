@@ -4,7 +4,7 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import type { ExpandedResource } from "./Cartridge.ts";
-import { Job, ExpandedJob, ExpandedSecretReference, SecretReference, tailnetPath } from "./Job.ts";
+import { Job, ExpandedJob, ExpandedSecretReference, SecretReference } from "./Job.ts";
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
@@ -52,7 +52,6 @@ type DeployedGeneratedSecret = {
 
 type TailscaleServeOutput = {
   readonly id: string;
-  readonly port: number;
   readonly url: string;
 };
 type DeployedServe = { readonly name: string; readonly resource: TailscaleServeOutput };
@@ -147,7 +146,7 @@ export const compose = <R>(
         Match.when({ _tag: "TailscaleServe" }, ({ serviceName }) =>
           Effect.gen(function* () {
             const resource = yield* constructors.TailscaleServe(serveResourceId(serviceName), {
-              path: tailnetPath(serviceName),
+              job: serviceName,
             });
             return {
               ...state,

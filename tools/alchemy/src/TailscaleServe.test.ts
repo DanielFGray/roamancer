@@ -3,25 +3,13 @@ import * as assert from "node:assert/strict";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import {
-  leasePort,
-  planServe,
+  leasedPort,
+  routeUrl,
   ServeStatus,
+  servesPort,
+  serviceTarget,
   TailscaleStatus,
-  servedTarget,
 } from "./TailscaleServe.ts";
-
-describe("Tailscale Serve port lease", () => {
-  it("chooses the lowest unused port in the lease range", () => {
-    assert.deepEqual(leasePort([9000, 9002]), Option.some(9001));
-  });
-
-  it("returns none when every port is occupied", () => {
-    assert.deepEqual(
-      leasePort(Array.from({ length: 100 }, (_, index) => 9000 + index)),
-      Option.none(),
-    );
-  });
-});
 
 describe("Tailscale JSON schemas", () => {
   it("decodes the local MagicDNS name and removes no data at the boundary", () => {
@@ -31,80 +19,54 @@ describe("Tailscale JSON schemas", () => {
     );
   });
 
-  it("decodes the TCP and Web routes from Serve status", () => {
-    assert.deepEqual(
-      S.decodeUnknownSync(ServeStatus)({
-        TCP: { "443": { HTTPS: true } },
-        Web: {
-          "cynic.tail.example:443": {
-            Handlers: { "/": { Proxy: "http://127.0.0.1:80" } },
-          },
-        },
-      }),
-      {
-        TCP: { "443": { HTTPS: true } },
-        Web: {
-          "cynic.tail.example:443": {
-            Handlers: { "/": { Proxy: "http://127.0.0.1:80" } },
-          },
-        },
-      },
-    );
-  });
-
-  it("decodes a raw TCP forward beside the HTTPS routes", () => {
-    const status = S.decodeUnknownSync(ServeStatus)({
-      TCP: { "5432": { TCPForward: "10.13.37.196:5432" }, "9000": { HTTPS: true } },
-    });
-    assert.deepEqual(Object.keys(status.TCP), ["5432", "9000"]);
-  });
-
   it("decodes an empty Serve config, which Tailscale prints as {}", () => {
-    assert.deepEqual(S.decodeUnknownSync(ServeStatus)({}), { TCP: {}, Web: {} });
+    assert.deepEqual(S.decodeUnknownSync(ServeStatus)({}), { Web: {}, Services: {} });
   });
 });
 
-describe("Tailscale Serve target", () => {
+describe("Tailscale Service target", () => {
   const target = "http://10.13.37.83:18081/_tailnet/openobserve/";
-  const web = { "cynic.tail.example:9000": { Handlers: { "/": { Proxy: target } } } };
-
-  it("reads the target that the leased port proxies to", () => {
-    assert.deepEqual(servedTarget(web, 9000), Option.some(target));
+  const status = S.decodeUnknownSync(ServeStatus)({
+    TCP: { "443": { HTTPS: true } },
+    Services: {
+      "svc:openobserve": {
+        TCP: { "443": { HTTPS: true } },
+        Web: { "openobserve.tail.example:443": { Handlers: { "/": { Proxy: target } } } },
+      },
+    },
   });
 
-  it("reads none for a port that serves nothing", () => {
-    assert.deepEqual(servedTarget({}, 9000), Option.none());
-    assert.deepEqual(servedTarget(web, 9001), Option.none());
+  it("reads the target that the job's Service proxies to", () => {
+    assert.deepEqual(serviceTarget(status, "openobserve"), Option.some(target));
+  });
+
+  it("reads none for a job whose Service the host does not serve", () => {
+    assert.deepEqual(serviceTarget(status, "forgejo"), Option.none());
   });
 });
 
-describe("Tailscale Serve plan", () => {
-  const target = "http://10.13.37.83:18081/_tailnet/openobserve/";
-  const serving = (port: number, proxy: string) => ({
-    TCP: { [port]: { HTTPS: true } },
-    Web: { [`cynic.tail.example:${port}`]: { Handlers: { "/": { Proxy: proxy } } } },
+describe("Tailnet route address", () => {
+  it("puts the job's name in place of the host's in the MagicDNS name", () => {
+    const self = { Self: { DNSName: "cynic.tail.example.ts.net." } };
+    assert.equal(routeUrl(self, "forgejo"), "https://forgejo.tail.example.ts.net");
+  });
+});
+
+describe("Port lease of a route made before Services", () => {
+  const status = S.decodeUnknownSync(ServeStatus)({
+    Web: {
+      "cynic.tail.example:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8080" } } },
+      "cynic.tail.example:9001": { Handlers: { "/": { Proxy: "http://10.13.37.83:18081/" } } },
+    },
   });
 
-  it("leases the lowest free port for a new resource and serves it", () => {
-    const status = serving(9000, "http://other/");
-    assert.deepEqual(
-      planServe(status, Option.none(), target),
-      Option.some({ port: 9001, serve: true }),
-    );
+  it("reads the port an old output recorded, and none from a new output", () => {
+    assert.deepEqual(leasedPort({ id: "x", port: 9001, url: "u" }), Option.some(9001));
+    assert.deepEqual(leasedPort({ id: "x", service: "svc:x", url: "u" }), Option.none());
   });
 
-  it("keeps the recorded port and serves it again when it proxies an old target", () => {
-    const status = serving(9000, "http://127.0.0.1:10000");
-    assert.deepEqual(
-      planServe(status, Option.some(9000), target),
-      Option.some({ port: 9000, serve: true }),
-    );
-  });
-
-  it("leaves Serve alone when the recorded port already proxies the target", () => {
-    assert.deepEqual(
-      planServe(serving(9000, target), Option.some(9000), target),
-      Option.some({ port: 9000, serve: false }),
-    );
+  it("finds whether the host still serves that port", () => {
+    assert.equal(servesPort(status, 9001), true);
+    assert.equal(servesPort(status, 9002), false);
   });
 });

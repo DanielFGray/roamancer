@@ -76,8 +76,8 @@ const makeConstructors = () => {
       tailscaleServeCalls.push({ id, props });
       return declare(id, {
         id: `${id}-ts`,
-        port: 9000,
-        url: `https://cynic.tail.example:9000`,
+        service: `svc:${props.job}`,
+        url: `https://${props.job}.tail.example`,
       });
     },
     GeneratedSecret: (id: string, props: GeneratedSecretProps) => {
@@ -130,10 +130,10 @@ describe("Compose", () => {
     const deployed = await Effect.runPromise(compose(expand(cartridge), constructors));
     assert.deepEqual(
       deployed.tailnetServes.map((serve) => serve.resource.url),
-      ["https://cynic.tail.example:9000"],
+      [`https://${service.name}.tail.example`],
     );
     assert.deepEqual(tailscaleServeCalls, [
-      { id: `tailscale-serve-${service.name}`, props: { path: `/_tailnet/${service.name}/` } },
+      { id: `tailscale-serve-${service.name}`, props: { job: service.name } },
     ]);
     const job = nomadJobCalls.find((call) => call.id === service.name);
     assert.ok(job);
@@ -144,7 +144,7 @@ describe("Compose", () => {
         (entry) =>
           "value" in entry &&
           entry.name === "ROOT_URL" &&
-          entry.value === "https://cynic.tail.example:9000",
+          entry.value === `https://${service.name}.tail.example`,
       ),
     );
   });
@@ -449,7 +449,7 @@ describe("Compose", () => {
     assert.deepEqual(
       forgejo.props.environment.find((entry) => entry.name === "FORGEJO__server__ROOT_URL"),
       // The fake Tailscale Serve resource's URL: the job learns its own tailnet address.
-      { name: "FORGEJO__server__ROOT_URL", value: "https://cynic.tail.example:9000" },
+      { name: "FORGEJO__server__ROOT_URL", value: "https://forgejo.tail.example" },
     );
   });
 

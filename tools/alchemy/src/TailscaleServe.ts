@@ -1,90 +1,82 @@
+/**
+ * A tailnet route: the Tailscale Service `svc:<job>` on the control host, which serves
+ * `https://<job>.<tailnet>.ts.net` and forwards to Traefik's tailnet entrypoint under the job's
+ * path (docs/design/tailnet-routes.md). Each route has its own host name, so a browser keeps each
+ * app's cookies apart; a port of one shared name could not.
+ */
 import * as Alchemy from "alchemy";
 import * as Provider from "alchemy/Provider";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { ChildProcess } from "effect/process";
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
-import { tailnetEntrypoint } from "./Job.ts";
+import { tailnetEntrypoint, tailnetPath } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { dependencyRegistrationRetry, firstServiceLocation } from "./ServiceRegistration.ts";
-
-export const TailscaleStatus = S.Struct({
-  Self: S.Struct({ DNSName: S.NonEmptyString }),
-});
-export type TailscaleStatus = typeof TailscaleStatus.Type;
-
-// Tailscale omits TCP and Web when no entry is served, so `{}` means an empty config.
-// Each TCP entry sets only the fields of its kind (omitempty): an HTTPS route carries
-// HTTPS, and a raw forward carries TCPForward and no HTTPS.
-export const ServeStatus = S.Struct({
-  TCP: S.Record(
-    S.String.check(S.isPattern(/^[0-9]+$/)),
-    S.Struct({ HTTPS: S.optionalKey(S.Boolean), TCPForward: S.optionalKey(S.String) }),
-  ).pipe(S.withDecodingDefaultKey(Effect.succeed({}))),
-  Web: S.Record(
-    S.String,
-    S.Struct({ Handlers: S.Struct({ "/": S.Struct({ Proxy: S.String }) }) }),
-  ).pipe(S.withDecodingDefaultKey(Effect.succeed({}))),
-});
-export type ServeStatus = typeof ServeStatus.Type;
-export type ServeWeb = ServeStatus["Web"];
-
-/** The target that Serve proxies the leased HTTPS port to; none when the port serves nothing. */
-export const servedTarget = (web: ServeWeb, port: number): Option.Option<string> =>
-  Option.map(
-    Arr.findFirst(Object.entries(web), ([address]) => address.endsWith(`:${port}`)),
-    ([, entry]) => entry.Handlers["/"].Proxy,
-  );
-
-export const servePortRange: { readonly first: number; readonly last: number } = {
-  first: 9000,
-  last: 9099,
-};
-
-/** Pick the lowest unused HTTPS Serve port. None means the lease range is exhausted. */
-export const leasePort = (portsInUse: ReadonlyArray<number>): Option.Option<number> => {
-  const occupied = new Set(portsInUse);
-  return Option.fromNullishOr(
-    Array.from(
-      { length: servePortRange.last - servePortRange.first + 1 },
-      (_, index) => servePortRange.first + index,
-    ).find((port) => !occupied.has(port)),
-  );
-};
-
-/**
- * Where a Serve resource forwards and whether Serve must be told: the recorded port stays this
- * resource's lease, whatever it serves now; a new resource takes the lowest free port. None
- * means the lease range is exhausted.
- */
-export const planServe = (
-  status: ServeStatus,
-  recordedPort: Option.Option<number>,
-  target: string,
-): Option.Option<{ readonly port: number; readonly serve: boolean }> =>
-  Option.map(
-    Option.orElse(recordedPort, () => leasePort(Object.keys(status.TCP).map(Number))),
-    (port) => ({
-      port,
-      serve: Option.getOrUndefined(servedTarget(status.Web, port)) !== target,
-    }),
-  );
+import { serviceName, TailnetServices } from "./Tailnet.ts";
 
 export const TailscaleServeProps = S.Struct({
-  // The path before each request, which tells Traefik the job (Job.tailnetPath).
-  path: S.String,
+  /** The Nomad job the route reaches; it names the Service and the path Traefik routes on. */
+  job: S.String,
 });
 export type TailscaleServeProps = typeof TailscaleServeProps.Type;
 
 export interface TailscaleServe extends Alchemy.Resource<
   "Tailscale.Serve",
   TailscaleServeProps,
-  { id: string; port: number; url: string }
+  { id: string; service: string; url: string }
 > {}
 export const TailscaleServe = Alchemy.Resource<TailscaleServe>("Tailscale.Serve");
+
+/**
+ * The Nomad service of Traefik, which serves the tailnet entrypoint (platform/ingress).
+ * Serve reaches it at the LAN address that Nomad registers for it.
+ */
+export const ingressService = "traefik";
+
+export const TailscaleStatus = S.Struct({
+  Self: S.Struct({ DNSName: S.NonEmptyString }),
+});
+export type TailscaleStatus = typeof TailscaleStatus.Type;
+
+const WebHandlers = S.Record(
+  S.String,
+  S.Struct({ Handlers: S.Struct({ "/": S.Struct({ Proxy: S.String }) }) }),
+).pipe(S.withDecodingDefaultKey(Effect.succeed({})));
+
+// Tailscale omits a map when it holds no entry, so `{}` means an empty config. Web holds the
+// host's own name and ports: the fleet page, and the port leases of routes made before Services.
+export const ServeStatus = S.Struct({
+  Web: WebHandlers,
+  Services: S.Record(S.String, S.Struct({ Web: WebHandlers })).pipe(
+    S.withDecodingDefaultKey(Effect.succeed({})),
+  ),
+});
+export type ServeStatus = typeof ServeStatus.Type;
+
+/** What the host's Service for `job` forwards to; none when the host serves no such Service. */
+export const serviceTarget = (status: ServeStatus, job: string): Option.Option<string> =>
+  Option.flatMap(Option.fromNullishOr(status.Services[serviceName(job)]), (service) =>
+    Option.fromNullishOr(Object.values(service.Web)[0]?.Handlers["/"].Proxy),
+  );
+
+/** The route's address: the job's name in place of the host's in the host's MagicDNS name. */
+export const routeUrl = (status: TailscaleStatus, job: string) =>
+  `https://${job}.${status.Self.DNSName.replace(/\.$/, "").split(".").slice(1).join(".")}`;
+
+/**
+ * A route made before Services leased an HTTPS port of the host's own name and recorded it in
+ * its output. That port still carries the shared-name cookies, so the route's next reconcile or
+ * delete turns it off. Outputs written since record no port.
+ */
+const LeasedPort = S.Struct({ port: S.Number });
+export const leasedPort = (output: unknown): Option.Option<number> =>
+  Option.map(S.decodeUnknownOption(LeasedPort)(output), ({ port }) => port);
+
+export const servesPort = (status: ServeStatus, port: number) =>
+  Object.keys(status.Web).some((address) => address.endsWith(`:${port}`));
 
 export class TailscaleServeError extends S.TaggedError<TailscaleServeError>()(
   "TailscaleServeError",
@@ -97,6 +89,82 @@ export class TailscaleServeError extends S.TaggedError<TailscaleServeError>()(
     return `Tailscale Serve ${this.operation}: ${this.detail}`;
   }
 }
+
+/**
+ * Define the job's Service, then serve it: a host that advertises an undefined Service is never
+ * approved. The tailnet policy approves the host by the Service's tag, in seconds, but the first
+ * request waits up to a minute while the host fetches the name's certificate.
+ */
+export const TailscaleServeProvider = Provider.effect(
+  TailscaleServe,
+  Effect.gen(function* () {
+    const nomad = yield* Nomad;
+    const services = yield* TailnetServices;
+
+    const releaseLease = Effect.fn("TailscaleServe.releaseLease")(function* (
+      status: ServeStatus,
+      output: unknown,
+    ) {
+      const port = leasedPort(output);
+      if (Option.isSome(port) && servesPort(status, port.value)) {
+        yield* commandOutput(["serve", `--https=${port.value}`, "off"]);
+      }
+    });
+
+    return TailscaleServe.Provider.of({
+      list: () => Effect.succeed([]),
+      stables: ["id"],
+      reconcile: Effect.fn(function* ({ news, output, fqn }) {
+        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+        const ingress = yield* firstServiceLocation(
+          ingressService,
+          nomad.service(ingressService),
+          dependencyRegistrationRetry,
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new TailscaleServeError({ operation: "find ingress", detail: cause.message }),
+          ),
+        );
+        const target = `http://${ingress.Address}:${tailnetEntrypoint.port}${tailnetPath(news.job)}`;
+        const { created } = yield* services.defineService(news.job);
+        const served = serviceTarget(status, news.job);
+        // An advertise from before the Service existed is never approved, so a new Service
+        // starts from a cleared config. Otherwise serving again replaces the target in place.
+        if (created && Option.isSome(served)) {
+          yield* commandOutput(["serve", "clear", serviceName(news.job)]);
+        }
+        if (created || Option.getOrUndefined(served) !== target) {
+          yield* commandOutput([
+            "serve",
+            `--service=${serviceName(news.job)}`,
+            "--https=443",
+            target,
+          ]);
+        }
+        yield* releaseLease(status, output);
+        const self = yield* decodeCommand(TailscaleStatus, ["status", "--json"]);
+        return { id: fqn, service: serviceName(news.job), url: routeUrl(self, news.job) };
+      }),
+      delete: Effect.fn(function* ({ olds, output }) {
+        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+        // A route stored before Services has props `{ path }` and only a port lease.
+        const job = Option.map(
+          S.decodeUnknownOption(TailscaleServeProps)(olds),
+          (props) => props.job,
+        );
+        if (Option.isSome(job)) {
+          if (Option.isSome(serviceTarget(status, job.value))) {
+            yield* commandOutput(["serve", "clear", serviceName(job.value)]);
+          }
+          yield* services.deleteService(job.value);
+        }
+        yield* releaseLease(status, output);
+      }),
+      read: ({ output }) => Effect.succeed(output),
+    });
+  }),
+);
 
 const commandOutput = Effect.fn("TailscaleServe.commandOutput")(function* (
   args: ReadonlyArray<string>,
@@ -128,68 +196,3 @@ const decodeCommand = <A extends S.Constraint>(schema: A, args: ReadonlyArray<st
       ),
     ),
   );
-
-// Serve keeps one handler per mount, so serving a port again replaces its target.
-const ensureServed = (port: number, target: string) =>
-  commandOutput(["serve", "--bg", `--https=${port}`, target]).pipe(Effect.asVoid);
-
-/**
- * The Nomad service of Traefik, which serves the tailnet entrypoint (platform/ingress).
- * Serve reaches it at the LAN address that Nomad registers for it.
- */
-export const ingressService = "traefik";
-
-/**
- * A leased HTTPS port on the control host that forwards to Traefik's tailnet entrypoint,
- * under the job's path. Traefik then finds the job on any node through its service tags.
- */
-export const TailscaleServeProvider = Provider.effect(
-  TailscaleServe,
-  Effect.gen(function* () {
-    const nomad = yield* Nomad;
-    return TailscaleServe.Provider.of({
-      list: () => Effect.succeed([]),
-      stables: ["id"],
-      reconcile: Effect.fn(function* ({ news, output, fqn }) {
-        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-        const ingress = yield* firstServiceLocation(
-          ingressService,
-          nomad.service(ingressService),
-          dependencyRegistrationRetry,
-        ).pipe(
-          Effect.mapError(
-            (cause) =>
-              new TailscaleServeError({ operation: "find ingress", detail: cause.message }),
-          ),
-        );
-        const target = `http://${ingress.Address}:${tailnetEntrypoint.port}${news.path}`;
-        const plan = yield* Option.match(
-          planServe(status, Option.fromNullishOr(output?.port), target),
-          {
-            onNone: () =>
-              Effect.fail(
-                new TailscaleServeError({
-                  operation: "lease",
-                  detail: "ports 9000-9099 are all in use",
-                }),
-              ),
-            onSome: Effect.succeed,
-          },
-        );
-        const hostname = yield* decodeCommand(TailscaleStatus, ["status", "--json"]).pipe(
-          Effect.map((value) => value.Self.DNSName.replace(/\.$/, "")),
-        );
-        if (plan.serve) yield* ensureServed(plan.port, target);
-        return { id: fqn, port: plan.port, url: `https://${hostname}:${plan.port}` };
-      }),
-      delete: Effect.fn(function* ({ output }) {
-        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-        // The recorded port is this resource's lease, so it goes off whatever it serves now.
-        if (Option.isSome(servedTarget(status.Web, output.port))) {
-          yield* commandOutput(["serve", `--https=${output.port}`, "off"]);
-        }
-      }),
-      read: ({ output }) => Effect.succeed(output),
-    });
-  }),
-);

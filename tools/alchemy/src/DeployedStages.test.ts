@@ -64,12 +64,16 @@ const job = (name: string, routes: ReadonlyArray<object>, commit?: string) =>
     },
     { id: name },
   );
-const serve = (jobName: string, port: number) =>
+const serve = (jobName: string) =>
   created(
     serveResourceId(jobName),
     "Tailscale.Serve",
-    { path: `/_tailnet/${jobName}/` },
-    { id: serveResourceId(jobName), port, url: `https://cynic.tail.example:${port}` },
+    { job: jobName },
+    {
+      id: serveResourceId(jobName),
+      service: `svc:${jobName}`,
+      url: `https://${jobName}.tail.example`,
+    },
   );
 const dashboard = (name: string, title: string, dashboardId: string) =>
   created(
@@ -107,7 +111,7 @@ describe("endpoints", () => {
         ],
         "giglist-staged": [
           job("giglist-api-staged", [tailnet], "bbb"),
-          serve("giglist-api-staged", 9002),
+          serve("giglist-api-staged"),
         ],
       },
       endpoints,
@@ -129,7 +133,7 @@ describe("endpoints", () => {
           job: "giglist-api-staged",
           revision: "bbb",
           access: "tailnet",
-          url: "https://cynic.tail.example:9002",
+          url: "https://giglist-api-staged.tail.example",
         },
         {
           app: "giglist",
@@ -148,7 +152,7 @@ describe("endpoints", () => {
       {
         "platform-observability": [
           job("openobserve", [tailnet]),
-          creating(serve("openobserve", 9000)),
+          creating(serve("openobserve")),
           creating(job("otel-collector", [publicRoute("otel.example")])),
         ],
       },
@@ -206,7 +210,7 @@ describe("dashboards", () => {
     const links = await read(
       {
         "platform-observability": [
-          serve("openobserve", 9000),
+          serve("openobserve"),
           dashboard("services", "Services", "41"),
           dashboard("nomad", "Nomad cluster", "42"),
         ],
@@ -219,12 +223,12 @@ describe("dashboards", () => {
         {
           name: "nomad",
           title: "Nomad cluster",
-          url: viewUrl("https://cynic.tail.example:9000", "42"),
+          url: viewUrl("https://openobserve.tail.example", "42"),
         },
         {
           name: "services",
           title: "Services",
-          url: viewUrl("https://cynic.tail.example:9000", "41"),
+          url: viewUrl("https://openobserve.tail.example", "41"),
         },
       ],
     );
@@ -241,7 +245,7 @@ describe("dashboards", () => {
     const links = await read(
       {
         "platform-observability": [
-          creating(serve("openobserve", 9000)),
+          creating(serve("openobserve")),
           dashboard("nomad", "Nomad cluster", "42"),
         ],
       },

@@ -7,6 +7,7 @@ import { PostgresDatabaseProvider } from "./PostgresDatabase.ts";
 import { ValkeyAccessProvider } from "./ValkeyAccess.ts";
 import { GeneratedSecretProvider } from "./GeneratedSecret.ts";
 import { TailscaleServeProvider } from "./TailscaleServe.ts";
+import { TailnetServices } from "./Tailnet.ts";
 import { OpenObserveDashboardProvider } from "./OpenObserveDashboard.ts";
 import { GarageBucketProvider } from "./GarageBucket.ts";
 import * as NomadLive from "./Nomad.ts";
@@ -19,7 +20,7 @@ export const providers = Layer.mergeAll(
   PostgresDatabaseProvider(),
   ValkeyAccessProvider(),
   GeneratedSecretProvider(),
-  TailscaleServeProvider,
+  TailscaleServeProvider.pipe(Layer.provide(TailnetServices.layerNoDeps)),
   OpenObserveDashboardProvider(),
   GarageBucketProvider(),
 ).pipe(

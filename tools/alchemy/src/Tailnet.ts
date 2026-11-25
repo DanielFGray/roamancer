@@ -1,0 +1,155 @@
+/**
+ * The tailnet's Services, which give each tailnet route its own name,
+ * `https://<job>.<tailnet>.ts.net` (docs/design/tailnet-routes.md). A Service must be defined
+ * through Tailscale's API before the control host serves it: a host that advertises an undefined
+ * Service is never approved. The runner defines and deletes Services with an OAuth client that the
+ * operator stores in OpenBao (`ops tailnet credential`). The client carries `tag:server`, which owns
+ * `tag:route` in the tailnet policy, so it may tag each Service `tag:route`; the policy's
+ * `autoApprovers.services` entry for that tag then approves the control host.
+ */
+import { Context, Effect, Layer, Option, Redacted, Schema as S } from "effect";
+import {
+  FetchHttpClient,
+  HttpClient,
+  type HttpClientError,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
+import { OpenBao } from "./OpenBao.ts";
+import { platformMount } from "./Workload.ts";
+
+/** Where OpenBao holds the OAuth client, under `clientIdKey` and `clientSecretKey`. */
+export const credentialPath = `${platformMount}/data/tailscale`;
+export const clientIdKey = "client_id";
+export const clientSecretKey = "client_secret";
+
+/** The tag on every route's Service; the tailnet policy auto-approves the control host for it. */
+export const routeTag = "tag:route";
+
+/** The Service of a tailnet route. Its name is a DNS label, and so is a job's name. */
+export const serviceName = (job: string) => `svc:${job}`;
+
+export class TailnetError extends S.TaggedError<TailnetError>()("TailnetError", {
+  message: S.String,
+}) {}
+
+const api = "https://api.tailscale.com/api/v2";
+
+export class TailnetServices extends Context.Service<TailnetServices>()("alchemy/Tailnet", {
+  make: Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient;
+    const openBao = yield* OpenBao;
+
+    const failed = (what: string) => (error: HttpClientError.HttpClientError) =>
+      new TailnetError({ message: `Tailscale's API did not answer to ${what}: ${error.message}` });
+
+    // An access token lives one hour, and a deploy calls the API a few times, so each call asks
+    // for a new one instead of keeping one between calls.
+    const accessToken = Effect.gen(function* () {
+      const stored = yield* openBao
+        .readKvData(credentialPath)
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new TailnetError({ message: `could not read ${credentialPath}: ${error.message}` }),
+          ),
+        );
+      const credential = Option.flatMap(stored, (data) =>
+        Option.all({
+          id: Option.fromNullishOr(data[clientIdKey]),
+          secret: Option.fromNullishOr(data[clientSecretKey]),
+        }),
+      );
+      if (Option.isNone(credential)) {
+        return yield* new TailnetError({
+          message: `OpenBao holds no Tailscale OAuth client at ${credentialPath}; run ops tailnet credential`,
+        });
+      }
+      const response = yield* http
+        .execute(
+          HttpClientRequest.post(`${api}/oauth/token`).pipe(
+            HttpClientRequest.bodyUrlParams({
+              client_id: credential.value.id,
+              client_secret: credential.value.secret,
+            }),
+          ),
+        )
+        .pipe(Effect.mapError(failed("a token request")));
+      const answered = yield* expect(response, [200], "issue an access token");
+      const token = yield* answered.json.pipe(
+        Effect.flatMap(S.decodeUnknownEffect(TokenAnswer)),
+        Effect.mapError(
+          () => new TailnetError({ message: "Tailscale answered a token without access_token" }),
+        ),
+      );
+      return Redacted.make(token.access_token);
+    });
+
+    const call = Effect.fn("Tailnet.call")(function* (
+      request: HttpClientRequest.HttpClientRequest,
+      what: string,
+    ) {
+      const token = yield* accessToken;
+      return yield* http
+        .execute(request.pipe(HttpClientRequest.bearerToken(Redacted.value(token))))
+        .pipe(Effect.mapError(failed(what)));
+    });
+
+    const servicePath = (job: string) => `${api}/tailnet/-/services/${serviceName(job)}`;
+
+    /**
+     * Define the Service of `job`'s route, or set its tags and ports when it exists; control
+     * assigns its addresses. Whether it was missing: a host that advertised it while it was
+     * missing must advertise it again to be approved.
+     */
+    const defineService = Effect.fn("Tailnet.defineService")(function* (job: string) {
+      const what = `define ${serviceName(job)}`;
+      const existing = yield* call(HttpClientRequest.get(servicePath(job)), what);
+      yield* expect(existing, [200, 404], `read ${serviceName(job)}`);
+      const request = yield* HttpClientRequest.put(servicePath(job)).pipe(
+        HttpClientRequest.bodyJson({
+          name: serviceName(job),
+          ports: ["tcp:443"],
+          tags: [routeTag],
+          comment: "a roamancer tailnet route",
+        }),
+        Effect.mapError(
+          () => new TailnetError({ message: `could not encode the Service of ${job}` }),
+        ),
+      );
+      yield* expect(yield* call(request, what), [200], what);
+      return { created: existing.status === 404 };
+    });
+
+    /** Delete the Service of `job`'s route; a missing one is already gone. */
+    const deleteService = Effect.fn("Tailnet.deleteService")(function* (job: string) {
+      const response = yield* call(
+        HttpClientRequest.delete(servicePath(job)),
+        `delete ${serviceName(job)}`,
+      );
+      yield* expect(response, [200, 404], `delete ${serviceName(job)}`);
+    });
+
+    return { defineService, deleteService };
+  }),
+}) {
+  static readonly layerNoDeps = Layer.effect(this, this.make);
+  static readonly layer = this.layerNoDeps.pipe(
+    Layer.provide(Layer.merge(FetchHttpClient.layer, OpenBao.layer)),
+  );
+}
+
+const TokenAnswer = S.Struct({ access_token: S.NonEmptyString });
+
+/** `response` when its status is one of `statuses`; otherwise a failure that keeps Tailscale's message. */
+const expect = Effect.fn("Tailnet.expect")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+  statuses: ReadonlyArray<number>,
+  what: string,
+) {
+  if (statuses.includes(response.status)) return response;
+  const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
+  return yield* new TailnetError({
+    message: `Tailscale refused to ${what}: ${response.status} ${body.trim()}`.trim(),
+  });
+});

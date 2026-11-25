@@ -28,10 +28,11 @@
       "command": "sh",
       "args": [
         "-ec",
-        "domain=$(printf '%s' \"$FORGEJO__server__ROOT_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$domain\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
+        "domain=$(printf '%s' \"$FORGEJO__server__ROOT_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); tailnet=$(printf '%s' \"$domain\" | sed -e 's#^[^.]*[.]##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$FORGEJO_NODE.$tailnet\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
       ],
       "environment": [
         { "name": "FORGEJO__server__ROOT_URL", "route": "forgejo" },
+        { "name": "FORGEJO_NODE", "value": "${node.unique.name}" },
         { "name": "FORGEJO__server__HTTP_PORT", "value": "3000" },
         { "name": "FORGEJO__server__START_SSH_SERVER", "value": "true" },
         { "name": "FORGEJO__server__SSH_PORT", "value": "2222" },

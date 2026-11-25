@@ -24,15 +24,16 @@ Reconcile never deploys it. So a broken Forgejo stops app releases but not its o
   over WireGuard, so it adds no reader; the route stays the address to use.
 - Forgejo needs its database's host and port apart from its login, so PostgreSQL credentials
   take `addressEnv`, which gets the database server's `host:port`.
-- Its `ROOT_URL` is its own tailnet route. The start command derives `DOMAIN` and `SSH_DOMAIN`
-  from it, so the ssh URLs Forgejo answers name the host's tailnet name.
+- Its `ROOT_URL` is its own tailnet route, `https://forgejo.<tailnet>.ts.net`, and the start
+  command derives `DOMAIN` from it. The route's Service forwards only HTTPS, so `SSH_DOMAIN`
+  names the control host: Nomad's node name plus the tailnet (`tailnet-routes.md`).
 - `SECRET_KEY` and `INTERNAL_TOKEN` are generated secrets in OpenBao. Forgejo makes its JWT and
   ssh host keys in its volume, which the nightly backup holds.
 - Registration, mail and Actions are off, and every page needs a login.
-- Every tailnet route is a port of one host name, and a browser sends a host's cookies to every
-  port. Forgejo's default cookie names (`session`, `persistent`) are names other apps use, so a
-  login failed on another app's `session` cookie. The cartridge names them `forgejo_session`
-  and `forgejo_persistent`. The tailnet apps still receive each other's cookies.
+- Forgejo's default cookie names (`session`, `persistent`) are names other apps use. While
+  every tailnet route was a port of one host name, a login failed on another app's `session`
+  cookie. The cartridge names them `forgejo_session` and `forgejo_persistent`. Each route now
+  has its own host name (`tailnet-routes.md`), so the names only guard against a shared host.
 
 ### Reconcile reads the repositories in Forgejo's volume
 
