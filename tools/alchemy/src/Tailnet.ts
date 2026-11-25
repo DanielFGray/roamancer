@@ -18,10 +18,16 @@ import {
 import { OpenBao } from "./OpenBao.ts";
 import { platformMount } from "./Workload.ts";
 
-/** Where OpenBao holds the OAuth client, under `clientIdKey` and `clientSecretKey`. */
+/** Where OpenBao holds the OAuth client's secret, under `clientSecretKey`. */
 export const credentialPath = `${platformMount}/data/tailscale`;
-export const clientIdKey = "client_id";
 export const clientSecretKey = "client_secret";
+
+/**
+ * Tailscale's token endpoint finds an OAuth client by its `tskey-client-` secret and ignores the
+ * client ID, so the request sends a placeholder, as Tailscale's own CLI does
+ * (feature/oauthkey/oauthkey.go in tailscale/tailscale).
+ */
+const placeholderClientId = "roamancer";
 
 /** The tag on every route's Service; the tailnet policy auto-approves the control host for it. */
 export const routeTag = "tag:route";
@@ -54,13 +60,8 @@ export class TailnetServices extends Context.Service<TailnetServices>()("alchemy
               new TailnetError({ message: `could not read ${credentialPath}: ${error.message}` }),
           ),
         );
-      const credential = Option.flatMap(stored, (data) =>
-        Option.all({
-          id: Option.fromNullishOr(data[clientIdKey]),
-          secret: Option.fromNullishOr(data[clientSecretKey]),
-        }),
-      );
-      if (Option.isNone(credential)) {
+      const secret = Option.flatMap(stored, (data) => Option.fromNullishOr(data[clientSecretKey]));
+      if (Option.isNone(secret)) {
         return yield* new TailnetError({
           message: `OpenBao holds no Tailscale OAuth client at ${credentialPath}; run ops tailnet credential`,
         });
@@ -69,8 +70,8 @@ export class TailnetServices extends Context.Service<TailnetServices>()("alchemy
         .execute(
           HttpClientRequest.post(`${api}/oauth/token`).pipe(
             HttpClientRequest.bodyUrlParams({
-              client_id: credential.value.id,
-              client_secret: credential.value.secret,
+              client_id: placeholderClientId,
+              client_secret: secret.value,
             }),
           ),
         )

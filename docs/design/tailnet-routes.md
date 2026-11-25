@@ -38,10 +38,11 @@ The resource output is `{ id, service, url }`. A route stored before Services ha
 
 ## The API credential
 
-The runner calls the API with an OAuth client (client credentials grant). OpenBao holds it at
-`platform/data/tailscale`, keys `client_id` and `client_secret`. `ops tailnet credential
-<client-id>` stores it; the secret is typed or piped on stdin. The runner gets a new access token
-(it lasts one hour) for each call.
+The runner calls the API with an OAuth client (client credentials grant). OpenBao holds only its
+secret, at `platform/data/tailscale`, key `client_secret`; `ops tailnet credential` stores it,
+typed or piped on stdin. The token endpoint finds the client by its `tskey-client-` secret and
+ignores the client ID, so the runner sends a placeholder ID, as Tailscale's own CLI does. The
+runner gets a new access token (it lasts one hour) for each call.
 
 The client has the scope `services` (write) and the tag `tag:server`. A client may only give a
 Service a tag that its own tag owns. An untagged client got 400 "requested tags [tag:route] are
