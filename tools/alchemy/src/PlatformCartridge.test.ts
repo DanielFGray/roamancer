@@ -69,13 +69,22 @@ describe("platform observability cartridge", () => {
     const queries = document.tabs.flatMap((tab) =>
       tab.panels.flatMap((panel) => panel.queries.map((query) => query.query)),
     );
-    // One record per accepted submission, with the fields setlist's form logs.
+    // One record per accepted submission, with the fields every form logs.
     assert.ok(queries.length > 0);
     for (const query of queries) {
       assert.match(query, /FROM "default" WHERE feedback = true/);
-      for (const column of ["time", "app", "category", "message", "contact", "user", "page", "version"]) {
-        assert.match(query, new RegExp(`AS "${column}"`));
+      // The app column reads the OTLP service name, not the message or anything else.
+      assert.match(query, /service_name AS "app"/);
+      for (const [column, source] of [
+        ["time", `to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS "time"`],
+        ["category", `category AS "category"`],
+        ["message", `message AS "message"`],
+      ] as const) {
+        assert.match(query, new RegExp(`${source.replaceAll(/[$()*.]/g, "\\$&")}`));
       }
+      // A form may leave contact and user_id out of every record, and OpenObserve
+      // refuses a query that names a field no record has.
+      assert.doesNotMatch(query, /contact|user_id/);
     }
   });
 

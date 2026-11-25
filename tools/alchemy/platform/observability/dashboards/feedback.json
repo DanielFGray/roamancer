@@ -1,7 +1,7 @@
 {
   "version": 8,
   "title": "Feedback",
-  "description": "Feedback form submissions. Every app logs one record per accepted submission to the shared logs stream with the fields message, category, contact, page_url, app_version and user_id, marked with feedback; this dashboard lists them by app, category and time.",
+  "description": "Feedback-form submissions. An app with a feedback form logs one record per accepted submission to the shared logs stream, marked with feedback and the fields message, category, page_url and app_version; contact and user_id are optional. Every app follows the same field names, so this one dashboard serves them all. Setlist ships the form today.",
   "defaultDatetimeDuration": {
     "type": "relative",
     "relativeTimePeriod": "7d",
@@ -21,7 +21,7 @@
           "id": "submissions",
           "type": "table",
           "title": "Submissions",
-          "description": "The newest 100 accepted feedback-form submissions. Each app logs one record with the feedback marker; service_name is the app. Contact and user are empty when the writer sent none. No rows means that no app has accepted a submission yet. Times are UTC.",
+          "description": "The newest 100 accepted feedback-form submissions in the selected range. An app with a feedback form logs one record marked with feedback; service_name is the app. Contact and user_id stay out of the table: the form may leave both out of every record, and a query that names a field no record has fails - the logs page shows them for a submission that carried them. No rows means that no accepted submission falls in the selected range. Times are UTC.",
           "config": {
             "show_legends": true,
             "legends_position": null,
@@ -41,7 +41,7 @@
           "queryType": "sql",
           "queries": [
             {
-              "query": "SELECT to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS \"time\", service_name AS \"app\", category AS \"category\", message AS \"message\", coalesce(contact, '') AS \"contact\", coalesce(user_id, '') AS \"user\", page_url AS \"page\", coalesce(app_version, '') AS \"version\" FROM \"default\" WHERE feedback = true ORDER BY _timestamp DESC LIMIT 100",
+              "query": "SELECT to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS \"time\", service_name AS \"app\", category AS \"category\", message AS \"message\", page_url AS \"page\", app_version AS \"version\" FROM \"default\" WHERE feedback = true ORDER BY _timestamp DESC LIMIT 100",
               "vrlFunctionQuery": "",
               "customQuery": true,
               "fields": {
@@ -82,26 +82,6 @@
                     "label": "Message",
                     "alias": "message",
                     "column": "message",
-                    "color": null,
-                    "isDerived": false,
-                    "type": "custom",
-                    "args": [],
-                    "functionName": null
-                  },
-                  {
-                    "label": "Contact",
-                    "alias": "contact",
-                    "column": "contact",
-                    "color": null,
-                    "isDerived": false,
-                    "type": "custom",
-                    "args": [],
-                    "functionName": null
-                  },
-                  {
-                    "label": "User",
-                    "alias": "user",
-                    "column": "user",
                     "color": null,
                     "isDerived": false,
                     "type": "custom",

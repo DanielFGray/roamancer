@@ -342,7 +342,7 @@ The cartridge's `dashboards` entry names OpenObserve's service, an OpenObserve s
 
 - `services.json` shows requests, errors, p95 latency, routes and database queries from traces, and log lines. Health checks and polling (`/api/health`, `/healthz`, `/api/sync`) are more than 99% of server spans, so each panel leaves them out, except the Background traffic panel that shows only them.
 - `nomad.json` shows host CPU, memory and disk, reserved memory and running allocations, and memory, CPU, restarts and failed allocations per job.
-- `feedback.json` lists feedback-form submissions by app, category and time. Each app logs one record per accepted submission to the logs stream with the `feedback` marker and the fields `message`, `category`, `contact`, `page_url`, `app_version` and `user_id`.
+- `feedback.json` lists feedback-form submissions by app, category and time. An app with a feedback form logs one record per accepted submission to the logs stream with the `feedback` marker and the fields `message`, `category`, `page_url` and `app_version`; `contact` and `user_id` are optional, and the table leaves both out, because a query that names a field no record has fails. Setlist ships the form today.
 
 The repository holds the dashboards. OpenObserve changes a dashboard's hash on every save, so a plan compares the live hash with the hash the last deploy stored. A dashboard that was saved by hand, or lost with OpenObserve's data, shows as an update, and the deploy writes the file's version back. To change a dashboard, edit it in the UI, export it, replace its file with the export, and deploy. `ops drift platform-observability` repairs the same changes without a deploy.
 
