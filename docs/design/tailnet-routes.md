@@ -1,6 +1,7 @@
 # Tailnet routes
 
-Status: built 2026-11-25; not deployed. It replaces the leased ports 9000–9099.
+Status: deployed on cynic 2026-11-25; every tailnet route is a Service, and the leased ports
+9000–9099 are off. It replaces those ports.
 
 A tailnet route (`{ "access": "tailnet" }`) is a Tailscale Service, `svc:<job>`, at
 `https://<job>.<tailnet>.ts.net`. The control host serves it and forwards to Traefik's
