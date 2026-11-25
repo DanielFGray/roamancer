@@ -15,11 +15,13 @@ import { confirm } from "./Jobs.ts";
 import * as Mirror from "./Mirror.ts";
 import { Remote } from "./Remote.ts";
 import { readValue } from "./secrets.ts";
-import { installHook } from "./Signoff.ts";
+import { installHook, liveRef } from "./Signoff.ts";
 import { Site } from "./Site.ts";
 
 const folder = Argument.String("folder").pipe(
-  Argument.withDescription("The app's git checkout, with cartridge.json"),
+  Argument.withDescription(
+    "The app's git checkout; create reads cartridge.json from its main branch",
+  ),
   Argument.withDefault("."),
 );
 
@@ -27,10 +29,17 @@ const create = Command.make(
   "create",
   { folder },
   Effect.fn(function* ({ folder }) {
-    const cartridge = yield* Cartridge.decodeFile(
-      `${folder}/cartridge.json`,
-      Cartridge.AppCartridge,
+    // Reconcile names the app from the release branch's cartridge, so create reads that one:
+    // a checkout on another branch may hold an older or unfinished cartridge.json.
+    const released = yield* output("git", ["-C", folder, "show", `${liveRef}:cartridge.json`]).pipe(
+      Effect.mapError(
+        (error) =>
+          new OpsError({
+            message: `${error.message}: ${folder} has no cartridge.json on main, which reconcile releases. Commit it to main first.`,
+          }),
+      ),
     );
+    const cartridge = yield* Cartridge.decodeText(released, Cartridge.AppCartridge);
     const remoteName = yield* (yield* Site).host;
     const repository = yield* (yield* Remote).createRepository(cartridge.name);
     yield* addRemote(folder, remoteName, repository.url);
