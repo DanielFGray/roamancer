@@ -1,7 +1,7 @@
 {
   "version": 8,
   "title": "Feedback",
-  "description": "Feedback-form submissions. An app with a feedback form logs one record per accepted submission to the shared logs stream, marked with feedback and the fields message, category, page_url and app_version; contact and user_id are optional. Every app follows the same field names, so this one dashboard serves them all. Setlist ships the form today.",
+  "description": "Accepted feedback-form submissions from apps that log feedback to the shared logs stream.",
   "defaultDatetimeDuration": {
     "type": "relative",
     "relativeTimePeriod": "7d",
@@ -21,7 +21,7 @@
           "id": "submissions",
           "type": "table",
           "title": "Submissions",
-          "description": "The newest 100 accepted feedback-form submissions in the selected range. An app with a feedback form logs one record marked with feedback; service_name is the app. Contact and user_id stay out of the table: the form may leave both out of every record, and a query that names a field no record has fails - the logs page shows them for a submission that carried them. No rows means that no accepted submission falls in the selected range. Times are UTC.",
+          "description": "The newest 100 accepted submissions in the selected time range. Times are UTC. Contact and user ID appear in the original log record when the form supplies them.",
           "config": {
             "show_legends": true,
             "legends_position": null,

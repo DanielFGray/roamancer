@@ -46,7 +46,7 @@ describe("platform observability cartridge", () => {
     );
   });
 
-  it("queries the feedback dashboard on the marker the feedback forms log", async () => {
+  it("configures the feedback table to read fields present on every submission", async () => {
     const cartridge = await observability();
     const dashboards = await Effect.runPromise(
       loadDashboards(Package.root, cartridge).pipe(Effect.provide(NodeFileSystem.layer)),
@@ -60,7 +60,10 @@ describe("platform observability cartridge", () => {
         tabs: S.Array(
           S.Struct({
             panels: S.Array(
-              S.Struct({ queries: S.Array(S.Struct({ query: S.String })) }),
+              S.Struct({
+                type: S.Literal("table"),
+                queries: S.Array(S.Struct({ query: S.String })),
+              }),
             ),
           }),
         ),
@@ -72,15 +75,17 @@ describe("platform observability cartridge", () => {
     // One record per accepted submission, with the fields every form logs.
     assert.ok(queries.length > 0);
     for (const query of queries) {
-      assert.match(query, /FROM "default" WHERE feedback = true/);
-      // The app column reads the OTLP service name, not the message or anything else.
-      assert.match(query, /service_name AS "app"/);
-      for (const [column, source] of [
-        ["time", `to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS "time"`],
-        ["category", `category AS "category"`],
-        ["message", `message AS "message"`],
-      ] as const) {
-        assert.match(query, new RegExp(`${source.replaceAll(/[$()*.]/g, "\\$&")}`));
+      assert.match(
+        query,
+        /FROM "default" WHERE feedback = true ORDER BY _timestamp DESC LIMIT 100$/,
+      );
+      for (const projection of [
+        `to_char(to_timestamp_micros(_timestamp), '%Y-%m-%d %H:%M:%S') AS "time"`,
+        'service_name AS "app"',
+        'category AS "category"',
+        'message AS "message"',
+      ]) {
+        assert.ok(query.includes(projection), `Expected projection: ${projection}`);
       }
       // A form may leave contact and user_id out of every record, and OpenObserve
       // refuses a query that names a field no record has.
