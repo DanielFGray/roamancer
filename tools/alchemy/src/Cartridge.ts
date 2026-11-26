@@ -26,6 +26,7 @@ import {
   OpenObserveDestinationProps,
 } from "./OpenObserveAlert.ts";
 import { DashboardDocument, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
+import { IngestStream, type OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import { ExtensionName, postgresRoles, PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { type DerivedInstance, isDerivedInstance } from "./DerivedInstance.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
@@ -114,6 +115,24 @@ const AlertsEntry = S.Struct({
   rules: S.Array(AlertRule),
 });
 
+/**
+ * The OpenObserve ingest functions a cartridge keeps. Each stream lists VRL files, at paths under
+ * the runner package root, in the order a record passes through them; a file's name, without
+ * `.vrl`, names its function for the whole OpenObserve organization. Only platform cartridges may
+ * declare them: an app's cartridge reaches the host as JSON without its files.
+ */
+const IngestFunctionsEntry = S.Struct({
+  ...OpenObserveAccess.fields,
+  streams: S.NonEmptyArray(
+    S.Struct({
+      stream: IngestStream,
+      files: S.NonEmptyArray(
+        S.String.check(S.isPattern(/^[a-z0-9-]+(\/[a-z0-9-]+)*\/[a-z0-9_]+\.vrl$/)),
+      ),
+    }),
+  ),
+});
+
 export const Cartridge = S.Struct({
   apiVersion: S.Literals(["roamancer/v2"]),
   name: AppName,
@@ -131,6 +150,7 @@ export const Cartridge = S.Struct({
   services: S.Array(CartridgeJob),
   dashboards: S.optionalKey(DashboardsEntry),
   alerts: S.optionalKey(AlertsEntry),
+  ingestFunctions: S.optionalKey(IngestFunctionsEntry),
 }).check(
   S.makeFilter((cartridge) => {
     const issues: Array<string> = [];
@@ -236,6 +256,20 @@ export const Cartridge = S.Struct({
             (rule) =>
               `Alert rule '${rule.name}' names destination '${rule.destination}', which is not declared`,
           ),
+      );
+    }
+    if (cartridge.ingestFunctions !== undefined) {
+      const { server, streams } = cartridge.ingestFunctions;
+      if (!cartridge.services.some((service) => service.name === server)) {
+        issues.push(`Ingest functions name '${server}', which is not a service of this cartridge`);
+      }
+      issues.push(
+        ...duplicated(streams.map(({ stream }) => `${stream.type}/${stream.name}`)).map(
+          (stream) => `two ingest function lists are for stream '${stream}'`,
+        ),
+        ...duplicated(streams.flatMap(({ files }) => files.map(ingestFunctionName))).map(
+          (name) => `two ingest function files are named '${name}.vrl'`,
+        ),
       );
     }
     const jobGraph = buildJobGraph(allJobs);
@@ -393,6 +427,9 @@ const namespaceIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
     ...(cartridge.alerts === undefined
       ? []
       : ["an app cartridge cannot declare `alerts`: the OpenObserve account is the platform's"]),
+    ...(cartridge.ingestFunctions === undefined
+      ? []
+      : ["an app cartridge cannot declare `ingestFunctions`: its files do not reach the host"]),
     ...postgresNamespaceIssues(
       app,
       cartridge.postgres.map((entry) => entry.database),
@@ -432,7 +469,8 @@ export type ExpandedResource =
       readonly dashboard: OpenObserveDashboardProps;
     }
   | { readonly _tag: "OpenObserveDestination"; readonly destination: OpenObserveDestinationProps }
-  | { readonly _tag: "OpenObserveAlert"; readonly alert: OpenObserveAlertProps };
+  | { readonly _tag: "OpenObserveAlert"; readonly alert: OpenObserveAlertProps }
+  | { readonly _tag: "OpenObserveIngest"; readonly ingest: OpenObserveIngestProps };
 
 /** The Postgres role name of a dev database's fixed login (`ops dev db`, which has no OpenBao). */
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
@@ -788,7 +826,8 @@ export const PlatformCartridge = Cartridge.check(
 
 /**
  * Each OpenBao KV path the cartridge reads, with the keys it reads there: the secrets of its
- * services, the token of its dashboards and alerts, and the tokens of its alert destinations.
+ * services, the token of its dashboards, alerts and ingest functions, and the tokens of its
+ * alert destinations.
  */
 export const kvKeys = (cartridge: Cartridge) => {
   const references: ReadonlyArray<KvKey> = [
@@ -798,6 +837,7 @@ export const kvKeys = (cartridge: Cartridge) => {
       ),
     ),
     ...(cartridge.dashboards === undefined ? [] : [cartridge.dashboards.token]),
+    ...(cartridge.ingestFunctions === undefined ? [] : [cartridge.ingestFunctions.token]),
     ...(cartridge.alerts === undefined
       ? []
       : [
@@ -859,6 +899,39 @@ export const loadDashboards = Effect.fn("Cartridge.loadDashboards")(function* (
     }),
   );
 });
+
+/**
+ * The ingest function resources of `cartridge`, one per stream, each with the VRL of the stream's
+ * files in their declared order.
+ */
+export const loadIngestFunctions = Effect.fn("Cartridge.loadIngestFunctions")(function* (
+  root: string,
+  cartridge: Cartridge,
+) {
+  if (cartridge.ingestFunctions === undefined) return [];
+  const { streams, ...access } = cartridge.ingestFunctions;
+  const fs = yield* FileSystem.FileSystem;
+  return yield* Effect.forEach(
+    streams,
+    Effect.fnUntraced(function* ({ stream, files }) {
+      const read = (file: string) =>
+        fs.readFileString(`${root}/${file}`).pipe(
+          Effect.map((vrl) => ({ name: ingestFunctionName(file), vrl })),
+          Effect.mapError((cause) =>
+            configError(`Could not read ingest function file '${file}'`, cause),
+          ),
+        );
+      const [first, ...others] = files;
+      const functions = [yield* read(first), ...(yield* Effect.forEach(others, read))] as const;
+      return {
+        _tag: "OpenObserveIngest",
+        ingest: { ...access, stream, functions },
+      } satisfies ExpandedResource;
+    }),
+  );
+});
+
+const ingestFunctionName = (file: string) => file.slice(file.lastIndexOf("/") + 1, -".vrl".length);
 
 const dashboardName = (file: string) => file.slice(file.lastIndexOf("/") + 1, -".json".length);
 

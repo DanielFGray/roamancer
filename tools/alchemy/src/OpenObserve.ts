@@ -61,6 +61,29 @@ export const locate = Effect.fn("OpenObserve.locate")(function* (
   } satisfies OpenObserveServer;
 });
 
+// A plan looks once and briefly, as the dashboard plan does: waiting for OpenObserve, or
+// failing the plan, would block the deploy that repairs it. The deploy's reconcile waits.
+export const planRetry: RegistrationRetry = { times: 0, spacing: "0 seconds" };
+
+/**
+ * Signs in to the server that an access names, with the provider's own Nomad, OpenBao and HTTP,
+ * and builds the API client `clientFor` makes for it.
+ */
+export const connectorTo = <Client>(
+  clientFor: (http: HttpClient.HttpClient, server: OpenObserveServer) => Client,
+) =>
+  Effect.gen(function* () {
+    const nomad = yield* Nomad;
+    const openBao = yield* OpenBao;
+    const http = yield* HttpClient.HttpClient;
+    return (access: OpenObserveAccess, retry?: RegistrationRetry) =>
+      locate(access, retry).pipe(
+        Effect.provideService(Nomad, nomad),
+        Effect.provideService(OpenBao, openBao),
+        Effect.map((server) => clientFor(http, server)),
+      );
+  });
+
 /** `http` with every request sent to `server` and signed in as its account. */
 export const signedIn = (http: HttpClient.HttpClient, server: OpenObserveServer) =>
   http.pipe(

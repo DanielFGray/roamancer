@@ -1,0 +1,13 @@
+# A page view carries the visitor's address as `client_ip`. Keep its country and drop the
+# address, so OpenObserve never stores it. An address with no country (private, or not in the
+# database) still loses `client_ip`. A record without `client_ip` passes through unchanged.
+if .event == "page_view" && exists(.client_ip) {
+  if is_string(.client_ip) {
+    geo, err = get_enrichment_table_record("maxmind_city", { "ip": .client_ip })
+    if err == null && is_string(geo.country_code) {
+      .country = geo.country_code
+    }
+  }
+  del(.client_ip)
+}
+.

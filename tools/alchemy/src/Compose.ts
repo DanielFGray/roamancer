@@ -12,6 +12,7 @@ import { adminPasswordBytes, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import { serverAdminPath } from "./Workload.ts";
 import type { DashboardAttributes, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
+import type { IngestAttributes, OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import type {
   AlertAttributes,
   DestinationAttributes,
@@ -137,6 +138,10 @@ export type Constructors<R> = {
     id: string,
     props: OpenObserveAlertProps,
   ) => Effect.Effect<AlertAttributes, never, R>;
+  readonly OpenObserveIngest: (
+    id: string,
+    props: OpenObserveIngestProps,
+  ) => Effect.Effect<IngestAttributes, never, R>;
 };
 
 /** The logical ID of a job's Tailscale Serve lease; readers of the state find it by this ID. */
@@ -349,6 +354,25 @@ export const compose = <R>(
                 kind: "OpenObserveAlert",
                 id: resource.alertId,
                 name: rule.name,
+              }),
+            };
+          }),
+        ),
+        // The server is the declared job's output, so the functions wait for that job.
+        Match.when({ _tag: "OpenObserveIngest" }, ({ ingest }) =>
+          Effect.gen(function* () {
+            const server = yield* declaredServer(state, "ingest function", ingest.server);
+            const { type, name } = ingest.stream;
+            const resource = yield* constructors.OpenObserveIngest(
+              `openobserve-ingest-${type}-${name}`,
+              { ...ingest, server },
+            );
+            return {
+              ...state,
+              outputs: Arr.append(state.outputs, {
+                kind: "OpenObserveIngest",
+                id: resource.pipelineId,
+                name: `${type}/${name}`,
               }),
             };
           }),

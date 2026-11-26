@@ -5,7 +5,14 @@ import * as S from "effect/Schema";
 import { NodeFileSystem } from "@effect/platform-node";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Cartridge, expand, decodeFile, kvKeys, loadDashboards } from "./Cartridge.ts";
+import {
+  Cartridge,
+  expand,
+  decodeFile,
+  kvKeys,
+  loadDashboards,
+  loadIngestFunctions,
+} from "./Cartridge.ts";
 import * as Package from "./Package.ts";
 import { tailnetEntrypoint } from "./Job.ts";
 import { ingressService } from "./TailscaleServe.ts";
@@ -246,5 +253,23 @@ describe("platform builds cartridge", () => {
         bucket: { server: "garage", bucket: "builds", key: "platform-builds" },
       },
     ]);
+  });
+});
+
+describe("platform ingest functions", () => {
+  it("reads each stream's VRL files into one resource that names the cartridge's OpenObserve", async () => {
+    const cartridge = await observability();
+    const resources = await Effect.runPromise(
+      loadIngestFunctions(Package.root, cartridge).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+    assert.equal(resources.length, 1);
+    const [resource] = resources;
+    assert.ok(resource && resource._tag === "OpenObserveIngest");
+    assert.equal(resource.ingest.server, "openobserve");
+    assert.deepEqual(resource.ingest.stream, { type: "logs", name: "default" });
+    assert.deepEqual(
+      resource.ingest.functions.map((fn) => fn.name),
+      ["page_view_country"],
+    );
   });
 });

@@ -199,5 +199,22 @@
         "row": "{service}: p95 {value} s over 10 min"
       }
     ]
+  },
+  "ingestFunctions": {
+    "server": "openobserve",
+    "username": "automation.default@sa.internal",
+    "token": {
+      "path": "platform/data/stages/platform-observability/openobserve",
+      "key": "automation_token"
+    },
+    "streams": [
+      {
+        "stream": {
+          "type": "logs",
+          "name": "default"
+        },
+        "files": ["platform/observability/functions/page_view_country.vrl"]
+      }
+    ]
   }
 }

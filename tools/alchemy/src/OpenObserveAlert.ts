@@ -10,13 +10,13 @@ import { Effect, Match, Option, Redacted, Schema as S } from "effect";
 import * as Arr from "effect/Array";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { KvKey } from "./Job.ts";
-import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import {
-  locate,
+  connectorTo,
   OpenObserveAccess,
   OpenObserveError,
   type OpenObserveServer,
+  planRetry,
   signedIn,
 } from "./OpenObserve.ts";
 import type { RegistrationRetry } from "./ServiceRegistration.ts";
@@ -96,10 +96,6 @@ export interface OpenObserveAlert extends Alchemy.Resource<
   AlertAttributes
 > {}
 export const OpenObserveAlert = Alchemy.Resource<OpenObserveAlert>("OpenObserve.Alert");
-
-// A plan looks once and briefly, as the dashboard plan does: waiting for OpenObserve, or
-// failing the plan, would block the deploy that repairs it. The deploy's reconcile waits.
-const planRetry: RegistrationRetry = { times: 0, spacing: "0 seconds" };
 
 /**
  * The destination's token lives only in OpenBao; OpenObserve keeps the header in clear and
@@ -385,18 +381,7 @@ const destinationToken = (openBao: OpenBao["Service"], destination: AlertDestina
     ),
   );
 
-/** Signs in to the server that props name, with the provider's own Nomad, OpenBao and HTTP. */
-const connector = Effect.gen(function* () {
-  const nomad = yield* Nomad;
-  const openBao = yield* OpenBao;
-  const http = yield* HttpClient.HttpClient;
-  return (access: OpenObserveAccess, retry?: RegistrationRetry) =>
-    locate(access, retry).pipe(
-      Effect.provideService(Nomad, nomad),
-      Effect.provideService(OpenBao, openBao),
-      Effect.map((server) => alertClient(http, server)),
-    );
-});
+const connector = connectorTo((http, server) => alertClient(http, server));
 
 export type AlertClient = ReturnType<typeof alertClient>;
 

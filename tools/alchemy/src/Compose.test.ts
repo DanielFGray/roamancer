@@ -15,6 +15,7 @@ import { GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import type { OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 import type { OpenObserveAlertProps, OpenObserveDestinationProps } from "./OpenObserveAlert.ts";
+import type { OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 
 const readCartridge = (rel: string) => {
@@ -43,6 +44,7 @@ const makeConstructors = () => {
   const garageBucketCalls: Array<{ id: string; props: GarageBucketProps }> = [];
   const destinationCalls: Array<{ id: string; props: OpenObserveDestinationProps }> = [];
   const alertCalls: Array<{ id: string; props: OpenObserveAlertProps }> = [];
+  const ingestCalls: Array<{ id: string; props: OpenObserveIngestProps }> = [];
   // Alchemy keys resources by logical ID within a stack, so a repeated ID would merge two resources.
   const declaredIds = new Set<string>();
   const declare = <A>(id: string, output: A) =>
@@ -107,6 +109,13 @@ const makeConstructors = () => {
       alertCalls.push({ id, props });
       return declare(id, { alertId: `${id}-oo` });
     },
+    OpenObserveIngest: (id: string, props: OpenObserveIngestProps) => {
+      ingestCalls.push({ id, props });
+      return declare(id, {
+        pipelineId: `${id}-oo`,
+        functions: props.functions.map((fn) => fn.name),
+      });
+    },
   };
 
   return {
@@ -120,6 +129,7 @@ const makeConstructors = () => {
     garageBucketCalls,
     destinationCalls,
     alertCalls,
+    ingestCalls,
   };
 };
 
@@ -559,5 +569,29 @@ describe("Compose", () => {
       alertCalls.map((call) => [call.id, call.props.server, call.props.rule.destination]),
       [["openobserve-alert-restart_loop", "openobserve-nomad", "bots-out"]],
     );
+  });
+
+  it("declares a stream's ingest functions after the OpenObserve job they name", async () => {
+    const cartridge = readCartridge("../platform/observability/cartridge.json");
+    const { ingestFunctions } = cartridge;
+    assert.ok(ingestFunctions);
+    const { streams, ...access } = ingestFunctions;
+    const { constructors, ingestCalls, nomadJobCalls } = makeConstructors();
+    const ingest = {
+      _tag: "OpenObserveIngest" as const,
+      ingest: {
+        ...access,
+        stream: streams[0].stream,
+        functions: [{ name: "page_view_country", vrl: ".\n" }] as const,
+      },
+    };
+
+    await Effect.runPromise(compose([...expand(cartridge), ingest], constructors));
+
+    assert.deepEqual(
+      ingestCalls.map((call) => [call.id, call.props.server]),
+      [["openobserve-ingest-logs-default", "openobserve-nomad"]],
+    );
+    assert.ok(nomadJobCalls.length > 0);
   });
 });

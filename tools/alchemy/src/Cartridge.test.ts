@@ -210,6 +210,50 @@ describe("cartridge v2", () => {
       );
     });
 
+    const ingestFunctions = (server: string, files = ["platform/shop/functions/geo.vrl"]) => ({
+      server,
+      username: "automation.default@sa.internal",
+      token: { path: "secret/data/shop", key: "automation_token" },
+      streams: [{ stream: { type: "logs", name: "default" }, files }],
+    });
+
+    it("rejects ingest functions, whose files an app's cartridge cannot bring to the host", () => {
+      assert.throws(
+        () =>
+          S.decodeUnknownSync(AppCartridge)(
+            app({
+              services: [job({ name: "shop" })],
+              ingestFunctions: ingestFunctions("shop"),
+            }),
+          ),
+        { message: /an app cartridge cannot declare `ingestFunctions`/ },
+      );
+    });
+
+    it("rejects ingest functions whose server is not a service of the cartridge", () => {
+      assert.throws(
+        () =>
+          S.decodeUnknownSync(Cartridge)(app({ ingestFunctions: ingestFunctions("openobserve") })),
+        { message: /Ingest functions name 'openobserve', which is not a service/ },
+      );
+    });
+
+    it("rejects two ingest function files of one name, which share the organization's namespace", () => {
+      assert.throws(
+        () =>
+          S.decodeUnknownSync(Cartridge)(
+            app({
+              services: [job({ name: "openobserve" })],
+              ingestFunctions: ingestFunctions("openobserve", [
+                "platform/shop/functions/geo.vrl",
+                "platform/shop/other/geo.vrl",
+              ]),
+            }),
+          ),
+        { message: /two ingest function files are named 'geo.vrl'/ },
+      );
+    });
+
     it("rejects dashboards whose server is not a service of the cartridge", () => {
       assert.throws(
         () => S.decodeUnknownSync(Cartridge)(app({ dashboards: dashboards("openobserve") })),

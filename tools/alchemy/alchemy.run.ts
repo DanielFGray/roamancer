@@ -11,6 +11,7 @@ import { GeneratedSecret } from "./src/GeneratedSecret.ts";
 import { TailscaleServe } from "./src/TailscaleServe.ts";
 import { OpenObserveDashboard } from "./src/OpenObserveDashboard.ts";
 import { OpenObserveAlert, OpenObserveDestination } from "./src/OpenObserveAlert.ts";
+import { OpenObserveIngest } from "./src/OpenObserveIngest.ts";
 import { GarageBucket } from "./src/GarageBucket.ts";
 import * as Cartridge from "./src/Cartridge.ts";
 import * as Package from "./src/Package.ts";
@@ -31,10 +32,11 @@ const stack = Alchemy.Stack(
       onNone: () =>
         Effect.gen(function* () {
           const { cartridge, revision } = yield* Cartridge.resolve(Package.root, stage);
-          // After expand: a dashboard names its server job, which compose must declare first.
+          // After expand: a dashboard or ingest function names its server job, which compose must declare first.
           return [
             ...Cartridge.expand(cartridge, revision),
             ...(yield* Cartridge.loadDashboards(Package.root, cartridge)),
+            ...(yield* Cartridge.loadIngestFunctions(Package.root, cartridge)),
           ];
         }),
       onSome: (base) =>
@@ -101,6 +103,7 @@ const stack = Alchemy.Stack(
       | Alchemy.Provider<OpenObserveDashboard>
       | Alchemy.Provider<OpenObserveDestination>
       | Alchemy.Provider<OpenObserveAlert>
+      | Alchemy.Provider<OpenObserveIngest>
       | Alchemy.Provider<GarageBucket>
     >(resources, {
       NomadJob,
@@ -111,6 +114,7 @@ const stack = Alchemy.Stack(
       OpenObserveDashboard,
       OpenObserveDestination,
       OpenObserveAlert,
+      OpenObserveIngest,
       GarageBucket,
     }).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.
