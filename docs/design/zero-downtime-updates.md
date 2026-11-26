@@ -39,14 +39,30 @@ The old allocation never stopped, so traffic never moved. Nomad fails the deploy
 
 ### Nomad compares the spec, not Alchemy
 
-`plan` and `register` send `toJobSpec`'s JSON to Nomad, and Nomad computes the diff against the registered job. So `ShutdownDelay`, `CanaryTags` and `Canary` pass through unchanged and cause no permanent diff of their own. A live proof still has to confirm that a second deploy of the same spec plans `None`.
+`plan` and `register` send `toJobSpec`'s JSON to Nomad, and Nomad computes the diff against the registered job. So `ShutdownDelay`, `CanaryTags` and `Canary` pass through unchanged and cause no permanent diff of their own. The live proof below confirmed that a second plan of the same spec shows no changes.
 
 ## Not covered
 
 - Jobs with `storage` or a fixed port still restart with a gap.
 - A job's service-template change (`ChangeMode: restart`) replaces the allocation in place and is not a canary.
 - Traefik's treatment of a backend before its first health check, and its status with no healthy backend, are open measurements in the research record's probe plan.
-- The live probe on one app is a later step the operator approves.
+
+## Live proof
+
+On 2026-11-25 two deploys of `knowledgebase-api` on cynic ran under `tools/alchemy/scripts/probe-http-rollout.sh` on the tailnet route, from before each deploy until Nomad finished. That probe slept 250 ms after each response, so a slow response widened the gap to the next sample.
+
+| Deploy | Samples | Failed | Largest sample gap | Verdict |
+|---|---|---|---|---|
+| CPU 300 → 301, same image | 284 | 0 | 372 ms | PASS. Nomad job version 4 successful; a second plan showed no changes |
+| An image whose health check returns 503 | 2,150 | 0 | 521 ms | INCONCLUSIVE (gap over 500 ms). Nomad failed the deployment and reverted to the CPU-301 spec as job version 6 |
+
+The 521 ms gap followed a response that took 239 ms. The probe now starts requests on a fixed schedule, so a repeat of the second deploy can give a verdict under the same rule.
+
+The migration table's digest was the same before and after both deploys.
+
+A failed canary holds the deploy for the whole progress deadline (10 minutes), not the health deadline (3 minutes). The old allocation served for all of that time.
+
+After the failed deploy, Alchemy's state for the job stays `updating`, and a plan right after the rollback showed one update. The live Nomad job matches the CPU-301 spec.
 
 ## ts-b662b8
 

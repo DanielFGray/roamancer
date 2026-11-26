@@ -98,9 +98,13 @@ if [[ ! $interval =~ ^[0-9]+([.][0-9]+)?$ || ! $request_timeout =~ ^[0-9]+([.][0
 fi
 
 printf 'timestamp_utc\thttp_status\tcurl_exit_code\ttotal_seconds\tgap_since_previous_ms\n'
+interval_ms=$(awk -v s="$interval" 'BEGIN { printf "%d", s * 1000 }')
 end_ms=$(date -u +%s%3N)
 end_ms=$((end_ms + duration * 1000))
 previous_sample_ms=0
+# Requests start on a fixed schedule, so a slow response shortens the next sleep
+# instead of pushing every later sample back.
+next_start_ms=$(date -u +%s%3N)
 
 while (( $(date -u +%s%3N) < end_ms )); do
   timestamp=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
@@ -126,5 +130,11 @@ while (( $(date -u +%s%3N) < end_ms )); do
   total_seconds=${result#*$'\t'}
   printf '%s\t%s\t%s\t%s\t%s\n' "$timestamp" "$http_status" "$curl_exit_code" "$total_seconds" "$gap_since_previous_ms"
   previous_sample_ms=$sample_start_ms
-  sleep "$interval"
+  next_start_ms=$((next_start_ms + interval_ms))
+  now_ms=$(date -u +%s%3N)
+  if (( next_start_ms > now_ms )); then
+    sleep "$(awk -v ms=$((next_start_ms - now_ms)) 'BEGIN { printf "%.3f", ms / 1000 }')"
+  else
+    next_start_ms=$now_ms
+  fi
 done
