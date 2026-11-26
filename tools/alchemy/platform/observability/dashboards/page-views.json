@@ -1,0 +1,725 @@
+{
+  "version": 8,
+  "title": "Page views",
+  "description": "Visits to dfg.codes, from the page_view records the site logs when a visitor leaves or hides a page. Visit counts use the per-tab visit ID.",
+  "defaultDatetimeDuration": {
+    "type": "relative",
+    "relativeTimePeriod": "7d",
+    "startTime": 0,
+    "endTime": 0
+  },
+  "variables": {
+    "list": [],
+    "showDynamicFilters": false
+  },
+  "tabs": [
+    {
+      "tabId": "overview",
+      "name": "Overview",
+      "panels": [
+        {
+          "id": "visits-per-day",
+          "type": "stacked",
+          "title": "Visits per day",
+          "description": "Distinct visit IDs per day. A visit ID belongs to one browser tab and lasts until the tab closes.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp, '1 day') AS \"x_axis_1\", count(distinct visit_id) AS \"y_axis_1\" FROM \"default\" WHERE event = 'page_view' GROUP BY x_axis_1 ORDER BY x_axis_1",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis_1",
+                    "column": "x_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Visits",
+                    "alias": "y_axis_1",
+                    "column": "y_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 0,
+            "w": 96,
+            "h": 18,
+            "i": 1
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        },
+        {
+          "id": "pages-per-visit",
+          "type": "line",
+          "title": "Pages per visit",
+          "description": "Distinct page views divided by distinct visits, per day. One page can log several records, so each (visit, page, previous page) counts once.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": [],
+            "show_symbol": true
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp, '1 day') AS \"x_axis_1\", round(cast(count(distinct concat(visit_id, '|', path, '|', previous_path)) AS DOUBLE) / count(distinct visit_id), 2) AS \"y_axis_1\" FROM \"default\" WHERE event = 'page_view' GROUP BY x_axis_1 ORDER BY x_axis_1",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis_1",
+                    "column": "x_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Pages per visit",
+                    "alias": "y_axis_1",
+                    "column": "y_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 96,
+            "y": 0,
+            "w": 96,
+            "h": 18,
+            "i": 2
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        },
+        {
+          "id": "time-between-pages",
+          "type": "line",
+          "title": "Average time between pages",
+          "description": "Visible time spent on a page before the visitor moved on, averaged over all page views, per day. Seconds.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": [],
+            "show_symbol": true
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp, '1 day') AS \"x_axis_1\", round(sum(time_on_page_ms) / 1000.0 / count(distinct concat(visit_id, '|', path, '|', previous_path)), 1) AS \"y_axis_1\" FROM \"default\" WHERE event = 'page_view' GROUP BY x_axis_1 ORDER BY x_axis_1",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis_1",
+                    "column": "x_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Seconds",
+                    "alias": "y_axis_1",
+                    "column": "y_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 18,
+            "w": 96,
+            "h": 18,
+            "i": 3
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        },
+        {
+          "id": "views-per-day",
+          "type": "stacked",
+          "title": "Page views per day",
+          "description": "Distinct page views per day.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp, '1 day') AS \"x_axis_1\", count(distinct concat(visit_id, '|', path, '|', previous_path)) AS \"y_axis_1\" FROM \"default\" WHERE event = 'page_view' GROUP BY x_axis_1 ORDER BY x_axis_1",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis_1",
+                    "column": "x_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Page views",
+                    "alias": "y_axis_1",
+                    "column": "y_axis_1",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 96,
+            "y": 18,
+            "w": 96,
+            "h": 18,
+            "i": 4
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        }
+      ]
+    },
+    {
+      "tabId": "pages",
+      "name": "Pages",
+      "panels": [
+        {
+          "id": "top-pages",
+          "type": "table",
+          "title": "Top pages",
+          "description": "Page views and visits per path. Time on a page adds up the visible-time records of every view of that path; seconds.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT path AS \"path\", count(distinct concat(visit_id, '|', path, '|', previous_path)) AS \"views\", count(distinct visit_id) AS \"visits\", round(sum(time_on_page_ms) / 1000.0 / count(distinct concat(visit_id, '|', path, '|', previous_path)), 1) AS \"avg_seconds_on_page\" FROM \"default\" WHERE event = 'page_view' GROUP BY path ORDER BY views DESC LIMIT 100",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Path",
+                    "alias": "path",
+                    "column": "path",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Views",
+                    "alias": "views",
+                    "column": "views",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Visits",
+                    "alias": "visits",
+                    "column": "visits",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Average seconds on page",
+                    "alias": "avg_seconds_on_page",
+                    "column": "avg_seconds_on_page",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 0,
+            "w": 192,
+            "h": 24,
+            "i": 1
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        }
+      ]
+    },
+    {
+      "tabId": "sources",
+      "name": "Visitors",
+      "panels": [
+        {
+          "id": "referrers",
+          "type": "table",
+          "title": "Top referrer hosts",
+          "description": "Visits that arrived from an outside host. An empty referrer is a direct visit and is left out.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT referrer_host AS \"referrer\", count(distinct visit_id) AS \"visits\" FROM \"default\" WHERE event = 'page_view' AND referrer_host <> '' GROUP BY referrer ORDER BY visits DESC LIMIT 50",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Referrer host",
+                    "alias": "referrer",
+                    "column": "referrer",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Visits",
+                    "alias": "visits",
+                    "column": "visits",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 0,
+            "w": 96,
+            "h": 18,
+            "i": 1
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        },
+        {
+          "id": "devices",
+          "type": "table",
+          "title": "Device classes",
+          "description": "Visits per device class, from the user agent. The raw user agent is not logged.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT device_class AS \"device\", count(distinct visit_id) AS \"visits\" FROM \"default\" WHERE event = 'page_view' GROUP BY device ORDER BY visits DESC",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Device class",
+                    "alias": "device",
+                    "column": "device",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Visits",
+                    "alias": "visits",
+                    "column": "visits",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 96,
+            "y": 0,
+            "w": 96,
+            "h": 18,
+            "i": 2
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        },
+        {
+          "id": "browsers",
+          "type": "table",
+          "title": "Browsers",
+          "description": "Visits per browser family.",
+          "config": {
+            "show_legends": true,
+            "legends_position": null,
+            "unit": "default",
+            "decimals": 1,
+            "axis_border_show": false,
+            "connect_nulls": false,
+            "no_value_replacement": "",
+            "wrap_table_cells": false,
+            "table_transpose": false,
+            "table_dynamic_columns": false,
+            "drilldown": [],
+            "mark_line": [],
+            "override_config": [],
+            "mappings": []
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT browser_family AS \"browser\", count(distinct visit_id) AS \"visits\" FROM \"default\" WHERE event = 'page_view' GROUP BY browser ORDER BY visits DESC",
+              "vrlFunctionQuery": "",
+              "customQuery": true,
+              "fields": {
+                "stream": "default",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Browser",
+                    "alias": "browser",
+                    "column": "browser",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  },
+                  {
+                    "label": "Visits",
+                    "alias": "visits",
+                    "column": "visits",
+                    "color": null,
+                    "isDerived": false,
+                    "type": "custom",
+                    "args": [],
+                    "functionName": null
+                  }
+                ],
+                "y": [],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100,
+                "time_shift": []
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 18,
+            "w": 96,
+            "h": 18,
+            "i": 3
+          },
+          "htmlContent": "",
+          "markdownContent": "",
+          "customChartContent": ""
+        }
+      ]
+    }
+  ]
+}

@@ -62,6 +62,7 @@ describe("platform observability cartridge", () => {
         ["services", "Services", "openobserve"],
         ["nomad", "Nomad cluster", "openobserve"],
         ["feedback", "Feedback", "openobserve"],
+        ["page-views", "Page views", "openobserve"],
       ],
     );
   });
@@ -111,6 +112,37 @@ describe("platform observability cartridge", () => {
       // refuses a query that names a field no record has.
       assert.doesNotMatch(query, /contact|user_id/);
     }
+  });
+
+  it("counts page views by distinct (visit, path, previous path), never by record", async () => {
+    const cartridge = await observability();
+    const dashboards = await Effect.runPromise(
+      loadDashboards(Package.root, cartridge).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+    const pageViews = dashboards.find(
+      (resource) => resource._tag === "OpenObserveDashboard" && resource.name === "page-views",
+    );
+    assert.ok(pageViews && pageViews._tag === "OpenObserveDashboard");
+    const document = S.decodeUnknownSync(
+      S.Struct({
+        tabs: S.Array(
+          S.Struct({
+            panels: S.Array(S.Struct({ queries: S.Array(S.Struct({ query: S.String })) })),
+          }),
+        ),
+      }),
+    )(pageViews.dashboard.dashboard);
+    const queries = document.tabs.flatMap((tab) =>
+      tab.panels.flatMap((panel) => panel.queries.map((query) => query.query)),
+    );
+    assert.ok(queries.length > 0);
+    for (const query of queries) {
+      assert.match(query, /WHERE event = 'page_view'/);
+      // One page can log several records; a plain count(*) would inflate views.
+      assert.doesNotMatch(query, /count\(\*\)/);
+    }
+    // The time on a page is the sum over its records, not an average of them.
+    assert.ok(queries.some((query) => query.includes("sum(time_on_page_ms)")));
   });
 
   it("has the job tab and variable that the fleet page's job links set", async () => {
