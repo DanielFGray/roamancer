@@ -1,6 +1,6 @@
 /**
  * Workstation-side secret commands, run where the cartridge lives: an app's repository, or a
- * platform folder in this checkout. The cartridge is read and checked here; the front end on
+ * platform folder in this checkout or the site folder. The cartridge is read and checked here; the front end on
  * the control host talks to OpenBao with the `ops login` token it holds (SecretOperations.ts).
  * A value for `set` is typed here, or piped on stdin, and travels in the rpc payload, never
  * on a command line. The front end answers key names, never values.
@@ -12,6 +12,7 @@ import * as Cartridge from "./Cartridge.ts";
 import { requireSecrets } from "./Deploy.ts";
 import { OpsError } from "./Exec.ts";
 import { Remote } from "./Remote.ts";
+import { Site } from "./Site.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 const folder = Argument.String("folder").pipe(
@@ -104,17 +105,22 @@ export const readValue = Effect.fn("readValue")(function* (message: string) {
 });
 
 /**
- * The folder's cartridge. A platform folder of this checkout is trusted as it is; any other
- * folder is an app's, held to its app's namespace, so its KV paths stay under its own name.
+ * The folder's cartridge. A platform folder of this checkout or of the site folder is trusted as
+ * it is; any other folder is an app's, held to its app's namespace, so its KV paths stay under
+ * its own name.
  */
-const readCartridge = (folder: string) => {
-  const platform = path.relative(path.join(root, "platform"), path.resolve(folder));
-  const trusted = platform !== "" && !platform.startsWith("..") && !path.isAbsolute(platform);
-  return Cartridge.decodeFile(
+const readCartridge = Effect.fn("readCartridge")(function* (folder: string) {
+  const site = yield* (yield* Site).folder;
+  const within = (platform: string) => {
+    const relative = path.relative(platform, path.resolve(folder));
+    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  };
+  const trusted = within(path.join(root, "platform")) || within(path.join(site, "platform"));
+  return yield* Cartridge.decodeFile(
     path.join(folder, "cartridge.json"),
     trusted ? Cartridge.Cartridge : Cartridge.AppCartridge,
   );
-};
+});
 
 /** The one KV path at which the cartridge reads `key`. */
 const referencedPath = (cartridge: Cartridge.Cartridge, key: string) => {

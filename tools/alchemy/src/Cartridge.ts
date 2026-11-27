@@ -19,6 +19,7 @@ import {
   ResourceName,
 } from "./Job.ts";
 import { DnsEntry, type DnsRecordProps, records as dnsRecords } from "./Dns.ts";
+import { siteFolder } from "./Site.ts";
 import { SiteEntry } from "./StaticSite.ts";
 import { OpenObserveAccess } from "./OpenObserve.ts";
 import {
@@ -759,8 +760,8 @@ const duplicated = (names: ReadonlyArray<string>) => [
 /**
  * The cartridge a stage named `name` deploys, and the app commit it runs (`GIT_COMMIT`, see
  * {@link expand}). A platform cartridge is read from `platform/<folder>/cartridge.json` under
- * `root`; a folder's name need not match its cartridge's name (platform/data holds
- * platform-data). Its jobs reserve what {@link reservedMemorySetting} names, and it runs no app
+ * `root` or under the site folder ({@link findPlatform}); a folder's name need not match its
+ * cartridge's name (platform/data holds platform-data). Its jobs reserve what {@link reservedMemorySetting} names, and it runs no app
  * commit. Any other name is an app, whose cartridge lives in its own repository: the file in
  * CARTRIDGE_FILE when `ops` sent one, with the commit in REVISION, otherwise the newest
  * deployment recorded on this host, with that deployment's commit. A deploy of the record must
@@ -841,17 +842,50 @@ const withReservations = (
   };
 };
 
-/** The platform cartridge named `name` under `root`, none when no platform folder holds it. */
+/**
+ * The platform cartridge named `name`: the engine's own under `root`, or the installation's
+ * under the site folder (`<site>/platform/<folder>/cartridge.json`); none when neither holds it.
+ * A name that both trees define is an error, so a site never silently replaces an engine
+ * cartridge. `root` also holds postgres.json, which a cartridge of either tree reads.
+ */
 export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
   root: string,
   name: string,
 ) {
+  const site = yield* siteFolder.pipe(
+    Effect.mapError((cause) => configError("Could not find the site folder; set OPS_SITE", cause)),
+  );
+  const own = yield* platformIn(root, root, name, { required: true });
+  const added = yield* platformIn(site, root, name, { required: false });
+  if (Option.isSome(own) && Option.isSome(added)) {
+    return yield* Effect.fail(
+      configError(
+        `Platform cartridge '${name}' is defined in both '${root}/platform' and '${site}/platform'; rename or remove one`,
+      ),
+    );
+  }
+  return Option.orElse(own, () => added);
+});
+
+/**
+ * The cartridge named `name` among `<tree>/platform/<folder>/cartridge.json`. A missing
+ * `platform` folder is an error in the engine's tree and an empty tree in the site's. The
+ * Postgres major tokens render from the setting under `engineRoot`.
+ */
+const platformIn = Effect.fn("Cartridge.platformIn")(function* (
+  tree: string,
+  engineRoot: string,
+  name: string,
+  options: { readonly required: boolean },
+) {
   const fs = yield* FileSystem.FileSystem;
+  const present = yield* fs.exists(`${tree}/platform`).pipe(Effect.orElseSucceed(() => false));
+  if (!present && !options.required) return Option.none<Cartridge>();
   const folders = yield* fs
-    .readDirectory(`${root}/platform`)
-    .pipe(Effect.mapError((cause) => configError(`Could not list cartridges in '${root}'`, cause)));
+    .readDirectory(`${tree}/platform`)
+    .pipe(Effect.mapError((cause) => configError(`Could not list cartridges in '${tree}'`, cause)));
   const paths = yield* Effect.filter(
-    folders.map((folder) => `${root}/platform/${folder}/cartridge.json`),
+    folders.map((folder) => `${tree}/platform/${folder}/cartridge.json`),
     (path) => fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
   );
   const cartridges = yield* Effect.forEach(paths, (path) =>
@@ -859,7 +893,7 @@ export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
       Effect.mapError((cause) =>
         configError(`Could not read Alchemy cartridge at '${path}'`, cause),
       ),
-      Effect.flatMap((text) => PostgresMajor.render(root, text)),
+      Effect.flatMap((text) => PostgresMajor.render(engineRoot, text)),
       Effect.flatMap((text) => decodeText(text, PlatformCartridge)),
     ),
   );

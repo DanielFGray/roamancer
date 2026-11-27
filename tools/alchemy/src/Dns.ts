@@ -1,8 +1,9 @@
 /**
  * The DNS records of the Cloudflare zones a platform cartridge keeps, as its `dns` entry
- * (platform/dns/cartridge.json). Each record becomes one `Cloudflare.DNS.Record`, and the first
- * deploy adopts a record that already exists as it is (docs/design/static-site-placement.md).
- * A record changes by editing its row.
+ * (`platform/dns/cartridge.json` in the installation's site folder, which holds the records
+ * because they name its zones; this repository ships none). Each record becomes one
+ * `Cloudflare.DNS.Record`, and the first deploy adopts a record that already exists as it is
+ * (docs/design/static-site-placement.md). A record changes by editing its row.
  *
  * A row repeats what its zone holds, so the deploy that adopts it changes nothing at Cloudflare:
  * `content` is the stored text (a TXT value keeps its quotes, a split DKIM key its two quoted

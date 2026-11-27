@@ -3,9 +3,20 @@
  * control host in its site.toml. The nixos flakes read the whole file when Nix builds a host;
  * this reads only what the workstation commands use.
  */
+import * as nodePath from "node:path";
 import { Config, Context, Effect, FileSystem, Layer, Option, Path, Schema as S } from "effect";
 import { Toml } from "effect/encoding";
 import { OpsError } from "./Exec.ts";
+
+/**
+ * The absolute path of the site folder, from OPS_SITE. The workstation sets it. On the control
+ * host the runner's wrapper sets it to the site folder the runner was built with
+ * (nixos/modules/alchemy-runner-package.nix), so both sides read the folder through this one
+ * resolver.
+ */
+export const siteFolder = Config.String("OPS_SITE").pipe(
+  Effect.map((given) => nodePath.resolve(given)),
+);
 
 const SiteFile = S.Struct({
   cluster: S.Struct({
@@ -24,11 +35,10 @@ export class Site extends Context.Service<Site>()("ops/Site", {
     const path = yield* Path.Path;
 
     /** The absolute path of the site folder. */
-    const folder = Config.String("OPS_SITE").pipe(
+    const folder = siteFolder.pipe(
       Effect.mapError(
         () => new OpsError({ message: "set OPS_SITE to the folder that holds your site.toml" }),
       ),
-      Effect.map((given) => path.resolve(given)),
     );
 
     const siteFile = Effect.gen(function* () {
