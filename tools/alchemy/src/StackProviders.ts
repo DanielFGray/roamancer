@@ -15,6 +15,7 @@ import { GarageBucketProvider } from "./GarageBucket.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as OperationHistory from "./OperationJournal.ts";
 import { OpenBao } from "./OpenBao.ts";
+import * as Cloudflare from "./Cloudflare.ts";
 
 /** Providers and their shared runtime dependencies for both normal and state-only stacks. */
 export const providers = Layer.mergeAll(
@@ -28,6 +29,7 @@ export const providers = Layer.mergeAll(
   OpenObserveAlertProvider(),
   OpenObserveIngestProvider(),
   GarageBucketProvider(),
+  Cloudflare.providers(),
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
