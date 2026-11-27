@@ -16,6 +16,7 @@ import { reservedMemorySetting } from "./Cartridge.ts";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import { PostgresSetting, dataVolume } from "./PostgresMajor.ts";
 import { readFileSync } from "node:fs";
+import { emptySite } from "./testing/emptySite.ts";
 import { unusedNomad } from "./testing/unused.ts";
 import { LoginRequired } from "./queue/Errors.ts";
 
@@ -406,6 +407,7 @@ const record = (options: {
       Effect.as(Option.none()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
       Effect.provide(Layer.mergeAll(spawner, deployments, openbao, nomad, FetchHttpClient.layer)),
+      Effect.provide(emptySite),
     );
     return { log, reserved, error: Option.getOrUndefined(error) };
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);

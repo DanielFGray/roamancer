@@ -22,6 +22,7 @@ import {
   type DevPostgresSettings,
 } from "./DevPostgres.ts";
 import { scramVerifier } from "./Scram.ts";
+import { emptySite } from "../testing/emptySite.ts";
 
 // These tests run the platform Postgres image that platform/data/cartridge.json pins, with
 // throwaway containers, volumes and ports. They skip when Docker does not hold that image;
@@ -29,6 +30,7 @@ import { scramVerifier } from "./Scram.ts";
 const platform = await Effect.runPromise(
   devPostgresSettings().pipe(
     Effect.provide(Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto)),
+    Effect.provide(emptySite),
   ),
 );
 const haveImage =

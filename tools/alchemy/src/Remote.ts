@@ -64,7 +64,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const stdio = yield* Stdio.Stdio;
     const noteRevision = yield* Effect.cached(
       Effect.gen(function* () {
-        yield* noteRunnerRevision(yield* site.host, yield* site.folder);
+        yield* noteRunnerRevision(yield* site.host, site.folder);
       }),
     );
 
@@ -279,14 +279,23 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
  * runner has no revision to print: the runner refuses a request it cannot read.
  */
 const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
-  function* (host: string, siteFolder: string) {
+  function* (host: string, siteFolder: Effect.Effect<string, Exec.OpsError>) {
     const { commit, site } = yield* runnerVersion(host);
     yield* noteEngine(host, commit);
-    yield* noteSite(host, siteFolder, site);
+    yield* noteSite(host, yield* siteFolder, site);
   },
+  // A runner from before `version` answered the site commit sends a bare string, which fails to
+  // decode as a defect; the note must not stop the command it only advises on.
   (effect, host) =>
-    Effect.catch(effect, (error) =>
-      Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
+    effect.pipe(
+      Effect.catch((error) =>
+        Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
+      ),
+      Effect.catchDefect((defect) =>
+        Console.error(
+          `Note: could not read the runner's revision on ${host}: it answers in an older form; run ops switch (${defect instanceof Error ? defect.message : String(defect)})`,
+        ),
+      ),
     ),
 );
 
@@ -371,7 +380,7 @@ const noteSite = Effect.fn("Remote.noteSite")(function* (
 ) {
   if (revision === null) {
     return yield* Console.error(
-      `Note: ${host}'s runner has no recorded site commit, so it reads the placeholder site folder. \`ops switch <commit>\` sends yours.`,
+      `Note: ${host}'s runner records no site commit (a rebuild from before the site commit, or a direct build), so ops cannot compare your site folder with it. \`ops switch <commit>\` sends yours.`,
     );
   }
   const short = revision.slice(0, 12);

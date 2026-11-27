@@ -125,8 +125,28 @@ describe("Remote", () => {
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       { host: { siteRevision: undefined } },
     );
-    assert.match(messages.join("\n"), /ctl's runner has no recorded site commit/);
+    assert.match(messages.join("\n"), /ctl's runner records no site commit/);
     assert.ok(log.includes("ssh ctl alchemy-runner connect"));
+  });
+
+  it("notes a runner whose version answers a bare commit, and still submits the job", async () => {
+    const { log, error, messages } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
+      { host: { olderVersion: true } },
+    );
+    assert.equal(error, undefined);
+    assert.match(messages.join("\n"), /could not read the runner's revision on ctl/);
+    assert.ok(log.includes("ssh ctl alchemy-runner connect"));
+  });
+
+  it("submits the job with OPS_HOST set and no site folder", async () => {
+    const { log, error, messages } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
+      { env: { OPS_HOST: "other" }, withoutSite: true },
+    );
+    assert.equal(error, undefined);
+    assert.match(messages.join("\n"), /could not read the runner's revision on other/);
+    assert.ok(log.includes("ssh other alchemy-runner connect"));
   });
 
   it("still submits the job when the runner has no revision", async () => {
@@ -372,6 +392,36 @@ describe("secret", () => {
     );
   });
 
+  // An app cartridge may only reach its own namespace; a cartridge in the site's platform folder
+  // is trusted as the engine's platform folders are.
+  const sharedCartridge = JSON.stringify({
+    ...JSON.parse(readFileSync(`${giglist}/cartridge.json`, "utf8")),
+    name: "shared",
+  });
+
+  it("trusts a cartridge in the site's platform folder, and holds one elsewhere in it to the app namespace", async () => {
+    const siteFiles = {
+      "platform/shared/cartridge.json": sharedCartridge,
+      "shared/cartridge.json": sharedCartridge,
+    };
+    const trusted = await execute(
+      Effect.gen(function* () {
+        const folder = yield* (yield* Site).folder;
+        yield* run(["list", `${folder}/platform/shared`]);
+      }),
+      { host: { secrets: {} }, siteFiles },
+    );
+    assert.equal(trusted.error, undefined);
+    const held = await execute(
+      Effect.gen(function* () {
+        const folder = yield* (yield* Site).folder;
+        yield* run(["list", `${folder}/shared`]);
+      }),
+      { host: { secrets: {} }, siteFiles },
+    );
+    assert.match(String((held.error as Error).message), /must equal or start with/);
+  });
+
   it("refuses an empty piped value before calling the host", async () => {
     const { log, error } = await execute(run(["set", "session_secret", giglist]), {
       stdin: "\n",
@@ -564,7 +614,11 @@ const execute = <A, E>(
     /** What the fake host holds; its runner's revision is abc123 unless this names another. */
     readonly host?: FakeHost;
     readonly env?: Record<string, string>;
+    /** Leave OPS_SITE unset, as a shell that names only OPS_HOST does. */
+    readonly withoutSite?: boolean;
     readonly extraFiles?: string;
+    /** Files to write in the site folder, by path relative to it. */
+    readonly siteFiles?: Record<string, string>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -575,6 +629,12 @@ const execute = <A, E>(
       `${site}/site.toml`,
       '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\n',
     );
+    for (const [file, text] of Object.entries(options.siteFiles ?? {})) {
+      yield* fs.makeDirectory(`${site}/${file.split("/").slice(0, -1).join("/")}`, {
+        recursive: true,
+      });
+      yield* fs.writeFileString(`${site}/${file}`, text);
+    }
     if (options.extraFiles !== undefined) {
       yield* fs.makeDirectory(`${home}/.local/state/roamancer/extra-files/${options.extraFiles}`, {
         recursive: true,
@@ -589,7 +649,11 @@ const execute = <A, E>(
         stdin: Stream.make(new TextEncoder().encode(options.stdin ?? "")),
       }),
       ConfigProvider.layer(
-        ConfigProvider.fromEnvRecord({ OPS_SITE: site, HOME: home, ...options.env }),
+        ConfigProvider.fromEnvRecord({
+          ...(options.withoutSite === true ? {} : { OPS_SITE: site }),
+          HOME: home,
+          ...options.env,
+        }),
       ),
     );
     const error = yield* program.pipe(
