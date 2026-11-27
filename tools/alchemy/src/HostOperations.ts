@@ -20,26 +20,53 @@ export const Version = Operation.operator(
     summary: "Answer the roamancer commit this runner was built from",
     serve: (group) =>
       group.toLayerHandler("version", () =>
-        Config.option(Config.String("ALCHEMY_RUNNER_REVISION")).pipe(
-          Effect.mapError(Operation.refuse),
-          Effect.flatMap((revision) =>
-            Option.match(
-              Option.filter(revision, (value) => value !== ""),
-              {
-                onNone: () =>
-                  Effect.fail(
-                    new Operation.Refused({
-                      message: "this runner was built from a dirty tree and has no revision",
-                    }),
-                  ),
-                onSome: Effect.succeed,
-              },
-            ),
+        wrapperSetting("ALCHEMY_RUNNER_REVISION").pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new Operation.Refused({
+                    message: "this runner was built from a dirty tree and has no revision",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
           ),
         ),
       ),
   },
 );
+
+/** The commit of the site folder this runner was built with, which its wrapper sets. */
+export const SiteRevision = Operation.operator(
+  Rpc.make("site-revision", { payload: {}, success: S.String, error: Operation.Refused }),
+  {
+    summary: "Answer the commit of the site folder this runner was built with",
+    serve: (group) =>
+      group.toLayerHandler("site-revision", () =>
+        wrapperSetting("ALCHEMY_SITE_REVISION").pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new Operation.Refused({
+                    message: "this runner records no site commit",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        ),
+      ),
+  },
+);
+
+/** A setting the runner's wrapper sets; none when it is unset or empty. */
+const wrapperSetting = (name: string) =>
+  Config.option(Config.String(name)).pipe(
+    Effect.mapError(Operation.refuse),
+    Effect.map(Option.filter((value) => value !== "")),
+  );
 
 const fleetUrl = `http://127.0.0.1:${FleetApi.port}`;
 

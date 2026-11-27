@@ -7,8 +7,13 @@
   makeWrapper,
   # The fleet page's built files (fleet-page-package.nix), served by `fleet serve`.
   fleetPage,
+  # The installation's site folder (the flake's `site` input). The wrapper sets OPS_SITE to it,
+  # so the runner reads its platform cartridges and placement.json from it (src/Site.ts).
+  site,
   # roamancer commit this package was built from (`self.rev`); null when dirty.
   revision ? null,
+  # The site folder's commit; null when the build input records none.
+  siteRevision ? null,
 }:
 
 stdenvNoCC.mkDerivation {
@@ -39,8 +44,9 @@ stdenvNoCC.mkDerivation {
 
   # Two programs from one tree: `alchemy-runner` (src/cli.ts), which `ops switch` replaces, and
   # `alchemy-gate` (src/gate/main.ts), the only one that reads the OpenBao root or login token.
-  # Nix installs the gate from the last rebuild; the switch service reads the commit from its
-  # ALCHEMY_RUNNER_REVISION line (src/gate/Switch.ts, wrapperRevision).
+  # Nix installs the gate from the last rebuild; the switch service reads the commits from the
+  # ALCHEMY_RUNNER_REVISION and ALCHEMY_SITE_REVISION lines (src/gate/Switch.ts, wrapperRevision
+  # and wrapperSiteRevision).
   installPhase =
     let
       wrap = name: entry: ''
@@ -49,11 +55,18 @@ stdenvNoCC.mkDerivation {
           --set NOMAD_ADDR http://127.0.0.1:4646 \
           --set OPENBAO_ADDR http://127.0.0.1:8200 \
           --set FLEET_WEB_ROOT ${fleetPage} \
+          --set OPS_SITE ${lib.escapeShellArg "${site}"} \
           ${
             if revision == null then
               ""
             else
               "--set ALCHEMY_RUNNER_REVISION ${lib.escapeShellArg revision}"
+          } \
+          ${
+            if siteRevision == null then
+              ""
+            else
+              "--set ALCHEMY_SITE_REVISION ${lib.escapeShellArg siteRevision}"
           }
       '';
     in

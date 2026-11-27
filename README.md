@@ -168,6 +168,11 @@ the Traefik routes for static sites. `nixos/site` holds placeholder values. Host
    Do not put secrets there, because the Nix store is readable by every user on a host.
 2. Set `OPS_SITE` to that folder in your shell.
 
+The Alchemy runner reads two more things from the folder: `placement.json` (where each static site
+runs) and any `platform/<folder>/cartridge.json`, the platform cartridges that belong to your
+installation, such as its DNS records. `ops switch` sends them with the runner's code; see
+[runner switch](docs/design/runner-switch.md).
+
 The flakes read `site.toml` when Nix builds a host, so a running host never reads it. `ops` sends
 only commits: `ops rebuild` and every host command push the commit at `HEAD` of this repository
 (and, for `rebuild`, of the site folder) to the host, and `ops install` builds from those two

@@ -14,6 +14,9 @@ let
   runnerProgram = "${profile}/bin/alchemy-runner";
   # The bare repository `ops switch` pushes to (src/gate/Switch.ts names the same path).
   switchSource = "/srv/roamancer.git";
+  # The bare repository `ops switch` pushes the operator's site folder to; the runner built from
+  # a switch reads its platform cartridges and placement from that commit (src/gate/Switch.ts).
+  siteSource = "/srv/site.git";
   nix = config.nix.package;
 
   # The operator's `alchemy-runner` runs the profile's program, as the units do. `alchemy-gate`
@@ -106,27 +109,28 @@ in
 
     environment.systemPackages = [ runnerCommand gateCommand ];
 
-    # The switch source is setgid group alchemy-source: the operator pushes, and the switch
+    # The switch sources are setgid group alchemy-source: the operator pushes, and the switch
     # service reads and cannot write. Linux clears a folder's setgid bit when a user outside its
     # group changes its mode, as git does to each folder it makes, so the operator is a member.
     # The apps' repositories are Forgejo's (cfg.repositories); its uid owns them, and members
     # of alchemy-repositories read them.
     systemd.tmpfiles.rules = [
       "d ${switchSource} 2750 ${operator.name} alchemy-source -"
+      "d ${siteSource} 2750 ${operator.name} alchemy-source -"
     ];
 
     # Git refuses a repository that another user owns unless protected config (here
     # /etc/gitconfig) lists it: alchemy reads Forgejo's app repositories, and alchemy-switch
-    # the switch source.
+    # the switch sources.
     programs.git = {
       enable = true;
-      config.safe.directory = [ "${cfg.repositories}/*" switchSource ];
+      config.safe.directory = [ "${cfg.repositories}/*" switchSource siteSource ];
     };
 
-    # Make the switch source a bare repository once. --shared=0640: whatever the pushing
+    # Make each switch source a bare repository once. --shared=0640: whatever the pushing
     # shell's umask, its files stay readable by the group and closed to others.
     systemd.services.alchemy-switch-source = {
-      description = "Bare repository that ops switch pushes to";
+      description = "Bare repositories that ops switch pushes to";
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-tmpfiles-setup.service" ];
       serviceConfig = {
@@ -134,7 +138,9 @@ in
         User = operator.name;
       };
       script = ''
-        [ -e ${switchSource}/HEAD ] || ${pkgs.git}/bin/git init -q --bare --shared=0640 ${switchSource}
+        for source in ${switchSource} ${siteSource}; do
+          [ -e "$source/HEAD" ] || ${pkgs.git}/bin/git init -q --bare --shared=0640 "$source"
+        done
       '';
     };
 

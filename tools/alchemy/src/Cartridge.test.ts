@@ -19,7 +19,7 @@ import * as Deployments from "./Deployments.ts";
 import { routeTags } from "./Job.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import type * as FileSystem from "effect/FileSystem";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as S from "effect/Schema";
@@ -1099,6 +1099,8 @@ describe("cartridge v2", () => {
       new URL("../examples/apps/giglist/cartridge.json", import.meta.url),
     );
     const scratch = () => mkdtempSync(join(tmpdir(), "resolve-"));
+    // A site folder that adds no platform cartridge.
+    const emptySite = scratch();
     const run = <A, E>(
       effect: Effect.Effect<A, E, Deployments.Deployments | FileSystem.FileSystem>,
       env: Record<string, string> = {},
@@ -1107,14 +1109,53 @@ describe("cartridge v2", () => {
         effect.pipe(
           Effect.provide(Deployments.layer(join(scratch(), "d.sqlite"))),
           Effect.provide(NodeFileSystem.layer),
-          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
+          Effect.provide(
+            ConfigProvider.layer(ConfigProvider.fromEnvRecord({ OPS_SITE: emptySite, ...env })),
+          ),
         ),
       );
+    /** A site folder whose platform/<folder>/cartridge.json defines a cartridge named `name`. */
+    const siteWith = (name: string) => {
+      const site = scratch();
+      mkdirSync(join(site, "platform", "extra"), { recursive: true });
+      writeFileSync(
+        join(site, "platform", "extra", "cartridge.json"),
+        JSON.stringify({ apiVersion: "roamancer/v2", name, services: [] }),
+      );
+      return site;
+    };
 
     it("finds a platform cartridge by its name, not its folder", async () => {
       const found = await run(resolve(root, "platform-data"));
       assert.equal(found.cartridge.name, "platform-data");
       assert.deepEqual(found.revision, Option.none());
+    });
+
+    it("finds a platform cartridge the site folder adds, by its name, not its folder", async () => {
+      const found = await run(resolve(root, "platform-extra"), {
+        OPS_SITE: siteWith("platform-extra"),
+      });
+      assert.equal(found.cartridge.name, "platform-extra");
+    });
+
+    it("refuses a name that the engine and the site folder both define", async () => {
+      await assert.rejects(
+        run(resolve(root, "platform-data"), { OPS_SITE: siteWith("platform-data") }),
+        { message: /'platform-data' is defined in both/ },
+      );
+    });
+
+    it("refuses a platform stage when OPS_SITE is unset", async () => {
+      await assert.rejects(
+        Effect.runPromise(
+          resolve(root, "platform-data").pipe(
+            Effect.provide(Deployments.layer(join(scratch(), "d.sqlite"))),
+            Effect.provide(NodeFileSystem.layer),
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({}))),
+          ),
+        ),
+        { message: /set OPS_SITE/ },
+      );
     });
 
     it("gives the platform's Postgres the image and data volume of the running major", async () => {

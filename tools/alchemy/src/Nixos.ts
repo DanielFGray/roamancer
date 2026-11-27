@@ -49,11 +49,11 @@ export const rebuild = Effect.fn("Nixos.rebuild")(function* (
       // committed files. The site input stays a path: the committed tree is exported
       // without .git so root need not own the checkout, and a path input would otherwise
       // copy .git into the world-readable store. Overriding site hides self.rev, so the
-      // build input carries the commit, for ALCHEMY_RUNNER_REVISION.
+      // build input carries both commits, for ALCHEMY_RUNNER_REVISION and ALCHEMY_SITE_REVISION.
       yield* Exec.run("ssh", [
         "-t",
         to,
-        `rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/${Git.checkout}" rev-parse HEAD > "$HOME/build-info/rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/${Git.checkout}#${host}" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
+        `rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/${Git.checkout}" rev-parse HEAD > "$HOME/build-info/rev" && git -C "$HOME/site" rev-parse HEAD > "$HOME/build-info/site-rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/${Git.checkout}#${host}" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
       ]);
     }),
   );

@@ -36,6 +36,10 @@ const served = [
 export interface FakeHost {
   /** The runner's revision; none means `version` is refused, as by a dirty build. */
   readonly revision?: string;
+  /** A runner from before `site-revision`: it neither lists nor serves it. */
+  readonly withoutSiteOperation?: boolean;
+  /** The site folder's commit the runner was built with; none when its wrapper records none. */
+  readonly siteRevision?: string;
   /** What each queued job writes, and its exit code; without `exit` it never ends. */
   readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
@@ -112,7 +116,7 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
-const operatorServed = [Host.Version, Host.Dash, Host.Logs, Follow.FollowJob];
+const operatorServed = [Host.Version, Host.SiteRevision, Host.Dash, Host.Logs, Follow.FollowJob];
 
 /**
  * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each logs
@@ -124,12 +128,21 @@ export const fakeOperator = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
+  const served =
+    host.withoutSiteOperation === true
+      ? operatorServed.filter((operation) => operation !== Host.SiteRevision)
+      : operatorServed;
   const handlers = Layer.mergeAll(
-    listingLayer(operatorServed),
+    listingLayer(served),
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
       host.revision === undefined
         ? Effect.fail(new Refused({ message: "this runner has no revision" }))
         : Effect.succeed(host.revision),
+    ),
+    RpcGroup.make(Host.SiteRevision.rpc).toLayerHandler("site-revision", () =>
+      host.siteRevision === undefined
+        ? Effect.fail(new Refused({ message: "this runner records no site commit" }))
+        : Effect.succeed(host.siteRevision),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
@@ -143,11 +156,11 @@ export const fakeOperator = Effect.fnUntraced(function* (
       Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
     ),
   );
-  return yield* stdioServer(servedBy(operatorServed, handlers));
+  return yield* stdioServer(servedBy(served, handlers));
 });
 
 /** An rpc server of `served`'s rpcs and the `operations` list, with `handlers`. */
-const servedBy = <H>(served: ReadonlyArray<Registered>, handlers: Layer.Layer<H>) =>
+const servedBy = <H>(served: ReadonlyArray<Pick<Registered, "rpc">>, handlers: Layer.Layer<H>) =>
   RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
     Layer.provide(handlers),
   );
