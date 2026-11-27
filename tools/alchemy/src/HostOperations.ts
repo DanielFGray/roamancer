@@ -13,27 +13,50 @@ import { operatorEnvPath, readOnlyNomad } from "./NomadEnv.ts";
 import * as Operation from "./Operation.ts";
 import * as TaskLog from "./TaskLog.ts";
 
-/** The roamancer commit and the site folder's commit this runner was built with, from its wrapper. */
+/** The roamancer commit this runner was built from, which its wrapper sets. */
 export const Version = Operation.operator(
-  Rpc.make("version", {
-    payload: {},
-    success: S.Struct({ commit: S.String, site: S.NullOr(S.String) }),
-    error: Operation.Refused,
-  }),
+  Rpc.make("version", { payload: {}, success: S.String, error: Operation.Refused }),
   {
-    summary: "Answer the roamancer commit and the site commit this runner was built with",
+    summary: "Answer the roamancer commit this runner was built from",
     serve: (group) =>
       group.toLayerHandler("version", () =>
-        Effect.gen(function* () {
-          const commit = yield* wrapperSetting("ALCHEMY_RUNNER_REVISION");
-          if (Option.isNone(commit)) {
-            return yield* new Operation.Refused({
-              message: "this runner was built from a dirty tree and has no revision",
-            });
-          }
-          const site = yield* wrapperSetting("ALCHEMY_SITE_REVISION");
-          return { commit: commit.value, site: Option.getOrNull(site) };
-        }),
+        wrapperSetting("ALCHEMY_RUNNER_REVISION").pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new Operation.Refused({
+                    message: "this runner was built from a dirty tree and has no revision",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        ),
+      ),
+  },
+);
+
+/** The commit of the site folder this runner was built with, which its wrapper sets. */
+export const SiteRevision = Operation.operator(
+  Rpc.make("site-revision", { payload: {}, success: S.String, error: Operation.Refused }),
+  {
+    summary: "Answer the commit of the site folder this runner was built with",
+    serve: (group) =>
+      group.toLayerHandler("site-revision", () =>
+        wrapperSetting("ALCHEMY_SITE_REVISION").pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new Operation.Refused({
+                    message: "this runner records no site commit",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        ),
       ),
   },
 );

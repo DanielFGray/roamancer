@@ -3,19 +3,9 @@
  * operator` reach it, for tests that fake `ssh` with a spawner. Each is a real rpc server on the
  * child's stdio, with the registry's own rpcs, so it speaks the runner's serialization.
  */
-import {
-  type Cause,
-  Effect,
-  Layer,
-  Queue,
-  Redacted,
-  Schema as S,
-  Sink,
-  Stdio,
-  Stream,
-} from "effect";
+import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from "effect";
 import * as Spawner from "effect/process/ChildProcessSpawner";
-import { Rpc, RpcGroup, RpcServer } from "effect/rpc";
+import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
 import * as Follow from "../FollowOperation.ts";
 import * as Host from "../HostOperations.ts";
@@ -46,8 +36,8 @@ const served = [
 export interface FakeHost {
   /** The runner's revision; none means `version` is refused, as by a dirty build. */
   readonly revision?: string;
-  /** An older runner: its `version` answers the commit as a bare string, with no site commit. */
-  readonly olderVersion?: boolean;
+  /** A runner from before `site-revision`: it neither lists nor serves it. */
+  readonly withoutSiteOperation?: boolean;
   /** The site folder's commit the runner was built with; none when its wrapper records none. */
   readonly siteRevision?: string;
   /** What each queued job writes, and its exit code; without `exit` it never ends. */
@@ -125,11 +115,8 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
   return yield* stdioServer(servedBy(served, handlers));
 });
 
-/** `version` as a runner from before it answered the site commit sent it. */
-const olderVersion = Rpc.make("version", { payload: {}, success: S.String, error: Refused });
-
 /** What the fake operator executor serves: the registry's operator operations. */
-const operatorServed = [Host.Version, Host.Dash, Host.Logs, Follow.FollowJob];
+const operatorServed = [Host.Version, Host.SiteRevision, Host.Dash, Host.Logs, Follow.FollowJob];
 
 /**
  * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each logs
@@ -141,17 +128,22 @@ export const fakeOperator = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
+  const served =
+    host.withoutSiteOperation === true
+      ? operatorServed.filter((operation) => operation !== Host.SiteRevision)
+      : operatorServed;
   const handlers = Layer.mergeAll(
-    listingLayer(operatorServed),
-    host.olderVersion === true
-      ? RpcGroup.make(olderVersion).toLayerHandler("version", () =>
-          Effect.succeed(host.revision ?? ""),
-        )
-      : RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
-          host.revision === undefined
-            ? Effect.fail(new Refused({ message: "this runner has no revision" }))
-            : Effect.succeed({ commit: host.revision, site: host.siteRevision ?? null }),
-        ),
+    listingLayer(served),
+    RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
+      host.revision === undefined
+        ? Effect.fail(new Refused({ message: "this runner has no revision" }))
+        : Effect.succeed(host.revision),
+    ),
+    RpcGroup.make(Host.SiteRevision.rpc).toLayerHandler("site-revision", () =>
+      host.siteRevision === undefined
+        ? Effect.fail(new Refused({ message: "this runner records no site commit" }))
+        : Effect.succeed(host.siteRevision),
+    ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
       const { output, exit } = host.job ?? { output: [], exit: 0 };
@@ -164,10 +156,7 @@ export const fakeOperator = Effect.fnUntraced(function* (
       Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
     ),
   );
-  const older = [{ rpc: olderVersion }, ...operatorServed.filter((op) => op !== Host.Version)];
-  return yield* stdioServer(
-    servedBy(host.olderVersion === true ? older : operatorServed, handlers),
-  );
+  return yield* stdioServer(servedBy(served, handlers));
 });
 
 /** An rpc server of `served`'s rpcs and the `operations` list, with `handlers`. */

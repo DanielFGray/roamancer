@@ -24,17 +24,18 @@ const operator = stdioSocket("env", [
 
 describe("alchemy-runner operator", () => {
   it("answers on stdout with rpc frames only: its list, then the runner's revisions", async () => {
-    const { listed, revision } = await Effect.gen(function* () {
+    const { listed, revision, site } = await Effect.gen(function* () {
       const context = yield* protocolOver(operator);
       const [listing, client] = yield* Effect.all([
         RpcClient.make(Listing, { flatten: true }),
-        RpcClient.make(RpcGroup.make(Host.Version.rpc), { flatten: true }),
+        RpcClient.make(RpcGroup.make(Host.Version.rpc, Host.SiteRevision.rpc), { flatten: true }),
       ]).pipe(Effect.provideContext(context));
       const listed = yield* listing("operations", undefined);
       const revision = yield* client("version", {});
-      return { listed, revision };
+      const site = yield* client("site-revision", {});
+      return { listed, revision, site };
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
-    assert.deepEqual(revision, { commit: "abc123", site: "def456" });
+    assert.deepEqual([revision, site], ["abc123", "def456"]);
     assert.deepEqual(
       listed.map(({ name }) => name),
       operations.filter(({ executor }) => executor === "operator").map(({ name }) => name),

@@ -280,22 +280,14 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
  */
 const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
   function* (host: string, siteFolder: Effect.Effect<string, Exec.OpsError>) {
-    const { commit, site } = yield* runnerVersion(host);
-    yield* noteEngine(host, commit);
-    yield* noteSite(host, yield* siteFolder, site);
+    yield* noteEngine(host, yield* runnerVersion(host));
+    // A runner from before `site-revision`, or one that records none, leaves the site unchecked.
+    const site = yield* runnerSiteRevision(host).pipe(Effect.option);
+    yield* noteSite(host, yield* siteFolder, Option.getOrNull(site));
   },
-  // A runner from before `version` answered the site commit sends a bare string, which fails to
-  // decode as a defect; the note must not stop the command it only advises on.
   (effect, host) =>
-    effect.pipe(
-      Effect.catch((error) =>
-        Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
-      ),
-      Effect.catchDefect((defect) =>
-        Console.error(
-          `Note: could not read the runner's revision on ${host}: it answers in an older form; run ops switch (${defect instanceof Error ? defect.message : String(defect)})`,
-        ),
-      ),
+    Effect.catch(effect, (error) =>
+      Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
     ),
 );
 
@@ -380,7 +372,7 @@ const noteSite = Effect.fn("Remote.noteSite")(function* (
 ) {
   if (revision === null) {
     return yield* Console.error(
-      `Note: ${host}'s runner records no site commit (a rebuild from before the site commit, or a direct build), so ops cannot compare your site folder with it. \`ops switch <commit>\` sends yours.`,
+      `Note: ${host}'s runner has no site commit to read (it is older than the site folder, or was built without one), so ops cannot compare your site folder with it. \`ops switch <commit>\` sends yours.`,
     );
   }
   const short = revision.slice(0, 12);
@@ -623,6 +615,10 @@ const cancelOrSay = (host: string, id: number) =>
 /** The roamancer commit the host's runner was built from, as the operator reads it. */
 const runnerVersion = (host: string) =>
   ask(host, Host.Version, {}, (client, sent) => client("version", sent));
+
+/** The site folder's commit the host's runner was built with; fails when it records none. */
+const runnerSiteRevision = (host: string) =>
+  ask(host, Host.SiteRevision, {}, (client, sent) => client("site-revision", sent));
 
 /** The defect an rpc server answers with for a tag it has no handler for. */
 const UnknownRequestTag = S.String.check(S.isStartingWith("Unknown request tag: "));

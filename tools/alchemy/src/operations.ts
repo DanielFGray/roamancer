@@ -52,6 +52,7 @@ export const operations: ReadonlyArray<Registered> = [
   Repository.RepositoryUrl,
   Repository.DeleteRepository,
   Host.Version,
+  Host.SiteRevision,
   Host.Dash,
   Host.Logs,
   FollowJob,

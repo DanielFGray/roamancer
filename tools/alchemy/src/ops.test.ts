@@ -61,6 +61,7 @@ describe("Remote", () => {
       "ssh ctl alchemy-runner operator",
       `git -C ${Git.repository} cat-file -e abc123^{commit}`,
       `git -C ${Git.repository} diff --quiet abc123 -- tools/alchemy :!*.test.ts :!*.md`,
+      "ssh ctl alchemy-runner operator",
       `git -C ${site} cat-file -e def456^{commit}`,
       `git -C ${site} diff --name-only def456 -- platform/*/cartridge.json placement.json`,
       "ssh ctl alchemy-runner connect",
@@ -125,17 +126,17 @@ describe("Remote", () => {
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
       { host: { siteRevision: undefined } },
     );
-    assert.match(messages.join("\n"), /ctl's runner records no site commit/);
+    assert.match(messages.join("\n"), /ctl's runner has no site commit to read/);
     assert.ok(log.includes("ssh ctl alchemy-runner connect"));
   });
 
-  it("notes a runner whose version answers a bare commit, and still submits the job", async () => {
+  it("notes a runner without the site-revision operation, and still submits the job", async () => {
     const { log, error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
-      { host: { olderVersion: true } },
+      { host: { withoutSiteOperation: true } },
     );
     assert.equal(error, undefined);
-    assert.match(messages.join("\n"), /could not read the runner's revision on ctl/);
+    assert.match(messages.join("\n"), /ctl's runner has no site commit to read/);
     assert.ok(log.includes("ssh ctl alchemy-runner connect"));
   });
 

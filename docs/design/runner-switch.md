@@ -18,7 +18,7 @@ The runner holds the runner token, which controls every data store the platform 
 | Source repository `/srv/roamancer.git` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
 | Site repository `/srv/site.git`: the operator's site folder, which holds the installation's platform cartridges and `placement.json` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
 
-The runner reads the site folder through `OPS_SITE`, the same variable the workstation uses (`src/Site.ts`). The package's wrapper sets it to the site folder the package was built with, so a job, the front end and every Alchemy child process find the same files. A generation holds both commits: the roamancer commit and the site commit. A rollback restores both.
+The runner reads the site folder through `OPS_SITE`, the same variable the workstation uses (`src/Site.ts`). The package's wrapper sets it to the site folder the package was built with, so a job, the front end and every Alchemy child process find the same files. A generation holds both commits: the roamancer commit and the site commit. A rollback restores both. The operator operations `version` and `site-revision` answer them, each from its wrapper line. `ops` reads `site-revision` only for its stale-copy note, so a runner without it leaves the site folder unchecked and the note says so.
 
 `alchemy-gate` is the runner package that the last rebuild installed, under a fixed name in `/run/current-system/sw/bin`. The profile starts as that same package.
 
