@@ -22,6 +22,9 @@ export const OpenObserveAccess = S.Struct({
 });
 export type OpenObserveAccess = typeof OpenObserveAccess.Type;
 
+/** The organization the platform's writers and dashboards use: the otel collector's and the dashboards'. */
+export const defaultOrganization = "default";
+
 /** Where an OpenObserve server answers, and the credentials to send it. */
 export interface OpenObserveServer {
   readonly baseUrl: string;

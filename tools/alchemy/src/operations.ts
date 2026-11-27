@@ -11,6 +11,7 @@ import * as Queue from "./QueueOperations.ts";
 import * as Secret from "./SecretOperations.ts";
 import * as Signoff from "./SignoffOperations.ts";
 import { DbQuery } from "./DbQuery.ts";
+import { OpenObserveSearch } from "./OpenObserveSearch.ts";
 import { State } from "./Deploy.ts";
 import type { Registered } from "./Operation.ts";
 import * as Postgres from "./PostgresOperations.ts";
@@ -44,6 +45,7 @@ export const operations: ReadonlyArray<Registered> = [
   StagelessJobs.StageImage,
   StagelessJobs.PlaceQueued,
   DbQuery,
+  OpenObserveSearch,
   Exec,
   Retire,
   Postgres.Upgrade,

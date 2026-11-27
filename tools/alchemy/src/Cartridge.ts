@@ -20,7 +20,7 @@ import {
 } from "./Job.ts";
 import { DnsEntry, type DnsRecordProps, records as dnsRecords } from "./Dns.ts";
 import { SiteEntry } from "./StaticSite.ts";
-import { OpenObserveAccess } from "./OpenObserve.ts";
+import { OpenObserveAccess, OpenObserveError } from "./OpenObserve.ts";
 import {
   AlertDestination,
   AlertRule,
@@ -864,6 +864,28 @@ export const findPlatform = Effect.fn("Cartridge.findPlatform")(function* (
     ),
   );
   return Option.fromNullishOr(cartridges.find((cartridge) => cartridge.name === name));
+});
+
+const observabilityStage = "platform-observability";
+
+/**
+ * The OpenObserve account the control host reads with: the observability cartridge's dashboard
+ * account. Fails when that cartridge declares none.
+ */
+export const observabilityAccess = Effect.fn("Cartridge.observabilityAccess")(function* (
+  root: string,
+) {
+  const observability = yield* findPlatform(root, observabilityStage);
+  return yield* Option.match(
+    Option.flatMapNullishOr(observability, (cartridge) => cartridge.dashboards),
+    {
+      onNone: () =>
+        Effect.fail(
+          new OpenObserveError({ operation: "find the account", target: observabilityStage }),
+        ),
+      onSome: Effect.succeed,
+    },
+  );
 });
 
 /** A cartridge in this repository. Its name marks its jobs as platform jobs (Workload.ts). */

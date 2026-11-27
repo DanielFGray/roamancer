@@ -19,7 +19,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Cartridge from "./Cartridge.ts";
 import { serverTaskName } from "./Job.ts";
 import { Nomad, type JobSnapshot } from "./Nomad.ts";
-import { locate, OpenObserveError, signedIn } from "./OpenObserve.ts";
+import { defaultOrganization, locate, OpenObserveError, signedIn } from "./OpenObserve.ts";
 import * as Package from "./Package.ts";
 
 /** The highest RSS of a job's allocations in the window, and how many hours in it have samples. */
@@ -204,17 +204,7 @@ export const describe = (job: string, ceilingMB: number, reservation: Reservatio
  * account.
  */
 export const history = Effect.fn("MemoryReservation.history")(function* (job: string) {
-  const observability = yield* Cartridge.findPlatform(Package.root, observabilityStage);
-  const access = yield* Option.match(
-    Option.flatMapNullishOr(observability, (cartridge) => cartridge.dashboards),
-    {
-      onNone: () =>
-        Effect.fail(
-          new OpenObserveError({ operation: "find the account", target: observabilityStage }),
-        ),
-      onSome: Effect.succeed,
-    },
-  );
+  const access = yield* Cartridge.observabilityAccess(Package.root);
   // A release waits for nothing here: an absent OpenObserve means a full reservation.
   const server = yield* locate(access, { times: 0, spacing: "0 seconds" });
   return yield* query(signedIn(yield* HttpClient.HttpClient, server), job, yield* DateTime.now);
@@ -226,7 +216,9 @@ export const query = Effect.fn("MemoryReservation.query")(function* (
   job: string,
   now: DateTime.Utc,
 ) {
-  const request = HttpClientRequest.get(`/api/${organization}/prometheus/api/v1/query_range`).pipe(
+  const request = HttpClientRequest.get(
+    `/api/${defaultOrganization}/prometheus/api/v1/query_range`,
+  ).pipe(
     HttpClientRequest.setUrlParams({
       query: `max(max_over_time(nomad_client_allocs_memory_rss{exported_job="${job}"}[1h]))`,
       start: String(epochSeconds(DateTime.subtractDuration(now, window))),
@@ -254,11 +246,6 @@ export const query = Effect.fn("MemoryReservation.query")(function* (
       }),
   });
 });
-
-const observabilityStage = "platform-observability";
-// The otel collector writes to OpenObserve's default organization
-// (platform/observability/cartridge.json).
-const organization = "default";
 
 const epochSeconds = (time: DateTime.Utc) => Math.floor(DateTime.toEpochMillis(time) / 1000);
 

@@ -1,11 +1,13 @@
 /*
  * `ops` commands that run on the control host. Each one but `openbao-setup`, `login`, `switch`,
- * `dash`, `logs` and `wait` is a job in the host's queue (src/Remote.ts). A deploy is two jobs
+ * `dash`, `logs`, `wait` and `observe search` is a job in the host's queue (src/Remote.ts). `observe search`
+ * is answered at once by the front end (src/OpenObserveSearch.ts). A deploy is two jobs
  * (StageOperations.ts): a plan, shown here, then a deploy that names that plan.
  */
-import { Config, Console, Effect, FileSystem, Option, Stdio } from "effect";
+import { Config, Console, DateTime, Effect, FileSystem, Option, Schema as S, Stdio } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 import { DbQuery } from "./DbQuery.ts";
+import { maxLimit, SearchRequest, SearchType } from "./OpenObserveSearch.ts";
 import { State } from "./Deploy.ts";
 import { OpsError } from "./Exec.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
@@ -205,6 +207,55 @@ const db = Command.make("db").pipe(
   ]),
 );
 
+const observe = Command.make("observe").pipe(
+  Command.withDescription("Read the telemetry that the control host collects"),
+  Command.withSubcommands([
+    Command.make(
+      "search",
+      {
+        type: Flag.Literals("type", SearchType.literals).pipe(
+          Flag.withDescription("The stream type to search: logs or traces"),
+        ),
+        since: Flag.String("since").pipe(
+          Flag.withDescription("The start of the window, an ISO 8601 timestamp"),
+        ),
+        until: Flag.String("until").pipe(
+          Flag.optional,
+          Flag.withDescription("The end of the window, an ISO 8601 timestamp; defaults to now"),
+        ),
+        file: Flag.FileText("file").pipe(
+          Flag.withDescription("A file of one SQL query, at most 64 KiB"),
+        ),
+        limit: Flag.Int("limit").pipe(
+          Flag.withDefault(100),
+          Flag.withDescription(`How many hits to return, 1 to ${maxLimit}; default 100`),
+        ),
+      },
+      Effect.fn(function* ({ type, since, until, file, limit }) {
+        const end = yield* Option.match(until, {
+          onNone: () => Effect.map(DateTime.now, DateTime.formatIso),
+          onSome: Effect.succeed,
+        });
+        // The window and bounds are checked here, so a bad request fails before it is sent.
+        const request = yield* S.decodeUnknownEffect(SearchRequest)({
+          type,
+          sql: file,
+          start: since,
+          end,
+          limit,
+        }).pipe(
+          Effect.mapError((error) => new OpsError({ message: `observe search: ${error.message}` })),
+        );
+        yield* Console.log(yield* (yield* Remote).observeSearch(request));
+      }),
+    ).pipe(
+      Command.withDescription(
+        "Run one SQL query read-only over the logs or traces. The front end answers at once and prints one JSON document with the hits, the match count and the time OpenObserve took. Nothing is queued or stored on the host",
+      ),
+    ),
+  ]),
+);
+
 const execCommand = Command.make(
   "exec",
   {
@@ -392,6 +443,7 @@ export const commands = [
   status,
   stageImage,
   db,
+  observe,
   execCommand,
   dash,
   placeQueued,

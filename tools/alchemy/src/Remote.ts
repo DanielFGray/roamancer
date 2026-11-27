@@ -38,6 +38,7 @@ import { needsRebuild } from "./gate/Rules.ts";
 import * as Build from "./BuildOperations.ts";
 import * as Follow from "./FollowOperation.ts";
 import * as Host from "./HostOperations.ts";
+import { OpenObserveSearch, type SearchRequest } from "./OpenObserveSearch.ts";
 import * as QueueOperations from "./QueueOperations.ts";
 import * as Repository from "./RepositoryOperations.ts";
 import { type Entry, type JobOperation, Listing } from "./Operation.ts";
@@ -154,6 +155,13 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       return new Map(Object.entries(stored));
     });
 
+    /** Run one OpenObserve search on the front end; returns its result document as one JSON string. */
+    const observeSearch = Effect.fn("Remote.observeSearch")(function* (request: SearchRequest) {
+      return yield* ask(yield* site.host, OpenObserveSearch, request, (client, sent) =>
+        client("openobserve-search", sent),
+      );
+    });
+
     /**
      * Run a registered operation: submit `payload` to the front end over its rpc socket, then
      * follow the job (`follow`). Fails unless the job succeeds, and returns its id.
@@ -255,6 +263,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       logs,
       setSecret,
       secretKeys,
+      observeSearch,
       call,
       follow,
       gate,

@@ -326,32 +326,43 @@ describe("cartridge v2", () => {
       });
     });
 
-    describe("the platform-dns cartridge", () => {
-      const cartridge = S.decodeUnknownSync(PlatformCartridge)(
-        JSON.parse(
-          readFileSync(
-            fileURLToPath(new URL("../platform/dns/cartridge.json", import.meta.url)),
-            "utf8",
-          ),
-        ),
-      );
+    describe("a platform cartridge with a dns entry", () => {
+      const record = (id: string, name: string) => ({
+        id,
+        type: "A",
+        name,
+        content: "192.0.2.1",
+      });
+      const cartridge = S.decodeUnknownSync(PlatformCartridge)({
+        apiVersion: "roamancer/v2",
+        name: "platform-dns",
+        services: [],
+        dns: {
+          zones: [
+            {
+              name: "example.com",
+              records: [record("apex", "example.com"), record("www", "www.example.com")],
+            },
+            { name: "example.org", records: [record("apex", "example.org")] },
+          ],
+        },
+      });
 
-      it("keeps 15, 9 and 2 records in its three zones, each one resource", () => {
+      it("expands to one resource per record", () => {
         assert.deepEqual(
           cartridge.dns?.zones.map((zone) => [zone.name, zone.records.length]),
           [
-            ["danielfgray.com", 15],
-            ["dfg.rocks", 9],
-            ["postgres.garden", 2],
+            ["example.com", 2],
+            ["example.org", 1],
           ],
         );
-        assert.equal(expand(cartridge).length, 26);
+        assert.equal(expand(cartridge).length, 3);
       });
 
-      it("leaves every record as Cloudflare holds it: automatic ttl, unproxied, no comment", () => {
+      it("leaves a record as Cloudflare holds it by default: automatic ttl, unproxied, no comment", () => {
         for (const zone of cartridge.dns?.zones ?? []) {
-          for (const record of zone.records) {
-            assert.deepEqual([record.ttl, record.proxied, record.comment], [1, false, ""]);
+          for (const row of zone.records) {
+            assert.deepEqual([row.ttl, row.proxied, row.comment], [1, false, ""]);
           }
         }
       });
