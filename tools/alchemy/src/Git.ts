@@ -54,18 +54,35 @@ export const resolveCommit = Effect.fn("Git.resolveCommit")(function* (revision:
   return hash.trim();
 });
 
+/** The full hash of `dir`'s HEAD; `dir` must be a git repository with a commit. */
+export const headCommit = Effect.fn("Git.headCommit")(function* (dir: string) {
+  const hash = yield* Exec.output("git", [
+    "-C",
+    dir,
+    "rev-parse",
+    "--verify",
+    "HEAD^{commit}",
+  ]).pipe(
+    Effect.mapError(
+      () => new Exec.OpsError({ message: `${dir} is not a git repository with a commit` }),
+    ),
+  );
+  return hash.trim();
+});
+
 /**
- * Push `commit` of this repository, with its history, to the bare repository at `remote` on
- * `target`, as `ref`. --force: the ref only carries the commit there.
+ * Push `commit` of the repository `dir`, with its history, to the bare repository at `remote`
+ * on `target`, as `ref`. --force: the ref only carries the commit there.
  */
 export const pushCommit = Effect.fn("Git.pushCommit")(function* (
+  dir: string,
   target: string,
   remote: string,
   commit: string,
   ref: string,
 ) {
   yield* Exec.run("git", [
-    ...["-C", repository, "push", "--quiet", "--force"],
+    ...["-C", dir, "push", "--quiet", "--force"],
     `${target}:${remote}`,
     `${commit}:${ref}`,
   ]);

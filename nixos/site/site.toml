@@ -4,6 +4,10 @@
 # These are placeholder values. Keep your own copy of this folder in a private git
 # repository and set OPS_SITE to it: `ops rebuild` and `ops install` build the commit at
 # HEAD of this repository with the commit at HEAD of yours in place of this folder.
+# The folder holds more than this file: `routes/` (Traefik routes for static sites),
+# `placement.json` (where each static site runs) and, in your copy, `platform/<folder>/cartridge.json`
+# (platform cartridges that belong to your installation, such as its DNS records). The Alchemy
+# runner reads the last two; `ops switch` sends them with the runner's code (tools/alchemy/README.md).
 
 # Facts the cluster modules share. One machine is the only Nomad server; the others join as
 # Nomad clients over the LAN, with no tunnel.

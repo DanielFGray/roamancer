@@ -13,33 +13,37 @@ import { operatorEnvPath, readOnlyNomad } from "./NomadEnv.ts";
 import * as Operation from "./Operation.ts";
 import * as TaskLog from "./TaskLog.ts";
 
-/** The roamancer commit this runner was built from, which its wrapper sets. */
+/** The roamancer commit and the site folder's commit this runner was built with, from its wrapper. */
 export const Version = Operation.operator(
-  Rpc.make("version", { payload: {}, success: S.String, error: Operation.Refused }),
+  Rpc.make("version", {
+    payload: {},
+    success: S.Struct({ commit: S.String, site: S.NullOr(S.String) }),
+    error: Operation.Refused,
+  }),
   {
-    summary: "Answer the roamancer commit this runner was built from",
+    summary: "Answer the roamancer commit and the site commit this runner was built with",
     serve: (group) =>
       group.toLayerHandler("version", () =>
-        Config.option(Config.String("ALCHEMY_RUNNER_REVISION")).pipe(
-          Effect.mapError(Operation.refuse),
-          Effect.flatMap((revision) =>
-            Option.match(
-              Option.filter(revision, (value) => value !== ""),
-              {
-                onNone: () =>
-                  Effect.fail(
-                    new Operation.Refused({
-                      message: "this runner was built from a dirty tree and has no revision",
-                    }),
-                  ),
-                onSome: Effect.succeed,
-              },
-            ),
-          ),
-        ),
+        Effect.gen(function* () {
+          const commit = yield* wrapperSetting("ALCHEMY_RUNNER_REVISION");
+          if (Option.isNone(commit)) {
+            return yield* new Operation.Refused({
+              message: "this runner was built from a dirty tree and has no revision",
+            });
+          }
+          const site = yield* wrapperSetting("ALCHEMY_SITE_REVISION");
+          return { commit: commit.value, site: Option.getOrNull(site) };
+        }),
       ),
   },
 );
+
+/** A setting the runner's wrapper sets; none when it is unset or empty. */
+const wrapperSetting = (name: string) =>
+  Config.option(Config.String(name)).pipe(
+    Effect.mapError(Operation.refuse),
+    Effect.map(Option.filter((value) => value !== "")),
+  );
 
 const fleetUrl = `http://127.0.0.1:${FleetApi.port}`;
 

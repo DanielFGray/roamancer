@@ -1,6 +1,6 @@
 # Runner switch
 
-`ops switch <commit>` changes the Alchemy runner's code without sudo. The gate is the OpenBao login token, not the operator's password. NixOS host changes and the gate code itself still need `ops rebuild`.
+`ops switch <commit>` changes the Alchemy runner's code, and the installation's site folder that the runner reads, without sudo. The gate is the OpenBao login token, not the operator's password. NixOS host changes and the gate code itself still need `ops rebuild`.
 
 ## Why
 
@@ -16,6 +16,9 @@ The runner holds the runner token, which controls every data store the platform 
 | Runner profile `/var/lib/alchemy-switch/runner` | user `alchemy-switch` | `ops switch`, and each rebuild |
 | Runner units (`alchemy-submit`, `alchemy-fleet`, `alchemy-reconcile`, `alchemy-job@`) and the operator's `alchemy-runner` | the system closure; each runs the program in the profile | `ops rebuild` for the unit; `ops switch` for the code |
 | Source repository `/srv/roamancer.git` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
+| Site repository `/srv/site.git`: the operator's site folder, which holds the installation's platform cartridges and `placement.json` | the operator; group `alchemy-source` reads it | `git push` from `ops switch` |
+
+The runner reads the site folder through `OPS_SITE`, the same variable the workstation uses (`src/Site.ts`). The package's wrapper sets it to the site folder the package was built with, so a job, the front end and every Alchemy child process find the same files. A generation holds both commits: the roamancer commit and the site commit. A rollback restores both.
 
 `alchemy-gate` is the runner package that the last rebuild installed, under a fixed name in `/run/current-system/sw/bin`. The profile starts as that same package.
 
@@ -32,18 +35,20 @@ The runner holds the runner token, which controls every data store the platform 
 
 ## Flow of `ops switch <commit>`
 
-1. On the workstation, `ops` resolves the commit and pushes it to `/srv/roamancer.git` on the control host.
-2. `ops` pipes the login token to `alchemy-gate switch to <commit>` over ssh.
-3. `alchemy-gate` sends the token and the commit to the switch socket `/run/alchemy-switch/switch.sock`.
+1. On the workstation, `ops` resolves the commit and pushes it to `/srv/roamancer.git` on the control host. It also pushes the `HEAD` of the site folder to `/srv/site.git`. Uncommitted changes in the site folder stay on the workstation.
+2. `ops` pipes the login token to `alchemy-gate switch to <commit> <site commit>` over ssh.
+3. `alchemy-gate` sends the token and both commits to the switch socket `/run/alchemy-switch/switch.sock`.
 4. The switch service:
    1. mints a 10-hour runner token with the login token;
    2. checks rule 5 against the source repository;
-   3. builds `git+file:///srv/roamancer.git?rev=<commit>#alchemy-runner`, with the `build` input set to a folder whose `rev` file holds the commit;
+   3. builds `git+file:///srv/roamancer.git?rev=<commit>#alchemy-runner`, with the `site` input set to `git+file:///srv/site.git?rev=<site commit>` and the `build` input set to a folder whose `rev` and `site-rev` files hold the two commits. The wrapper then sets `OPS_SITE`, `ALCHEMY_RUNNER_REVISION` and `ALCHEMY_SITE_REVISION`. A new site commit under the same roamancer commit gives a different package, so the switch adds a new generation;
    4. drains the queue (rule 7);
    5. adds the build to the profile as a new generation;
    6. restarts `alchemy-fleet`, starts `alchemy-submit`, and sends the runner token;
    7. reverts on failure (rule 8);
-   8. answers with the old and new commit, their subjects, and the number of changed files.
+   8. answers with the old and new commit, their subjects, the site commits, and the number of changed files.
+
+`ops rebuild` builds the runner with the same two inputs: it overrides `site` with the site folder's committed tree and writes `rev` and `site-rev` into the `build` input.
 
 `ops switch --rollback` runs `alchemy-gate switch back`, which does the same steps for the previous generation, without a build. The rule 5 check does not apply, because that generation passed it, or is the rebuild's package.
 
@@ -57,11 +62,12 @@ Probes on the Nix version that the control host runs (2.34.9), in the `nixos/nix
 
 - An unprivileged user, through the Nix daemon, built `#alchemy-runner` from a bare repository that another user owns and the builder's group can read, at a named rev, with `--override-input build path:<folder>`. The first build took 267 s with an empty store; the second took 5 s. The wrapper held `ALCHEMY_RUNNER_REVISION` for that commit. The probe ran with `sandbox = false`; the host runs with `sandbox = true`.
 - `nix-env --profile <folder>` run by an unprivileged user kept every generation through `nix-store --gc`, rolled back, and freed a generation after `--delete-generations old`.
-- The VM test `checks.x86_64-linux.runner-switch` (`nixos/tests/runner-switch.nix`) proves the host side of rules 2 and 6, the polkit rule, the switch socket's access, and the source repository's access. It moves the profile to a second package from its closure, because the VM has no network to build a commit. A switch that builds a commit is unproven until the first `ops switch` on the control host, which also runs the build with `sandbox = true`.
+- The VM test `checks.x86_64-linux.runner-switch` (`nixos/tests/runner-switch.nix`) proves the host side of rules 2 and 6, the polkit rule, the switch socket's access, the access to both source repositories, and that the wrapper sets `OPS_SITE`. It moves the profile to a second package from its closure, because the VM has no network to build a commit. A switch that builds a commit, and one that overrides `site` with a `git+file` input, is unproven until the first `ops switch` on the control host, which also runs the build with `sandbox = true`.
 
 ## Known limits
 
 - The login token lives in `pass` on the workstation. A program that runs as the operator can read it while gpg-agent holds the unlocked key. The operator accepted this limit.
 - `ops` on the workstation is code an agent can edit. It can push a commit other than the one the operator named. Rule 4 makes the host, not `ops`, print what it switched to.
 - Switched code also runs as the operator: `ops` runs `alchemy-runner connect` and `alchemy-runner operator` on the control host over ssh, and that program comes from the profile. The operator's uid owns the shell startup files that later carry the login token, the root token and the sudo password, and it can push to the source repository and open the switch socket. So rules 1 and 2 hold against `alchemy`, not against the operator. This adds no new reach: whoever can run `ops switch` already holds the operator's ssh key, and the workstation already runs this tree as the operator. An agent ssh key that can run only job commands would limit agents; it is separate work.
+- The site folder's history, not only its `HEAD`, goes to `/srv/site.git`, as the roamancer history goes to `/srv/roamancer.git`. Nothing secret may live in the site folder: the Nix store is readable by every user on the host.
 - A switch takes the queue down for the build's drain and start, about one minute plus the longest running job.

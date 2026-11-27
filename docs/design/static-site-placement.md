@@ -8,7 +8,7 @@ Where a static site runs is a choice roamancer makes, and moving a site is one e
 
 ### The cartridge describes, roamancer places
 
-An app's cartridge declares a static site: its build command, the image the command runs in, the folder the command writes, its host and an optional single-page-app fallback page. It names no backend. A placement file in roamancer maps each site to `cloudflare` or `ingress` (the ingress host). Moving a site changes one line there and needs no commit in the app repository. This follows the split already used for workloads: the project owns the declaration, the platform owns where and how it is served.
+An app's cartridge declares a static site: its build command, the image the command runs in, the folder the command writes, its host and an optional single-page-app fallback page. It names no backend. A placement file in the installation's site folder maps each site to `cloudflare` or `ingress` (the ingress host). Moving a site changes one line there and needs no commit in the app repository. This follows the split already used for workloads: the project owns the declaration, the platform owns where and how it is served.
 
 ### Both backends are Alchemy resources
 

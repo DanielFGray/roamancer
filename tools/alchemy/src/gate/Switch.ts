@@ -32,12 +32,18 @@ import { needsRebuild } from "./Rules.ts";
 export const Commit = S.String.check(S.isPattern(/^[0-9a-f]{40}$/));
 
 export const SwitchRequest = S.Union([
-  S.TaggedStruct("switch", { commit: Commit, loginToken: S.String }),
+  // `site` is the commit of the operator's site folder, which the runner reads its platform
+  // cartridges and placement from.
+  S.TaggedStruct("switch", { commit: Commit, site: Commit, loginToken: S.String }),
   S.TaggedStruct("rollback", { loginToken: S.String }),
 ]);
 export type SwitchRequest = typeof SwitchRequest.Type;
 
-const Described = S.Struct({ commit: S.NullOr(S.String), subject: S.NullOr(S.String) });
+const Described = S.Struct({
+  commit: S.NullOr(S.String),
+  subject: S.NullOr(S.String),
+  site: S.NullOr(S.String),
+});
 export const SwitchResponse = S.Union([
   S.TaggedStruct("switched", { from: Described, to: Described, changedFiles: S.NullOr(S.Number) }),
   S.TaggedStruct("error", { message: S.String }),
@@ -57,11 +63,17 @@ export const paths = {
   buildInput: "/var/lib/alchemy-switch/build",
   /** The bare repository `ops switch` pushes to. */
   source: "/srv/roamancer.git",
+  /** The bare repository `ops switch` pushes the operator's site folder to. */
+  siteSource: "/srv/site.git",
 };
 
 /** The commit a runner package was built from, as its wrapper sets it; none for a dirty tree. */
 export const wrapperRevision = (wrapper: string) =>
   Option.fromNullishOr(/ALCHEMY_RUNNER_REVISION='([0-9a-f]{40})'/.exec(wrapper)?.[1]);
+
+/** The site folder's commit a runner package was built with, as its wrapper sets it; none after a rebuild. */
+export const wrapperSiteRevision = (wrapper: string) =>
+  Option.fromNullishOr(/ALCHEMY_SITE_REVISION='([0-9a-f]{40})'/.exec(wrapper)?.[1]);
 
 /** What the switch does to the host. nixos/modules/alchemy-runner.nix grants each part. */
 export class SwitchHost extends Context.Service<
@@ -75,15 +87,18 @@ export class SwitchHost extends Context.Service<
       from: string,
       to: string,
     ) => Effect.Effect<ReadonlyArray<string>, SwitchError>;
-    /** Build the runner package at `commit`; its store path. */
-    readonly build: (commit: string) => Effect.Effect<string, SwitchError>;
+    /** Build the runner package at `commit` with the site folder at `site`; its store path. */
+    readonly build: (commit: string, site: string) => Effect.Effect<string, SwitchError>;
     /** The profile's generation numbers and the current one. */
     readonly generations: Effect.Effect<
       { readonly current: number; readonly all: ReadonlyArray<number> },
       SwitchError
     >;
-    /** The commit a generation's package was built from. */
-    readonly generationRevision: (generation: number) => Effect.Effect<Option.Option<string>>;
+    /** The commits a generation's package was built from: the roamancer commit and the site's. */
+    readonly generationRevisions: (generation: number) => Effect.Effect<{
+      readonly commit: Option.Option<string>;
+      readonly site: Option.Option<string>;
+    }>;
     /** Add `storePath` as the profile's new current generation. */
     readonly addGeneration: (storePath: string) => Effect.Effect<void, SwitchError>;
     readonly switchGeneration: (generation: number) => Effect.Effect<void, SwitchError>;
@@ -101,12 +116,13 @@ export class SwitchHost extends Context.Service<
 export const drainLimit = Duration.minutes(10);
 
 /**
- * Switch the runner to a build of `commit`. The login token mints the runner token first, so a
+ * Switch the runner to a build of `commit` with the site folder at `site`. The login token mints the runner token first, so a
  * request without the login token changes nothing. Refuses a commit that changes a file
  * `needsRebuild` names, before it builds anything.
  */
 export const switchTo = Effect.fn("Switch.switchTo")(function* (
   commit: string,
+  site: string,
   runnerToken: Redacted.Redacted<string>,
 ) {
   const host = yield* SwitchHost;
@@ -138,12 +154,12 @@ export const switchTo = Effect.fn("Switch.switchTo")(function* (
   }
   const before = yield* host.generations;
   const from = yield* describe(before.current);
-  const built = yield* host.build(commit);
+  const built = yield* host.build(commit, site);
   yield* replace(host.addGeneration(built), before.current, runnerToken);
   return {
     _tag: "switched",
     from,
-    to: { commit, subject },
+    to: { commit, subject, site },
     changedFiles:
       from.commit === null ? null : (yield* host.changedFiles(from.commit, commit)).length,
   } satisfies Switched;
@@ -223,12 +239,13 @@ const drain = Effect.gen(function* () {
 const describe = (generation: number) =>
   Effect.gen(function* () {
     const host = yield* SwitchHost;
-    const commit = Option.getOrNull(yield* host.generationRevision(generation));
+    const revisions = yield* host.generationRevisions(generation);
+    const commit = Option.getOrNull(revisions.commit);
     const subject =
       commit === null
         ? null
         : yield* host.subject(commit).pipe(Effect.option, Effect.map(Option.getOrNull));
-    return { commit, subject };
+    return { commit, subject, site: Option.getOrNull(revisions.site) };
   });
 
 /** Mint a 10-hour runner token with the login token: the proof that the operator sent it. */
@@ -251,7 +268,7 @@ export const answer = (request: SwitchRequest) =>
   Effect.gen(function* () {
     const runnerToken = yield* mintRunnerToken(Redacted.make(request.loginToken));
     return request._tag === "switch"
-      ? yield* switchTo(request.commit, runnerToken)
+      ? yield* switchTo(request.commit, request.site, runnerToken)
       : yield* rollback(runnerToken);
   });
 
@@ -353,15 +370,28 @@ export const layerHost = Layer.effect(
         git(["diff", "--no-renames", "--name-only", from, to]).pipe(
           Effect.map((text) => text.split("\n").filter((line) => line !== "")),
         ),
-      build: Effect.fn("SwitchHost.build")(function* (commit) {
+      build: Effect.fn("SwitchHost.build")(function* (commit, site) {
+        yield* output("git", ["-C", paths.siteSource, "cat-file", "-e", `${site}^{commit}`]).pipe(
+          Effect.mapError(
+            () =>
+              new SwitchError({
+                message: `${paths.siteSource} has no commit ${site}. \`ops switch\` pushes it there.`,
+              }),
+          ),
+        );
+        // Nix hides self.rev once an input is overridden, so the build input carries both commits.
         yield* fs
           .makeDirectory(paths.buildInput, { recursive: true })
-          .pipe(Effect.andThen(fs.writeFileString(`${paths.buildInput}/rev`, `${commit}\n`)))
-          .pipe(Effect.mapError(failed));
+          .pipe(
+            Effect.andThen(fs.writeFileString(`${paths.buildInput}/rev`, `${commit}\n`)),
+            Effect.andThen(fs.writeFileString(`${paths.buildInput}/site-rev`, `${site}\n`)),
+            Effect.mapError(failed),
+          );
         const printed = yield* output("nix", [
           ...["build", "--no-link", "--print-out-paths"],
           `git+file://${paths.source}?rev=${commit}#alchemy-runner`,
           ...["--override-input", "build", `path:${paths.buildInput}`],
+          ...["--override-input", "site", `git+file://${paths.siteSource}?rev=${site}`],
         ]);
         return printed.trim();
       }),
@@ -382,10 +412,16 @@ export const layerHost = Layer.effect(
           .sort((a, b) => a - b);
         return { current: Number(current[1]), all };
       }),
-      generationRevision: (generation) =>
+      generationRevisions: (generation) =>
         fs.readFileString(`${paths.profile}-${generation}-link/bin/alchemy-runner`).pipe(
-          Effect.map(wrapperRevision),
-          Effect.orElseSucceed(() => Option.none<string>()),
+          Effect.map((wrapper) => ({
+            commit: wrapperRevision(wrapper),
+            site: wrapperSiteRevision(wrapper),
+          })),
+          Effect.orElseSucceed(() => ({
+            commit: Option.none<string>(),
+            site: Option.none<string>(),
+          })),
         ),
       addGeneration: (storePath) =>
         run("nix-env", ["--profile", paths.profile, "--set", storePath]).pipe(

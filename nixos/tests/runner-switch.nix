@@ -1,7 +1,8 @@
 # What a rebuild alone makes true for the runner switch (docs/design/runner-switch.md): the
-# profile, who may move it, the polkit rule, the switch socket, the switch source, and what
-# a later activation does to the profile. The VM has no network, so it cannot build a
-# commit; it moves the profile to a second runner package that its closure holds instead.
+# profile, who may move it, the polkit rule, the switch socket, the switch sources (the
+# roamancer repository and the site folder's), and what a later activation does to the
+# profile. The VM has no network, so it cannot build a commit; it moves the profile to a
+# second runner package that its closure holds instead.
 { pkgs, site, package, postgres }:
 let
   # The same tree with another recorded commit: a different store path.
@@ -122,6 +123,23 @@ pkgs.testers.runNixOSTest {
         ).strip()
         assert subject == "first", subject
         control.fail(as_login("outsider", "git -C /srv/roamancer.git log -1 switch"))
+
+    with subtest("the runner's wrapper names the site folder it reads"):
+        control.succeed("grep -q \"^export OPS_SITE=\" ${package}/bin/alchemy-runner")
+
+    with subtest("the operator pushes the site folder to its own source, and alchemy-switch reads it"):
+        control.wait_until_succeeds("test -e /srv/site.git/HEAD")
+        control.succeed(as_login("${operator}", " && ".join([
+            "git init -q site",
+            "cd site",
+            "git -c user.name=o -c user.email=o@example.com commit -q --allow-empty -m site-first",
+            "git push -q /srv/site.git HEAD:refs/heads/switch",
+        ])))
+        subject = control.succeed(
+            as_switch("git -C /srv/site.git log -1 --format=%s switch")
+        ).strip()
+        assert subject == "site-first", subject
+        control.fail(as_login("outsider", "git -C /srv/site.git log -1 switch"))
 
     with subtest("an activation with the same package keeps the switched code"):
         control.succeed("/run/current-system/activate")

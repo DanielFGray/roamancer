@@ -49,7 +49,7 @@ describe("HostName", () => {
 
 describe("Remote", () => {
   it("checks the runner revision once, submits over the rpc connection, then waits", async () => {
-    const { log, inputs } = await execute(
+    const { log, inputs, site } = await execute(
       Effect.flatMap(Remote, (remote) =>
         Effect.andThen(
           remote.call(StagelessJobs.Status, { name: "giglist" }),
@@ -61,6 +61,8 @@ describe("Remote", () => {
       "ssh ctl alchemy-runner operator",
       `git -C ${Git.repository} cat-file -e abc123^{commit}`,
       `git -C ${Git.repository} diff --quiet abc123 -- tools/alchemy :!*.test.ts :!*.md`,
+      `git -C ${site} cat-file -e def456^{commit}`,
+      `git -C ${site} diff --name-only def456 -- platform/*/cartridge.json placement.json`,
       "ssh ctl alchemy-runner connect",
       "ssh ctl alchemy-runner operator",
       "ssh ctl alchemy-runner connect",
@@ -102,6 +104,31 @@ describe("Remote", () => {
     );
   });
 
+  it("names the site folder's cartridges and placement that differ from the runner's site commit", async () => {
+    const { messages } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
+      {
+        output: (line) =>
+          line.includes(" diff --name-only def456 ")
+            ? "platform/dns/cartridge.json\nplacement.json\n"
+            : "",
+      },
+    );
+    assert.match(
+      messages.join("\n"),
+      /site folder \(def456\), and these differ here: platform\/dns\/cartridge.json, placement.json\..*ops switch/,
+    );
+  });
+
+  it("notes a runner with no recorded site commit, and still submits the job", async () => {
+    const { log, messages } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
+      { host: { siteRevision: undefined } },
+    );
+    assert.match(messages.join("\n"), /ctl's runner has no recorded site commit/);
+    assert.ok(log.includes("ssh ctl alchemy-runner connect"));
+  });
+
   it("still submits the job when the runner has no revision", async () => {
     const { log, error, messages } = await execute(
       Effect.flatMap(Remote, (remote) => remote.call(StagelessJobs.PlaceQueued, {})),
@@ -119,6 +146,19 @@ describe("Remote", () => {
     );
     assert.equal(error, undefined);
     assert.match(messages.join("\n"), /abc123, which this checkout does not have/);
+  });
+
+  it("sends the commit and the site folder's HEAD to the host, then switches to both", async () => {
+    const { log, site } = await execute(
+      Effect.flatMap(Remote, (remote) => remote.switchTo("abc123")),
+      { output: (line) => (line.includes(" rev-parse --verify HEAD") ? "5173\n" : "") },
+    );
+    assert.deepEqual(log, [
+      `git -C ${site} rev-parse --verify HEAD^{commit}`,
+      `git -C ${Git.repository} push --quiet --force ctl:/srv/roamancer.git abc123:refs/heads/switch`,
+      `git -C ${site} push --quiet --force ctl:/srv/site.git 5173:refs/heads/switch`,
+      "ssh ctl '/run/current-system/sw/bin/alchemy-gate' 'switch' 'to' 'abc123' '5173'",
+    ]);
   });
 
   it("asks for a terminal only when stdin is one", async () => {
@@ -406,7 +446,7 @@ describe("rebuild", () => {
     ]);
     assert.equal(
       log[8],
-      `ssh -t root@z rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/roamancer" rev-parse HEAD > "$HOME/build-info/rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/roamancer#cynic" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
+      `ssh -t root@z rm -rf "$HOME/site-tree" "$HOME/build-info" && mkdir "$HOME/site-tree" "$HOME/build-info" && git -C "$HOME/site" archive HEAD | tar -x -C "$HOME/site-tree" && git -C "$HOME/roamancer" rev-parse HEAD > "$HOME/build-info/rev" && git -C "$HOME/site" rev-parse HEAD > "$HOME/build-info/site-rev" && sudo nixos-rebuild switch --flake "git+file:$HOME/roamancer#cynic" --override-input site "path:$HOME/site-tree" --override-input build "path:$HOME/build-info"`,
     );
     assert.equal(log[log.length - 1], "ssh ctl alchemy-runner operator");
   });
@@ -605,7 +645,7 @@ const recordingSpawner = (
         }
         const line = [command.command, ...command.args].join(" ");
         log.push(line);
-        const host = { revision: "abc123", ...options.host };
+        const host = { revision: "abc123", siteRevision: "def456", ...options.host };
         if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs, host);
         if (line.endsWith("alchemy-runner operator") && options.olderRunner !== true) {
           return yield* fakeOperator(inputs, host);

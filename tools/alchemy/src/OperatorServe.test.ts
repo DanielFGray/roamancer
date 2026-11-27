@@ -14,10 +14,16 @@ import { RpcClient } from "effect/rpc";
 const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
 
 /** `alchemy-runner operator` as a child process, as ssh starts it, with this revision. */
-const operator = stdioSocket("env", ["ALCHEMY_RUNNER_REVISION=abc123", "bun", cli, "operator"]);
+const operator = stdioSocket("env", [
+  "ALCHEMY_RUNNER_REVISION=abc123",
+  "ALCHEMY_SITE_REVISION=def456",
+  "bun",
+  cli,
+  "operator",
+]);
 
 describe("alchemy-runner operator", () => {
-  it("answers on stdout with rpc frames only: its list, then the runner's revision", async () => {
+  it("answers on stdout with rpc frames only: its list, then the runner's revisions", async () => {
     const { listed, revision } = await Effect.gen(function* () {
       const context = yield* protocolOver(operator);
       const [listing, client] = yield* Effect.all([
@@ -28,7 +34,7 @@ describe("alchemy-runner operator", () => {
       const revision = yield* client("version", {});
       return { listed, revision };
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
-    assert.equal(revision, "abc123");
+    assert.deepEqual(revision, { commit: "abc123", site: "def456" });
     assert.deepEqual(
       listed.map(({ name }) => name),
       operations.filter(({ executor }) => executor === "operator").map(({ name }) => name),

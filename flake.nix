@@ -19,9 +19,10 @@
     # here holds placeholder values; pass yours with `--override-input site path:<folder>`.
     # `ops rebuild` and `ops install` override this input with your site folder.
     site = { url = "path:./nixos/site"; flake = false; };
-    # The roamancer commit this build is from, in the folder's `rev` file. Nix hides
-    # self.rev once an input is overridden, and `ops rebuild` overrides site, so rebuild
-    # overrides this input too, with the commit it switches to. Empty here: no revision.
+    # The roamancer commit this build is from, in the folder's `rev` file, and the site folder's
+    # commit, in its `site-rev` file when it has one. Nix hides self.rev once an input is
+    # overridden, and `ops rebuild` and `ops switch` override site, so each overrides this input
+    # too, with the commits it builds. Empty here: no revision.
     build = { url = "path:./nixos/build"; flake = false; };
   };
 
@@ -59,10 +60,18 @@
       packages.${system} = {
         alchemy-runner = pkgs.callPackage ./nixos/modules/alchemy-runner-package.nix {
           fleetPage = self.packages.${system}.fleet-page;
+          inherit site;
           # With no recorded commit the package omits ALCHEMY_RUNNER_REVISION.
           revision =
             let rev = nixpkgs.lib.trim (builtins.readFile "${build}/rev");
             in if rev == "" then null else rev;
+          # The placeholder build input has no site-rev file; the wrapper then omits
+          # ALCHEMY_SITE_REVISION.
+          siteRevision =
+            let
+              file = "${build}/site-rev";
+              rev = nixpkgs.lib.trim (builtins.readFile file);
+            in if builtins.pathExists file && rev != "" then rev else null;
         };
 
         fleet-page = pkgs.callPackage ./nixos/modules/fleet-page-package.nix { };

@@ -1,11 +1,20 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { Effect, Exit, Layer, Option, Redacted } from "effect";
-import { rollback, SwitchError, SwitchHost, switchTo, wrapperRevision } from "./Switch.ts";
+import {
+  rollback,
+  SwitchError,
+  SwitchHost,
+  switchTo,
+  wrapperRevision,
+  wrapperSiteRevision,
+} from "./Switch.ts";
 import { needsRebuild } from "./Rules.ts";
 
 const pinned = "a".repeat(40);
 const target = "b".repeat(40);
+const site = "c".repeat(40);
+const oldSite = "d".repeat(40);
 const token = Redacted.make("runner-token");
 
 /**
@@ -18,6 +27,8 @@ const fakeHost = (options: {
   readonly generations?: ReadonlyArray<number>;
   readonly current?: number;
   readonly revisions?: Record<number, string>;
+  /** The site commit each generation was built with. */
+  readonly sites?: Record<number, string>;
   readonly runningJobs?: Array<ReadonlyArray<string>>;
   readonly handOffFails?: number;
   /** Commits the source repository does not hold. */
@@ -33,17 +44,20 @@ const fakeHost = (options: {
         ? Effect.fail(new SwitchError({ message: `unknown revision ${commit}` }))
         : Effect.succeed(`subject of ${commit.slice(0, 1)}`),
     changedFiles: () => Effect.succeed(options.changed ?? ["tools/alchemy/src/cli.ts"]),
-    build: (commit) =>
+    build: (commit, siteCommit) =>
       Effect.sync(() => {
-        steps.push(`build ${commit.slice(0, 1)}`);
+        steps.push(`build ${commit.slice(0, 1)} ${siteCommit.slice(0, 1)}`);
         return `/nix/store/${commit.slice(0, 1)}-alchemy-runner`;
       }),
     generations: Effect.succeed({
       current: options.current ?? 1,
       all: options.generations ?? [1],
     }),
-    generationRevision: (generation) =>
-      Effect.succeed(Option.fromNullishOr(options.revisions?.[generation])),
+    generationRevisions: (generation) =>
+      Effect.succeed({
+        commit: Option.fromNullishOr(options.revisions?.[generation]),
+        site: Option.fromNullishOr(options.sites?.[generation]),
+      }),
     addGeneration: (path) => Effect.sync(() => void steps.push(`add ${path}`)),
     switchGeneration: (generation) =>
       Effect.sync(() => void steps.push(`generation ${generation}`)),
@@ -75,23 +89,47 @@ const failure = (exit: Exit.Exit<unknown, SwitchError>) => {
 
 describe("switchTo", () => {
   it("drains, adds the build, starts the runner, and hands it the token", async () => {
-    const host = fakeHost({ pinned, revisions: { 1: pinned } });
-    const exit = await run(switchTo(target, token), host);
+    const host = fakeHost({ pinned, revisions: { 1: pinned }, sites: { 1: oldSite } });
+    const exit = await run(switchTo(target, site, token), host);
     assert.deepEqual(
       exit,
       Exit.succeed({
         _tag: "switched",
-        from: { commit: pinned, subject: "subject of a" },
-        to: { commit: target, subject: "subject of b" },
+        from: { commit: pinned, subject: "subject of a", site: oldSite },
+        to: { commit: target, subject: "subject of b", site },
         changedFiles: 1,
       }),
     );
     assert.deepEqual(host.steps, [
-      "build b",
+      "build b c",
       "stop",
       "add /nix/store/b-alchemy-runner",
       "start",
       "hand off runner-token",
+    ]);
+  });
+
+  it("builds and adds a generation for a new site commit under the same roamancer commit", async () => {
+    const host = fakeHost({
+      pinned: target,
+      changed: [],
+      revisions: { 1: target },
+      sites: { 1: oldSite },
+    });
+    const exit = await run(switchTo(target, site, token), host);
+    assert.deepEqual(
+      exit,
+      Exit.succeed({
+        _tag: "switched",
+        from: { commit: target, subject: "subject of b", site: oldSite },
+        to: { commit: target, subject: "subject of b", site },
+        changedFiles: 0,
+      }),
+    );
+    assert.deepEqual(host.steps.slice(0, 3), [
+      "build b c",
+      "stop",
+      "add /nix/store/b-alchemy-runner",
     ]);
   });
 
@@ -104,7 +142,7 @@ describe("switchTo", () => {
         "docs/x.md",
       ],
     });
-    const message = failure(await run(switchTo(target, token), host));
+    const message = failure(await run(switchTo(target, site, token), host));
     assert.match(message, /only `ops rebuild` installs/);
     assert.match(message, /nixos\/modules\/alchemy-runner.nix/);
     assert.match(message, /tools\/alchemy\/src\/gate\/Access.ts/);
@@ -114,14 +152,14 @@ describe("switchTo", () => {
 
   it("refuses when the switch service has no commit to compare with", async () => {
     const host = fakeHost({});
-    assert.match(failure(await run(switchTo(target, token), host)), /dirty tree/);
+    assert.match(failure(await run(switchTo(target, site, token), host)), /dirty tree/);
     assert.deepEqual(host.steps, []);
   });
 
   it("refuses a commit whose pushed history lacks the last rebuild's commit", async () => {
     const host = fakeHost({ pinned, missing: [pinned] });
     assert.match(
-      failure(await run(switchTo(target, token), host)),
+      failure(await run(switchTo(target, site, token), host)),
       /does not descend from a{12}, the last rebuild's commit/,
     );
     assert.deepEqual(host.steps, []);
@@ -129,10 +167,10 @@ describe("switchTo", () => {
 
   it("goes back to the earlier generation when the new runner does not answer", async () => {
     const host = fakeHost({ pinned, current: 3, generations: [1, 3], handOffFails: 1 });
-    const message = failure(await run(switchTo(target, token), host));
+    const message = failure(await run(switchTo(target, site, token), host));
     assert.match(message, /did not start \(no answer\)/);
     assert.deepEqual(host.steps, [
-      "build b",
+      "build b c",
       "stop",
       "add /nix/store/b-alchemy-runner",
       "start",
@@ -145,9 +183,9 @@ describe("switchTo", () => {
 
   it("waits for a running job to end before it switches", async () => {
     const host = fakeHost({ pinned, runningJobs: [["alchemy-job@7.service"]] });
-    assert.ok(Exit.isSuccess(await run(switchTo(target, token), host)));
+    assert.ok(Exit.isSuccess(await run(switchTo(target, site, token), host)));
     assert.deepEqual(host.steps.slice(0, 3), [
-      "build b",
+      "build b c",
       "stop",
       "add /nix/store/b-alchemy-runner",
     ]);
@@ -160,14 +198,15 @@ describe("rollback", () => {
       current: 4,
       generations: [1, 2, 4, 5],
       revisions: { 2: pinned, 4: target },
+      sites: { 2: oldSite, 4: site },
     });
     const exit = await run(rollback(token), host);
     assert.deepEqual(
       exit,
       Exit.succeed({
         _tag: "switched",
-        from: { commit: target, subject: "subject of b" },
-        to: { commit: pinned, subject: "subject of a" },
+        from: { commit: target, subject: "subject of b", site },
+        to: { commit: pinned, subject: "subject of a", site: oldSite },
         changedFiles: 1,
       }),
     );
@@ -201,5 +240,12 @@ describe("switch rules", () => {
     const wrapper = `#! /nix/store/x-bash/bin/bash -e\nexport ALCHEMY_RUNNER_REVISION='${pinned}'\nexec bun`;
     assert.deepEqual(wrapperRevision(wrapper), Option.some(pinned));
     assert.deepEqual(wrapperRevision("#! /bin/bash\nexec bun"), Option.none());
+  });
+
+  it("reads the site commit a wrapper sets, and none from a build without one", () => {
+    const runner = `export ALCHEMY_RUNNER_REVISION='${pinned}'`;
+    const wrapper = `${runner}\nexport ALCHEMY_SITE_REVISION='${site}'\nexec bun`;
+    assert.deepEqual(wrapperSiteRevision(wrapper), Option.some(site));
+    assert.deepEqual(wrapperSiteRevision(`${runner}\nexec bun`), Option.none());
   });
 });

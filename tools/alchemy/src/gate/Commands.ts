@@ -63,13 +63,16 @@ const switchTo = Command.make(
     commit: Argument.String("commit").pipe(
       Argument.withDescription("The full roamancer commit hash to run"),
     ),
+    site: Argument.String("site").pipe(
+      Argument.withDescription("The full commit hash of the site folder the runner reads"),
+    ),
   },
-  Effect.fn(function* ({ commit }) {
-    yield* askSwitch({ _tag: "switch", commit, loginToken: yield* loginTokenText });
+  Effect.fn(function* ({ commit, site }) {
+    yield* askSwitch({ _tag: "switch", commit, site, loginToken: yield* loginTokenText });
   }),
 ).pipe(
   Command.withDescription(
-    "With the login token: build the runner at a commit, switch the runner units to it, and log in",
+    "With the login token: build the runner at a commit with a site folder commit, switch the runner units to it, and log in",
   ),
 );
 
@@ -123,7 +126,7 @@ const askSwitch = Effect.fn("askSwitch")(function* (body: Switch.SwitchRequest) 
   const line = (described: typeof answer.from) =>
     described.commit === null
       ? "a runner with no recorded commit"
-      : `${described.commit.slice(0, 12)} ${described.subject ?? "(subject unknown)"}`;
+      : `${described.commit.slice(0, 12)} ${described.subject ?? "(subject unknown)"}, site ${described.site?.slice(0, 12) ?? "(none recorded)"}`;
   yield* Console.log(
     [
       `Runner switched and logged in for 10 hours.`,

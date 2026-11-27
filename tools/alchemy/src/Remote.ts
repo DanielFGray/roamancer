@@ -47,6 +47,8 @@ const runner = "alchemy-runner";
 const gateProgram = "/run/current-system/sw/bin/alchemy-gate";
 /** The bare repository `ops switch` pushes to; src/gate/Switch.ts builds from it. */
 const switchSource = "/srv/roamancer.git";
+/** The bare repository  pushes the site folder to; the switch builds the runner with it. */
+const siteSwitchSource = "/srv/site.git";
 
 export type SignoffSend = {
   readonly app: string;
@@ -62,7 +64,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const stdio = yield* Stdio.Stdio;
     const noteRevision = yield* Effect.cached(
       Effect.gen(function* () {
-        yield* noteRunnerRevision(yield* site.host);
+        yield* noteRunnerRevision(yield* site.host, yield* site.folder);
       }),
     );
 
@@ -224,13 +226,18 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const gate = (args: ReadonlyArray<string>) => onTerminal(gateProgram, args);
 
     /**
-     * Push `commit` with its history to the host's switch source repository, then switch the
-     * runner to it. The history carries the last rebuild's commit, which the switch compares
-     * with, when `commit` descends from it.
+     * Push `commit` with its history to the host's switch source repository and the site
+     * folder's HEAD to its site repository, then switch the runner to both. The history carries
+     * the last rebuild's commit, which the switch compares with, when `commit` descends from it.
+     * Uncommitted changes in the site folder stay here, as in `ops rebuild`.
      */
     const switchTo = Effect.fn("Remote.switchTo")(function* (commit: string) {
-      yield* Git.pushCommit(yield* site.host, switchSource, commit, "refs/heads/switch");
-      yield* gate(["switch", "to", commit]);
+      const host = yield* site.host;
+      const folder = yield* site.folder;
+      const siteCommit = yield* Git.headCommit(folder);
+      yield* Git.pushCommit(Git.repository, host, switchSource, commit, "refs/heads/switch");
+      yield* Git.pushCommit(folder, host, siteSwitchSource, siteCommit, "refs/heads/switch");
+      yield* gate(["switch", "to", commit, siteCommit]);
     });
 
     /** The digest the host recorded for `image.key`, or none. */
@@ -268,80 +275,133 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
 
 /**
  * Tell the operator, on stderr, when the host's runner was not built from tools/alchemy here
- * (uncommitted changes included, tests and docs left out): jobs run the runner's code, so a
- * change here to code the runner runs is not live until `ops switch`, or `ops rebuild` when
- * it touches host or gate files. A second note names
- * each platform cartridge that differs, since a plan of its stage reads the runner's copy.
- * It never fails, even
- * when the runner has no revision to print: the runner refuses a request it cannot read.
+ * (`noteEngine`) or from the site folder here (`noteSite`). It never fails, even when the
+ * runner has no revision to print: the runner refuses a request it cannot read.
  */
 const noteRunnerRevision = Effect.fn("Remote.noteRunnerRevision")(
-  function* (host: string) {
-    const revision = yield* runnerVersion(host);
-    const short = revision.slice(0, 12);
-    const known = yield* Exec.succeeds("git", [
-      "-C",
-      Git.repository,
-      "cat-file",
-      "-e",
-      `${revision}^{commit}`,
-    ]);
-    if (!known) {
-      return yield* Console.error(
-        `Note: ${host} runs roamancer ${short}, which this checkout does not have.`,
-      );
-    }
-    const same = yield* Exec.succeeds("git", [
-      "-C",
-      Git.repository,
-      "diff",
-      "--quiet",
-      revision,
-      "--",
-      "tools/alchemy",
-      ":!*.test.ts",
-      ":!*.md",
-    ]);
-    if (same) return;
-    // A switched runner matches the last rebuild on every file needsRebuild names, so a
-    // difference there from the runner's commit is one that a switch refuses.
-    const rebuildOnly = (yield* Exec.output("git", [
-      ...["-C", Git.repository, "diff", "--no-renames", "--name-only", revision],
-    ]))
-      .split("\n")
-      .filter(needsRebuild);
-    const gate =
-      rebuildOnly.length > 0
-        ? `\`ops rebuild\`, since host or gate files differ too (${rebuildOnly.slice(0, 3).join(", ")}${rebuildOnly.length > 3 ? ", ..." : ""})`
-        : "you commit it and run `ops switch <commit>`";
-    yield* Console.error(
-      `Note: ${host} runs roamancer ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until ${gate}.`,
-    );
-    // A platform stage's cartridge is read from the runner's own tree, and ops sends none
-    // (Cartridge.resolve), so a plan or deploy of an edited one applies the old copy and
-    // can report success while it changes nothing. Name each such file.
-    const platform = (yield* Exec.output("git", [
-      "-C",
-      Git.repository,
-      "diff",
-      "--name-only",
-      revision,
-      "--",
-      "tools/alchemy/platform/*/cartridge.json",
-    ]))
-      .split("\n")
-      .filter((path) => path !== "");
-    if (platform.length > 0) {
-      yield* Console.error(
-        `Note: the runner plans and deploys each platform stage from its own copy of the cartridge, and these differ here: ${platform.join(", ")}. A plan or deploy of those stages applies the runner's copy until \`ops switch\` or \`ops rebuild\`.`,
-      );
-    }
+  function* (host: string, siteFolder: string) {
+    const { commit, site } = yield* runnerVersion(host);
+    yield* noteEngine(host, commit);
+    yield* noteSite(host, siteFolder, site);
   },
   (effect, host) =>
     Effect.catch(effect, (error) =>
       Console.error(`Note: could not read the runner's revision on ${host}: ${error.message}`),
     ),
 );
+
+/**
+ * Note when tools/alchemy here (uncommitted changes included, tests and docs left out) differs
+ * from the runner's commit: jobs run the runner's code, so a change here to code the runner
+ * runs is not live until `ops switch`, or `ops rebuild` when it touches host or gate files. A
+ * second note names each engine platform cartridge that differs, since a plan of its stage reads
+ * the runner's copy.
+ */
+const noteEngine = Effect.fn("Remote.noteEngine")(function* (host: string, revision: string) {
+  const short = revision.slice(0, 12);
+  const known = yield* Exec.succeeds("git", [
+    "-C",
+    Git.repository,
+    "cat-file",
+    "-e",
+    `${revision}^{commit}`,
+  ]);
+  if (!known) {
+    return yield* Console.error(
+      `Note: ${host} runs roamancer ${short}, which this checkout does not have.`,
+    );
+  }
+  const same = yield* Exec.succeeds("git", [
+    "-C",
+    Git.repository,
+    "diff",
+    "--quiet",
+    revision,
+    "--",
+    "tools/alchemy",
+    ":!*.test.ts",
+    ":!*.md",
+  ]);
+  if (same) return;
+  // A switched runner matches the last rebuild on every file needsRebuild names, so a
+  // difference there from the runner's commit is one that a switch refuses.
+  const rebuildOnly = (yield* Exec.output("git", [
+    ...["-C", Git.repository, "diff", "--no-renames", "--name-only", revision],
+  ]))
+    .split("\n")
+    .filter(needsRebuild);
+  const gate =
+    rebuildOnly.length > 0
+      ? `\`ops rebuild\`, since host or gate files differ too (${rebuildOnly.slice(0, 3).join(", ")}${rebuildOnly.length > 3 ? ", ..." : ""})`
+      : "you commit it and run `ops switch <commit>`";
+  yield* Console.error(
+    `Note: ${host} runs roamancer ${short}, and tools/alchemy here differs from it. A change to code the runner runs is not live until ${gate}.`,
+  );
+  // A platform stage's cartridge is read from the runner's own tree, and ops sends none
+  // (Cartridge.resolve), so a plan or deploy of an edited one applies the old copy and
+  // can report success while it changes nothing. Name each such file.
+  const platform = (yield* Exec.output("git", [
+    "-C",
+    Git.repository,
+    "diff",
+    "--name-only",
+    revision,
+    "--",
+    "tools/alchemy/platform/*/cartridge.json",
+  ]))
+    .split("\n")
+    .filter((path) => path !== "");
+  if (platform.length > 0) {
+    yield* Console.error(
+      `Note: the runner plans and deploys each platform stage from its own copy of the cartridge, and these differ here: ${platform.join(", ")}. A plan or deploy of those stages applies the runner's copy until \`ops switch\` or \`ops rebuild\`.`,
+    );
+  }
+});
+
+/**
+ * Note when the site folder's platform cartridges or placement here, uncommitted changes
+ * included, differ from the site commit the runner was built with. The runner reads both from
+ * its own copy and `ops` sends neither, so a plan or deploy of an edited cartridge would apply
+ * the old copy and can report success while it changes nothing.
+ */
+const noteSite = Effect.fn("Remote.noteSite")(function* (
+  host: string,
+  folder: string,
+  revision: string | null,
+) {
+  if (revision === null) {
+    return yield* Console.error(
+      `Note: ${host}'s runner has no recorded site commit, so it reads the placeholder site folder. \`ops switch <commit>\` sends yours.`,
+    );
+  }
+  const short = revision.slice(0, 12);
+  const known = yield* Exec.succeeds("git", [
+    "-C",
+    folder,
+    "cat-file",
+    "-e",
+    `${revision}^{commit}`,
+  ]);
+  if (!known) {
+    return yield* Console.error(
+      `Note: ${host}'s runner has site commit ${short}, which ${folder} does not have.`,
+    );
+  }
+  const differing = (yield* Exec.output("git", [
+    ...["-C", folder, "diff", "--name-only", revision, "--"],
+    ...siteFiles,
+  ]))
+    .split("\n")
+    .filter((path) => path !== "");
+  if (differing.length > 0) {
+    yield* Console.error(
+      `Note: the runner plans and deploys from its own copy of the site folder (${short}), and these differ here: ${differing.join(", ")}. A plan or deploy applies the runner's copy until \`ops switch\` or \`ops rebuild\`.`,
+    );
+  }
+});
+
+/** The site folder's files the runner reads: platform cartridges and the placement. */
+const siteFiles = ["platform/*/cartridge.json", "placement.json"];
 
 /**
  * Submit `payload` to `operation` through the front end that `connection` reaches, and

@@ -36,6 +36,8 @@ const served = [
 export interface FakeHost {
   /** The runner's revision; none means `version` is refused, as by a dirty build. */
   readonly revision?: string;
+  /** The site folder's commit the runner was built with; none when its wrapper records none. */
+  readonly siteRevision?: string;
   /** What each queued job writes, and its exit code; without `exit` it never ends. */
   readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
@@ -129,7 +131,7 @@ export const fakeOperator = Effect.fnUntraced(function* (
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
       host.revision === undefined
         ? Effect.fail(new Refused({ message: "this runner has no revision" }))
-        : Effect.succeed(host.revision),
+        : Effect.succeed({ commit: host.revision, site: host.siteRevision ?? null }),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
