@@ -17,6 +17,7 @@ import type { OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 import type { OpenObserveAlertProps, OpenObserveDestinationProps } from "./OpenObserveAlert.ts";
 import type { OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
+import type { DnsRecordProps } from "./Dns.ts";
 
 const readCartridge = (rel: string) => {
   const path = fileURLToPath(new URL(rel, import.meta.url));
@@ -45,6 +46,7 @@ const makeConstructors = () => {
   const destinationCalls: Array<{ id: string; props: OpenObserveDestinationProps }> = [];
   const alertCalls: Array<{ id: string; props: OpenObserveAlertProps }> = [];
   const ingestCalls: Array<{ id: string; props: OpenObserveIngestProps }> = [];
+  const dnsCalls: Array<{ id: string; props: DnsRecordProps }> = [];
   // Alchemy keys resources by logical ID within a stack, so a repeated ID would merge two resources.
   const declaredIds = new Set<string>();
   const declare = <A>(id: string, output: A) =>
@@ -116,10 +118,15 @@ const makeConstructors = () => {
         functions: props.functions.map((fn) => fn.name),
       });
     },
+    DnsRecord: (id: string, props: DnsRecordProps) => {
+      dnsCalls.push({ id, props });
+      return declare(id, {});
+    },
   };
 
   return {
     constructors,
+    dnsCalls,
     nomadJobCalls,
     postgresDatabaseCalls,
     valkeyAccessCalls,
@@ -593,5 +600,35 @@ describe("Compose", () => {
       [["openobserve-ingest-logs-default", "openobserve-nomad"]],
     );
     assert.ok(nomadJobCalls.length > 0);
+  });
+
+  it("declares one Cloudflare record per dns row, under an id that holds the zone and the row", async () => {
+    const record = (id: string) => ({
+      id,
+      type: "A" as const,
+      name: "shop.example",
+      content: "192.0.2.1",
+      ttl: 1,
+      proxied: false,
+      comment: "",
+    });
+    const { constructors, dnsCalls } = makeConstructors();
+    const state = await Effect.runPromise(
+      compose(
+        [
+          { _tag: "DnsRecord", dns: { zone: "shop.example", record: record("apex") } },
+          { _tag: "DnsRecord", dns: { zone: "other.example", record: record("apex") } },
+        ],
+        constructors,
+      ),
+    );
+    assert.deepEqual(
+      dnsCalls.map((call) => call.id),
+      ["dns-shop.example-apex", "dns-other.example-apex"],
+    );
+    assert.deepEqual(
+      state.outputs.map((output) => output.kind),
+      ["DnsRecord", "DnsRecord"],
+    );
   });
 });

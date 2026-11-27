@@ -18,6 +18,8 @@ import * as Package from "./src/Package.ts";
 import * as Deployments from "./src/Deployments.ts";
 import * as StagedCartridge from "./src/StagedCartridge.ts";
 import { compose } from "./src/Compose.ts";
+import { declareRecord } from "./src/Dns.ts";
+import type * as Cloudflare from "@alchemy.run/cloudflare";
 
 const stack = Alchemy.Stack(
   Package.stack,
@@ -105,6 +107,7 @@ const stack = Alchemy.Stack(
       | Alchemy.Provider<OpenObserveAlert>
       | Alchemy.Provider<OpenObserveIngest>
       | Alchemy.Provider<GarageBucket>
+      | Cloudflare.Providers
     >(resources, {
       NomadJob,
       PostgresDatabase,
@@ -116,6 +119,7 @@ const stack = Alchemy.Stack(
       OpenObserveAlert,
       OpenObserveIngest,
       GarageBucket,
+      DnsRecord: declareRecord,
     }).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.
       Effect.mapError(

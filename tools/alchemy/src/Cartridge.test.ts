@@ -210,6 +210,112 @@ describe("cartridge v2", () => {
       );
     });
 
+    describe("dns", () => {
+      const dns = (...records: Array<object>) => ({
+        zones: [{ name: "shop.example", records }],
+      });
+      const a = (id: string, name = "shop.example") => ({
+        id,
+        type: "A",
+        name,
+        content: "192.0.2.1",
+      });
+      const platform = (entry: object) =>
+        S.decodeUnknownSync(PlatformCartridge)({
+          apiVersion: "roamancer/v2",
+          name: "platform-dns",
+          services: [],
+          dns: entry,
+        });
+
+      it("rejects dns in an app cartridge: the Cloudflare zones are the platform's", () => {
+        assert.throws(
+          () =>
+            S.decodeUnknownSync(AppCartridge)(
+              app({ services: [job({ name: "shop" })], dns: dns(a("apex")) }),
+            ),
+          { message: /an app cartridge cannot declare `dns`/ },
+        );
+      });
+
+      it("rejects two records of one zone with the same id", () => {
+        assert.throws(() => platform(dns(a("apex"), a("apex", "www.shop.example"))), {
+          message: /zone 'shop.example' has two dns records with id 'apex'/,
+        });
+      });
+
+      it("rejects a record outside its zone, even one that ends in the zone's name", () => {
+        assert.throws(() => platform(dns(a("other", "www.other.example"))), {
+          message: /Dns record 'www.other.example' is outside its zone 'shop.example'/,
+        });
+        assert.throws(() => platform(dns(a("near", "notshop.example"))), {
+          message: /outside its zone/,
+        });
+      });
+
+      it("rejects an MX record with no priority", () => {
+        assert.throws(() =>
+          platform(dns({ id: "mx", type: "MX", name: "shop.example", content: "mx.example" })),
+        );
+      });
+
+      it("defaults a record to automatic ttl, unproxied and an empty comment, one resource each", () => {
+        const resources = expand(platform(dns(a("apex"))));
+        assert.deepEqual(resources, [
+          {
+            _tag: "DnsRecord",
+            dns: {
+              zone: "shop.example",
+              record: {
+                id: "apex",
+                type: "A",
+                name: "shop.example",
+                content: "192.0.2.1",
+                ttl: 1,
+                proxied: false,
+                comment: "",
+              },
+            },
+          },
+        ]);
+      });
+    });
+
+    describe("the platform-dns cartridge", () => {
+      const cartridge = S.decodeUnknownSync(PlatformCartridge)(
+        JSON.parse(
+          readFileSync(
+            fileURLToPath(new URL("../platform/dns/cartridge.json", import.meta.url)),
+            "utf8",
+          ),
+        ),
+      );
+
+      it("keeps 15, 9 and 2 records in its three zones, each one resource", () => {
+        assert.deepEqual(
+          cartridge.dns?.zones.map((zone) => [zone.name, zone.records.length]),
+          [
+            ["danielfgray.com", 15],
+            ["dfg.rocks", 9],
+            ["postgres.garden", 2],
+          ],
+        );
+        assert.equal(expand(cartridge).length, 26);
+      });
+
+      it("leaves every record as Cloudflare holds it: automatic ttl, unproxied, no comment", () => {
+        for (const zone of cartridge.dns?.zones ?? []) {
+          for (const record of zone.records) {
+            assert.deepEqual([record.ttl, record.proxied, record.comment], [1, false, ""]);
+          }
+        }
+      });
+
+      it("reads no secret", () => {
+        assert.equal(kvKeys(cartridge).size, 0);
+      });
+    });
+
     const ingestFunctions = (server: string, files = ["platform/shop/functions/geo.vrl"]) => ({
       server,
       username: "automation.default@sa.internal",

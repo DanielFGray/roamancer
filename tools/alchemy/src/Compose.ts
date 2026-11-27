@@ -9,6 +9,7 @@ import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 import { adminPasswordBytes, GeneratedSecretProps } from "./GeneratedSecret.ts";
+import { type DnsRecordProps, resourceId as dnsResourceId } from "./Dns.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import { serverAdminPath } from "./Workload.ts";
 import type { DashboardAttributes, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
@@ -142,6 +143,7 @@ export type Constructors<R> = {
     id: string,
     props: OpenObserveIngestProps,
   ) => Effect.Effect<IngestAttributes, never, R>;
+  readonly DnsRecord: (id: string, props: DnsRecordProps) => Effect.Effect<unknown, never, R>;
 };
 
 /** The logical ID of a job's Tailscale Serve lease; readers of the state find it by this ID. */
@@ -355,6 +357,16 @@ export const compose = <R>(
                 id: resource.alertId,
                 name: rule.name,
               }),
+            };
+          }),
+        ),
+        Match.when({ _tag: "DnsRecord" }, ({ dns }) =>
+          Effect.gen(function* () {
+            const id = dnsResourceId(dns);
+            yield* constructors.DnsRecord(id, dns);
+            return {
+              ...state,
+              outputs: Arr.append(state.outputs, { kind: "DnsRecord", id, name: dns.record.name }),
             };
           }),
         ),

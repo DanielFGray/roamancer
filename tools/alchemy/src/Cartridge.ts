@@ -18,6 +18,7 @@ import {
   KvKey,
   ResourceName,
 } from "./Job.ts";
+import { DnsEntry, type DnsRecordProps, records as dnsRecords } from "./Dns.ts";
 import { OpenObserveAccess } from "./OpenObserve.ts";
 import {
   AlertDestination,
@@ -151,6 +152,8 @@ export const Cartridge = S.Struct({
   dashboards: S.optionalKey(DashboardsEntry),
   alerts: S.optionalKey(AlertsEntry),
   ingestFunctions: S.optionalKey(IngestFunctionsEntry),
+  // Cloudflare DNS records, adopted as they are (src/Dns.ts).
+  dns: S.optionalKey(DnsEntry),
 }).check(
   S.makeFilter((cartridge) => {
     const issues: Array<string> = [];
@@ -271,6 +274,24 @@ export const Cartridge = S.Struct({
           (name) => `two ingest function files are named '${name}.vrl'`,
         ),
       );
+    }
+    if (cartridge.dns !== undefined) {
+      const { zones } = cartridge.dns;
+      issues.push(
+        ...duplicated(zones.map((zone) => zone.name)).map(
+          (name) => `two dns entries are for zone '${name}'`,
+        ),
+      );
+      for (const zone of zones) {
+        issues.push(
+          ...duplicated(zone.records.map((record) => record.id)).map(
+            (id) => `zone '${zone.name}' has two dns records with id '${id}'`,
+          ),
+          ...zone.records
+            .filter((record) => record.name !== zone.name && !record.name.endsWith(`.${zone.name}`))
+            .map((record) => `Dns record '${record.name}' is outside its zone '${zone.name}'`),
+        );
+      }
     }
     const jobGraph = buildJobGraph(allJobs);
     if (!Graph.isAcyclic(jobGraph)) {
@@ -430,6 +451,9 @@ const namespaceIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
     ...(cartridge.ingestFunctions === undefined
       ? []
       : ["an app cartridge cannot declare `ingestFunctions`: its files do not reach the host"]),
+    ...(cartridge.dns === undefined
+      ? []
+      : ["an app cartridge cannot declare `dns`: the Cloudflare zones are the platform's"]),
     ...postgresNamespaceIssues(
       app,
       cartridge.postgres.map((entry) => entry.database),
@@ -470,7 +494,8 @@ export type ExpandedResource =
     }
   | { readonly _tag: "OpenObserveDestination"; readonly destination: OpenObserveDestinationProps }
   | { readonly _tag: "OpenObserveAlert"; readonly alert: OpenObserveAlertProps }
-  | { readonly _tag: "OpenObserveIngest"; readonly ingest: OpenObserveIngestProps };
+  | { readonly _tag: "OpenObserveIngest"; readonly ingest: OpenObserveIngestProps }
+  | { readonly _tag: "DnsRecord"; readonly dns: DnsRecordProps };
 
 /** The Postgres role name of a dev database's fixed login (`ops dev db`, which has no OpenBao). */
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
@@ -682,6 +707,9 @@ export const expand = (
     ...orderedJobResources(cartridge, revision),
     // After the jobs: alerts name their server job, and each rule its destination.
     ...alertResources(cartridge),
+    ...(cartridge.dns === undefined
+      ? []
+      : dnsRecords(cartridge.dns).map((dns): ExpandedResource => ({ _tag: "DnsRecord", dns }))),
   ];
 };
 
