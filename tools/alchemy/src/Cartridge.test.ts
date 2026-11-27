@@ -281,6 +281,51 @@ describe("cartridge v2", () => {
       });
     });
 
+    describe("site", () => {
+      const site = (overrides: Record<string, unknown> = {}) => ({
+        host: "shop.example",
+        build: { image: "docker.io/oven/bun:1", command: "bun run build", output: "dist" },
+        ...overrides,
+      });
+      const decode = (extra: Record<string, unknown>) =>
+        S.decodeUnknownSync(AppCartridge)(app(extra));
+
+      it("accepts a site with and without a single-page-app fallback", () => {
+        assert.equal(decode({ site: site() }).site?.spaFallback, undefined);
+        assert.equal(
+          decode({ site: site({ spaFallback: "index.html" }) }).site?.spaFallback,
+          "index.html",
+        );
+      });
+
+      it("rejects an output or fallback that is absolute or leaves the tree", () => {
+        for (const output of ["/dist", "../dist", "dist/../../x", "dist//a", ""]) {
+          assert.throws(
+            () => decode({ site: site({ build: { ...site().build, output } }) }),
+            /relative path that stays inside the tree|Expected/,
+            output,
+          );
+        }
+        assert.throws(() => decode({ site: site({ spaFallback: "../index.html" }) }));
+      });
+
+      it("rejects a host that is not a DNS name", () => {
+        assert.throws(() => decode({ site: site({ host: "Shop Example" }) }));
+        assert.throws(() => decode({ site: site({ host: "localhost" }) }));
+      });
+
+      it("rejects a route that takes the whole host of the site, and allows path prefixes", () => {
+        const route = (extra: object) => ({
+          services: [job({ routes: [{ host: "shop.example", ...extra }] })],
+        });
+        assert.throws(() => decode({ site: site(), ...route({}) }), {
+          message: /Service 'shop-web' routes the whole host 'shop.example'/,
+        });
+        decode({ site: site(), ...route({ pathPrefixes: ["/api"] }) });
+        decode({ site: site(), services: [job({ routes: [{ host: "api.shop.example" }] })] });
+      });
+    });
+
     describe("the platform-dns cartridge", () => {
       const cartridge = S.decodeUnknownSync(PlatformCartridge)(
         JSON.parse(

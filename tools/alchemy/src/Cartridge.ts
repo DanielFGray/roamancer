@@ -19,6 +19,7 @@ import {
   ResourceName,
 } from "./Job.ts";
 import { DnsEntry, type DnsRecordProps, records as dnsRecords } from "./Dns.ts";
+import { SiteEntry } from "./StaticSite.ts";
 import { OpenObserveAccess } from "./OpenObserve.ts";
 import {
   AlertDestination,
@@ -154,6 +155,8 @@ export const Cartridge = S.Struct({
   ingestFunctions: S.optionalKey(IngestFunctionsEntry),
   // Cloudflare DNS records, adopted as they are (src/Dns.ts).
   dns: S.optionalKey(DnsEntry),
+  // A static site the platform builds and places (src/StaticSite.ts, src/Placement.ts).
+  site: S.optionalKey(SiteEntry),
 }).check(
   S.makeFilter((cartridge) => {
     const issues: Array<string> = [];
@@ -292,6 +295,26 @@ export const Cartridge = S.Struct({
             .map((record) => `Dns record '${record.name}' is outside its zone '${zone.name}'`),
         );
       }
+    }
+    if (cartridge.site !== undefined) {
+      const { host } = cartridge.site;
+      // A host serves one site; a container route may share it only under path prefixes, which
+      // the platform carves out of the site (docs/design/static-site-placement.md).
+      issues.push(
+        ...allJobs
+          .filter((job) =>
+            (job.routes ?? []).some(
+              (route) =>
+                route.access === "public" &&
+                route.host === host &&
+                route.pathPrefixes === undefined,
+            ),
+          )
+          .map(
+            (job) =>
+              `Service '${job.name}' routes the whole host '${host}', which the site serves; give the route pathPrefixes`,
+          ),
+      );
     }
     const jobGraph = buildJobGraph(allJobs);
     if (!Graph.isAcyclic(jobGraph)) {
