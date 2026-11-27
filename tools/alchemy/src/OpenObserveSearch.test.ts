@@ -149,7 +149,7 @@ const assertRefused = <A>(
 };
 
 describe("OpenObserve search over HTTP", () => {
-  it("returns the hits, the match count and the time OpenObserve took", async () => {
+  it("returns the hits, the server-reported count and the time OpenObserve took", async () => {
     const { access, close } = await serve((_seen, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(answerJson([{ level: "info", msg: "hello" }, { n: 2 }]));
@@ -165,13 +165,14 @@ describe("OpenObserve search over HTTP", () => {
     }
   });
 
-  it("sends one fixed POST with the window, the SQL, the size and track_total_hits, and the credential", async () => {
+  it("sends one fixed POST with the window, the SQL, the size, and the credential", async () => {
     const { access, seen, close } = await serve((_seen, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(answerJson([]));
     });
     try {
       await run(access, request({ type: "traces", limit: 7 }));
+      assert.equal(seen.length, 1);
       const [sent] = seen;
       assert.ok(sent);
       assert.equal(sent.method, "POST");
@@ -183,7 +184,6 @@ describe("OpenObserve search over HTTP", () => {
           end_time: endMicros,
           from: 0,
           size: 7,
-          track_total_hits: true,
         },
       });
       assert.equal(

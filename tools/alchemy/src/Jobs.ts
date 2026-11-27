@@ -250,7 +250,7 @@ const observe = Command.make("observe").pipe(
       }),
     ).pipe(
       Command.withDescription(
-        "Run one SQL query read-only over the logs or traces. The front end answers at once and prints one JSON document with the hits, the match count and the time OpenObserve took. Nothing is queued or stored on the host",
+        "Run one SQL query read-only over the logs or traces. The front end answers at once and prints one JSON document with the hits, the server-reported count and the time OpenObserve took. Nothing is queued or stored on the host",
       ),
     ),
   ]),

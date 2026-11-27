@@ -74,7 +74,7 @@ export type SearchRequest = typeof SearchRequest.Type;
  */
 const HitLine = S.flip(S.fromJsonString(S.JsonObject));
 
-/** One search's result: the hits, how many matched, and how long OpenObserve took. */
+/** One search's result: the hits, the server-reported count, and how long OpenObserve took. */
 export const SearchResult = S.Struct({
   took: S.Number.check(S.isFinite(), S.isGreaterThanOrEqualTo(0)),
   total: S.Int.check(S.isGreaterThanOrEqualTo(0)),
@@ -126,7 +126,6 @@ export class Search extends Context.Service<Search>()("alchemy/OpenObserveSearch
               end_time: epochMicros(request.end),
               from: 0,
               size: request.limit,
-              track_total_hits: true,
             },
           }),
         );

@@ -26,11 +26,11 @@ The window must start before it ends. The workstation checks these rules before 
 The module sends one request and nothing else can be set:
 
 - `POST /api/default/_search?type=<stream type>`;
-- the body `query: { sql, start_time, end_time, from: 0, size, track_total_hits: true }`, with times in epoch microseconds.
+- the body `query: { sql, start_time, end_time, from: 0, size }`, with times in epoch microseconds.
 
 The caller controls no method, endpoint, organization, header, credential or option. Redirects are refused, so the credential is never sent to another host. The request has a 30 second limit and the response body an 8 MiB ceiling.
 
-`track_total_hits: true` makes `total` the match count. Checked on OpenObserve v1.1.2 with three records and a page size of one: `total` is 1 when the flag is false and 3 when it is true. The flag is always sent.
+The request omits `track_total_hits`. In OpenObserve v1.1.2, enabling that flag replaces the requested rows with a count-only result, including for grouped SQL. Without it, the server returns the selected columns and aggregates.
 
 ## What bounds the response
 
@@ -51,7 +51,7 @@ The answer must be a JSON object with `took`, `total`, `hits` and `is_partial`, 
 
 The search also fails when the answer is partial, the body is not JSON, a field is missing or has the wrong type, the body is over 8 MiB, the status is not 200, or the search does not answer within 30 seconds.
 
-A hit limit that cuts the answer is not a failure. `total` is then larger than the number of hits, and the caller can see it.
+The hit limit can cut the answer. `total` is the server-reported count for the returned page, and does not prove that all matching rows were returned. Use an explicit SQL aggregate such as `COUNT(*)` when a full match count is needed.
 
 ## The output
 
