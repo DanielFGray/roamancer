@@ -8,7 +8,7 @@ Where a static site runs is a choice roamancer makes, and moving a site is one e
 
 ### The cartridge describes, roamancer places
 
-An app's cartridge declares a static site: its build folder, its host and an optional single-page-app fallback page. It names no backend. A placement file in roamancer maps each site to `cloudflare` or `atheist`. Moving a site changes one line there and needs no commit in the app repository. This follows the split already used for workloads: the project owns the declaration, the platform owns where and how it is served.
+An app's cartridge declares a static site: its build command, the image the command runs in, the folder the command writes, its host and an optional single-page-app fallback page. It names no backend. A placement file in roamancer maps each site to `cloudflare` or `atheist`. Moving a site changes one line there and needs no commit in the app repository. This follows the split already used for workloads: the project owns the declaration, the platform owns where and how it is served.
 
 ### Both backends are Alchemy resources
 
@@ -16,6 +16,10 @@ An app's cartridge declares a static site: its build folder, its host and an opt
 - **atheist**: the runner writes the release folder to `/srv/www/<site>/<release>/` and writes the site's Traefik route itself. A static release no longer needs `ops rebuild atheist`. The Caddy file server in `nixos/modules/static-sites.nix` stays as it is.
 
 A backend that exists only as a manual procedure makes a move one-way, so both exist as resources from the start.
+
+### The runner builds a site with the cartridge's command
+
+On a push, a build job runs the cartridge's command in the cartridge's build image on the commit's tree, and keeps the output folder as the release. This is a second build path beside the image build in `BuildJob.ts`. An image that holds the built files was the other choice: it reuses the image builder and the registry, but every site repository then needs a Dockerfile (user, 2026-11-26).
 
 ### Releases follow the app flow
 
@@ -47,7 +51,7 @@ A token only for the runner: Workers scripts and routes on the account, and DNS 
 1. Cloudflare provider in the runner and its token.
 2. DNS import, with a no-change plan.
 3. The cartridge entry, the placement file and both backends.
-4. Proof: eddie.dfg.rocks deploys to Cloudflare by push, then moves to atheist and back by one placement edit.
+4. Proof: a new small site repository deploys to Cloudflare by push, then moves to atheist and back by one placement edit. eddie.dfg.rocks has no source repository (atheist serves a folder copied on 2026-10-22), so it stays as it is.
 5. giglist.dfg.rocks with opt-out routes.
 6. The proxy cache for one container app.
 7. danielfgray.com.
