@@ -17,9 +17,9 @@ An app's cartridge declares a static site: its build command, the image the comm
 
 A backend that exists only as a manual procedure makes a move one-way, so both exist as resources from the start.
 
-### A release is an image the runner's recipe builds
+### A release is an image built from a recipe roamancer writes
 
-On a push, the runner writes a build recipe from the cartridge's `site.build`: start from `image`, copy in the commit's tree, run `command`, then copy only the `output` folder into an empty image. The existing image build (`BuildJob.ts`) builds it in the same sandbox as an app image, pushes it to the cluster registry and records its digest. A site repository needs no Dockerfile. A release is that digest, so a rollback deploys a recorded digest again, and both backends read the files from the registry (user, 2026-12-04; this replaces the 2026-11-26 choice of a second build path that kept the output folder).
+roamancer writes a build recipe from the cartridge's `site.build` (`src/SiteRecipe.ts`; `ops signoff` writes it on the workstation, reconcile on the runner): start from `image`, copy in the commit's tree, run `command`, then copy only the `output` folder into an empty image. The existing image build (`BuildJob.ts`) builds it in the same sandbox as an app image, pushes it to the cluster registry and records its digest. A site repository needs no Dockerfile. A release is that digest, so a rollback deploys a recorded digest again, and both backends read the files from the registry (user, 2026-12-04; this replaces the 2026-11-26 choice of a second build path that kept the output folder).
 
 - The site image has its own repository name, beside the app's image, so an app with a page and services (giglist) records two images for one tree.
 - The recipe reaches the build as a file, beside the tree. The command never enters the Nomad job spec, which reads `${` as its own interpolation.

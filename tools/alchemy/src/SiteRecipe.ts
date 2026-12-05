@@ -1,6 +1,6 @@
 /**
  * The build recipe for a static site (docs/design/static-site-placement.md, "A release is an
- * image the runner's recipe builds"). Two stages: the first runs the cartridge's command in its
+ * image built from a recipe roamancer writes"). Two stages: the first runs the cartridge's command in its
  * image over a copy of the tree, the second is an empty image that holds only the output folder.
  * The release is that second image, so its files are the site's files at `/`.
  *
