@@ -5,17 +5,17 @@
  * folder (`Registry.fetchSite`). A Workers route `<host>/*` attaches it, so the host keeps its
  * one proxied DNS record, which the installation's DNS cartridge declares.
  *
- * Only a live stage declares the Worker. A staged copy of a site runs on the ingress host.
+ * Only a live stage declares the Worker. A staged copy of a site runs on the ingress host
+ * (src/IngressSite.ts).
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type { SiteEntry } from "./StaticSite.ts";
 import { backendOf, readPlacement, type Placement } from "./Placement.ts";
-import { Registry } from "./Registry.ts";
+import { assetsSetting } from "./SiteRelease.ts";
 
 /** What the stack declares for one site. */
 export interface SiteWorkerProps {
@@ -28,13 +28,6 @@ export interface SiteWorkerProps {
   };
 }
 
-/**
- * The setting in which the runner sends the unpacked release's folder to the Alchemy child. The
- * folder outlives both the plan and the deploy, which read it (the plan hashes it, the deploy
- * uploads it).
- */
-export const assetsSetting = "SITE_ASSETS";
-
 /** The Worker's name in the account: one place derives it from the app's name. */
 export const workerName = (app: string) => `${app}-site`;
 
@@ -46,37 +39,6 @@ export const placedOnCloudflare = (
   placement: Placement,
   cartridge: { readonly name: string; readonly site?: SiteEntry },
 ): boolean => cartridge.site !== undefined && backendOf(placement, cartridge.name) === "cloudflare";
-
-/**
- * Unpack the site release a live stage of `cartridge` serves from Cloudflare into a temporary
- * folder, which lasts as long as the caller's scope, and answer the folder. Every deploy of the
- * stage does this (the plan and the deploy of a release, a rollback), because the files come from
- * the release the pinned cartridge names. A site placed on ingress, or a cartridge with no site,
- * unpacks nothing. A site placed on Cloudflare whose cartridge names no release is an error: a
- * stage that declared no Worker would delete the one that serves the site.
- */
-export const unpackRelease = Effect.fn("SiteWorker.unpackRelease")(function* (cartridge: {
-  readonly name: string;
-  readonly site?: SiteEntry;
-}) {
-  if (cartridge.site === undefined) return Option.none<string>();
-  const placement = yield* readPlacement();
-  if (!placedOnCloudflare(placement, cartridge)) return Option.none<string>();
-  // The release is `<repository>@<digest>`, which the cartridge's schema guarantees.
-  const [repository, digest] = (cartridge.site.release ?? "").split("@");
-  if (repository === undefined || digest === undefined) {
-    return yield* Effect.fail(
-      new Config.ConfigError(
-        new ConfigProvider.SourceError({
-          message: `site '${cartridge.name}' is placed on Cloudflare but its cartridge names no site release; release it with a signed-off push to its repository's main`,
-        }),
-      ),
-    );
-  }
-  const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-  yield* (yield* Registry).fetchSite(repository, digest, folder);
-  return Option.some(folder);
-});
 
 /**
  * The Worker `cartridge`'s live stage declares, none unless its site is placed on Cloudflare.

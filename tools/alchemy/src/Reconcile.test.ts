@@ -770,6 +770,11 @@ describe("a release's images", () => {
       assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
       assert.deepEqual(h.calls.built, ["registry.cluster:5000/shop/site"]);
       assert.equal(h.calls.deployed[0].env["STAGED_IMAGE"], undefined);
+      // The staged stage unpacks the release its host cartridge names, to serve it on ingress.
+      assert.match(
+        JSON.parse(h.calls.deployed[0].cartridge).site.release,
+        /^registry\.cluster:5000\/shop\/site@sha256:[0-9a-f]{64}$/,
+      );
     } finally {
       h.cleanup();
     }

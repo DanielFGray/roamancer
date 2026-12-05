@@ -190,35 +190,46 @@ describe("planOrDeploy of a site", () => {
     assert.equal(existsSync(fetched[0].into), false, "the folder goes with the run");
   });
 
-  it("unpacks nothing for a site placed on ingress", async () => {
+  it("unpacks the pinned release for a site placed on ingress too", async () => {
     const { fetched, siteAssets, error } = await deployWith({ placement: "ingress" });
     assert.equal(error, undefined);
-    assert.deepEqual(fetched, []);
-    assert.deepEqual(siteAssets, [{ folder: undefined, existed: false }]);
+    assert.equal(fetched.length, 1);
+    assert.deepEqual(siteAssets, [{ folder: fetched[0].into, existed: true }]);
   });
 
-  it("unpacks nothing for a staged copy, whatever the placement", async () => {
-    const { fetched, error } = await record({
+  it("unpacks the release for a staged copy, whatever the placement", async () => {
+    const { fetched, siteAssets, error } = await record({
       program: (env) => planOrDeploy("deploy", "tiny-staged", env),
       env: { STAGED_IMAGE: "unused" },
       placement: "cloudflare",
       cartridge: siteCartridge(siteRelease),
     });
     assert.equal(error, undefined);
+    assert.equal(fetched.length, 1);
+    assert.deepEqual(siteAssets, [{ folder: fetched[0].into, existed: true }]);
+  });
+
+  it("unpacks nothing for a staged copy sent without a release", async () => {
+    const { fetched, error } = await record({
+      program: (env) => planOrDeploy("deploy", "tiny-staged", env),
+      env: { STAGED_IMAGE: "unused" },
+      placement: "ingress",
+      cartridge: siteCartridge(),
+    });
+    assert.equal(error, undefined);
     assert.deepEqual(fetched, []);
   });
 
-  it("refuses a Cloudflare site whose cartridge names no release, before any run", async () => {
-    const { fetched, log, error } = await deployWith({
-      placement: "cloudflare",
-      cartridge: siteCartridge(),
-    });
-    assert.deepEqual(fetched, []);
-    assert.deepEqual(log, []);
-    assert.match(
-      String((error as { message?: unknown } | undefined)?.message),
-      /names no site release/,
-    );
+  it("refuses a live site whose cartridge names no release, before any run", async () => {
+    for (const placement of ["cloudflare", "ingress"] as const) {
+      const { fetched, log, error } = await deployWith({ placement, cartridge: siteCartridge() });
+      assert.deepEqual(fetched, []);
+      assert.deepEqual(log, []);
+      assert.match(
+        String((error as { message?: unknown } | undefined)?.message),
+        /no site release/,
+      );
+    }
   });
 });
 

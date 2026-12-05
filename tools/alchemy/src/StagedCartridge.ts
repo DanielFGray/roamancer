@@ -33,6 +33,15 @@ export class ImagesNotShared extends S.TaggedError<ImagesNotShared>()("ImagesNot
   }
 }
 
+/** Refused when the cartridge has services and the stage names no candidate image to run. */
+export class NoCandidateImage extends S.TaggedError<NoCandidateImage>()("NoCandidateImage", {
+  cartridge: S.String,
+}) {
+  override get message() {
+    return `cartridge '${this.cartridge}' has services, so a staged copy needs the candidate image to run`;
+  }
+}
+
 /** Refused when a service would mount its live host volume in the staged copy too. */
 export class WritableStorage extends S.TaggedError<WritableStorage>()("WritableStorage", {
   cartridge: S.String,
@@ -66,19 +75,23 @@ export class WritableStorage extends S.TaggedError<WritableStorage>()("WritableS
  * exist. So a staged copy can change live objects; docs/design/object-store.md records why.
  *
  * Refused when the services do not all run one image, because one candidate image cannot
- * replace them, and when a service writes a host volume, because the copy would write the
- * live volume.
+ * replace them, when services have no candidate image to run, and when a service writes a host
+ * volume, because the copy would write the live volume. A site-only cartridge has no services
+ * and needs no image: its staged copy is the site (src/IngressSite.ts).
  */
 export const staged = (
   cartridge: Cartridge,
-  image: string,
+  image: Option.Option<string>,
   live: { readonly released: boolean },
-): Effect.Effect<Cartridge, ImagesNotShared | WritableStorage> =>
+): Effect.Effect<Cartridge, ImagesNotShared | NoCandidateImage | WritableStorage> =>
   Effect.gen(function* () {
     const jobs = jobsOf(cartridge);
     const images = [...new Set(cartridge.services.map((service) => service.image))];
-    if (images.length !== 1) {
+    if (cartridge.services.length > 0 && images.length !== 1) {
       return yield* Effect.fail(new ImagesNotShared({ cartridge: cartridge.name, images }));
+    }
+    if (cartridge.services.length > 0 && Option.isNone(image)) {
+      return yield* Effect.fail(new NoCandidateImage({ cartridge: cartridge.name }));
     }
     yield* Option.match(firstWritableService(jobs), {
       onNone: () => Effect.void,
@@ -101,7 +114,9 @@ export const staged = (
     return {
       ...cartridge,
       name: `${cartridge.name}${stagedSuffix}`,
-      services: cartridge.services.map((service) => stagedJob({ ...service, image }, derived)),
+      services: cartridge.services.map((service) =>
+        stagedJob({ ...service, image: Option.getOrElse(image, () => service.image) }, derived),
+      ),
       servers: cartridge.servers.map((server) => ({
         ...server,
         service: stagedJob(server.service, derived),

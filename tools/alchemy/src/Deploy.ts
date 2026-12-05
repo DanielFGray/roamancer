@@ -16,7 +16,7 @@ import type { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
 import type { Registry } from "./Registry.ts";
 import * as Package from "./Package.ts";
-import * as SiteWorker from "./SiteWorker.ts";
+import * as SiteRelease from "./SiteRelease.ts";
 import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
@@ -114,7 +114,7 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
     stageArgv(command, stage),
     Option.match(siteAssets, {
       onNone: () => env,
-      onSome: (folder) => ({ ...env, [SiteWorker.assetsSetting]: folder }),
+      onSome: (folder) => ({ ...env, [SiteRelease.assetsSetting]: folder }),
     }),
   );
   if (recorded && command === "deploy") {
@@ -124,18 +124,20 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
 }, Effect.scoped);
 
 /**
- * The folder of the site release that a live app stage serves from Cloudflare, for the lifetime
- * of the caller's scope. A staged copy, a platform stage and a stage without a sent cartridge
- * have none: a staged copy runs on ingress whatever the placement says.
+ * The folder of the site release that an app stage serves, for the lifetime of the caller's
+ * scope. A live stage and a staged copy both need it: the live stage on its placed backend, the
+ * staged copy on ingress whatever the placement says. A platform stage and a stage without a
+ * sent cartridge have none.
  */
 const unpackedSite = Effect.fn("unpackedSite")(function* (
   stage: string,
   cartridgeFile: string | undefined,
 ) {
-  if (cartridgeFile === undefined || Option.isSome(Cartridge.baseName(stage))) {
-    return Option.none<string>();
-  }
-  return yield* SiteWorker.unpackRelease(yield* appCartridgeAt(cartridgeFile, stage));
+  if (cartridgeFile === undefined) return Option.none<string>();
+  const cartridge = yield* appCartridgeAt(cartridgeFile, Cartridge.liveName(stage));
+  return yield* SiteRelease.unpackRelease(cartridge, {
+    staged: Option.isSome(Cartridge.baseName(stage)),
+  });
 });
 
 const platformDataStage = "platform-data";
