@@ -1,12 +1,13 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { Context, Effect, Fiber, Layer, Option } from "effect";
+import { Context, Effect, FileSystem, Fiber, Layer, Option } from "effect";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock, TestConsole } from "effect/testing";
 import { BuildFailed, buildJobSpec, buildahImage, cacheFolder, runBuild } from "./BuildJob.ts";
 import { BuildStore } from "./BuildStore.ts";
 import { Nomad, NomadError, type AllocationSummary, type Evaluation } from "./Nomad.ts";
 import { Store } from "./queue/Store.ts";
+import { siteRecipe } from "./SiteRecipe.ts";
 import { Registry } from "./Registry.ts";
 
 const site = { registry: "registry.cluster:5000", registryCaDir: "/var/lib/registry-ca" };
@@ -92,7 +93,52 @@ describe("buildJobSpec", () => {
   });
 });
 
+describe("buildJobSpec with a recipe", () => {
+  const spec = buildJobSpec({
+    nomadJob: "build-7",
+    repository: request.repository,
+    key: request.key,
+    artifactUrl: "http://garage/builds/7.tar?sig",
+    recipeUrl: "http://garage/builds/7.recipe?sig",
+    memoryMaxMB: 1536,
+    registryCaDir: site.registryCaDir,
+  });
+  const task = spec.TaskGroups[0].Tasks[0];
+
+  it("fetches the recipe as one file and builds from it, not from the tree's Dockerfile", () => {
+    assert.deepEqual(task.Artifacts?.[1], {
+      GetterSource: "http://garage/builds/7.recipe?sig",
+      GetterMode: "file",
+      RelativeDest: "local/recipe",
+    });
+    const script = task.Config.args[1];
+    assert.match(script, / -f \/local\/recipe -t /);
+    assert.doesNotMatch(script, /Dockerfile/);
+  });
+});
+
 describe("runBuild", () => {
+  it("builds a site from a recipe it writes beside the tree, keeps the command out of the job spec, and removes both objects", async () => {
+    const recipe = siteRecipe({
+      image: "node:22",
+      command: 'echo "${HOME}" && npm run build',
+      output: "dist",
+    });
+    const run = await build({ recipe });
+    assert.equal(run.error, undefined);
+    assert.equal(run.recipes.length, 1);
+    assert.equal(run.recipes[0], recipe);
+    assert.deepEqual(run.uploaded, ["7-" + request.key + ".tar", "7-" + request.key + ".recipe"]);
+    assert.ok(run.removed.includes("7-" + request.key + ".recipe"));
+    assert.ok(!JSON.stringify(run.registered).includes("HOME"));
+  });
+
+  it("writes no recipe for an app build", async () => {
+    const run = await build({});
+    assert.deepEqual(run.recipes, []);
+    assert.equal(run.registered[0].TaskGroups[0].Tasks[0].Artifacts?.length, 1);
+  });
+
   it("records the digest the registry holds for its tag, reading no Nomad log, then removes the tree and the job", async () => {
     const run = await build({ registryHas: true });
     assert.equal(run.error, undefined);
@@ -187,7 +233,10 @@ const build = async (options: {
   readonly unplaced?: boolean;
   readonly stopFails?: boolean;
   readonly cacheFailed?: boolean;
+  readonly recipe?: string;
 }) => {
+  const registered: Array<ReturnType<typeof buildJobSpec>> = [];
+  const recipes: Array<string> = [];
   const uploaded: Array<string> = [];
   const removed: Array<string> = [];
   const stopped: Array<string> = [];
@@ -226,7 +275,11 @@ const build = async (options: {
     FailedTGAllocs: { build: { ConstraintFiltered: null, DimensionExhausted: { memory: 1 } } },
   } as Evaluation;
   const nomad = {
-    registerBatch: () => Effect.succeed({ EvalID: "e", JobModifyIndex: 1 }),
+    registerBatch: (spec: ReturnType<typeof buildJobSpec>) =>
+      Effect.sync(() => {
+        registered.push(spec);
+        return { EvalID: "e", JobModifyIndex: 1 };
+      }),
     allocations: () => Effect.succeed(options.unplaced ? [] : [allocation]),
     evaluations: () => Effect.succeed([evaluation]),
     // Nomad has no log for a task that never started.
@@ -262,7 +315,14 @@ const build = async (options: {
 
   const program = Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(
-      runBuild({ ...request, repository: options.repository ?? request.repository }, site).pipe(
+      runBuild(
+        {
+          ...request,
+          repository: options.repository ?? request.repository,
+          recipe: options.recipe,
+        },
+        site,
+      ).pipe(
         Effect.map(() => undefined),
         Effect.catch((failure) => Effect.succeed(failure)),
       ),
@@ -277,11 +337,26 @@ const build = async (options: {
         Layer.succeed(BuildStore, store),
         Layer.succeed(Registry, registry),
         Layer.succeed(Store, queue),
+        FileSystem.layerNoop({
+          makeTempDirectoryScoped: () => Effect.succeed("/scratch"),
+          writeFileString: (_path, text) => Effect.sync(() => void recipes.push(text)),
+        }),
         TestConsole.layer,
         TestClock.layer(),
       ),
     ),
   );
   const { error, errors } = await Effect.runPromise(Effect.scoped(program));
-  return { error, errors, uploaded, removed, stopped, recorded, asked, logReads };
+  return {
+    error,
+    errors,
+    uploaded,
+    removed,
+    stopped,
+    recorded,
+    asked,
+    logReads,
+    registered,
+    recipes,
+  };
 };

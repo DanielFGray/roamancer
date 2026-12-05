@@ -100,6 +100,17 @@ const cartridge = (image: string, name = "shop") =>
     ],
   });
 
+/** A cartridge with a static site, and a service when `withService` is set. */
+const siteCartridge = (withService: boolean) =>
+  JSON.stringify({
+    ...JSON.parse(cartridge("registry.cluster:5000/shop")),
+    ...(withService ? {} : { services: [] }),
+    site: {
+      host: "shop.example.com",
+      build: { image: "node:22", command: "npm run build", output: "dist" },
+    },
+  });
+
 const runtime = BunServices.layer;
 
 describe("reading main", () => {
@@ -152,6 +163,8 @@ const harness = () => {
     planned: [] as Array<string>,
     deployed: [] as Array<{ stage: string; env: Record<string, string>; cartridge: string }>,
     registered: 0,
+    // The image tag each build job pushes, in the order the jobs were registered.
+    built: [] as Array<string>,
     historyAsked: [] as Array<string>,
     destroyed: [] as Array<string>,
   };
@@ -178,10 +191,12 @@ const harness = () => {
   };
   const nomad = Nomad.of({
     ...unusedNomad,
-    registerBatch: () =>
-      Effect.sync(() => (calls.registered += 1)).pipe(
-        Effect.as({ EvalID: "e", JobModifyIndex: 1 }),
-      ),
+    registerBatch: (spec: Readonly<Record<string, unknown>>) =>
+      Effect.sync(() => {
+        calls.registered += 1;
+        const pushed = /-t (\S+) \/local\/tree/.exec(JSON.stringify(spec));
+        if (pushed?.[1] !== undefined) calls.built.push(pushed[1].replace(/:[0-9a-f]+$/, ""));
+      }).pipe(Effect.as({ EvalID: "e", JobModifyIndex: 1 })),
     allocations: () => Effect.succeed([allocation]),
     evaluations: () => Effect.succeed([]),
     logs: () => Effect.succeed(""),
@@ -700,6 +715,85 @@ describe("reconcileStage", () => {
       const result = await h.reconcile();
       assert.equal(result._tag, "Failure");
       assert.match((await h.status()).detail, /cartridge is 'blog', not 'shop'/);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe("a release's images", () => {
+  const release = async (cartridgeText: string) => {
+    const h = harness();
+    const main = h.repo.push("one", { "cartridge.json": cartridgeText });
+    await h.signOff(main.tree, main.commit);
+    return { h, result: await h.reconcile() };
+  };
+
+  it("builds only the site image for a cartridge with a site and no service, and deploys no service", async () => {
+    const { h, result } = await release(siteCartridge(false));
+    try {
+      assert.equal(result._tag, "Success");
+      assert.deepEqual(h.calls.built, ["registry.cluster:5000/shop/site"]);
+      assert.ok(h.calls.uploaded.some((object) => object.endsWith(".recipe")));
+      assert.deepEqual(JSON.parse(h.calls.deployed[0].cartridge).services, []);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("builds the app image and the site image, from the Dockerfile and from a recipe", async () => {
+    const { h, result } = await release(siteCartridge(true));
+    try {
+      assert.equal(result._tag, "Success");
+      assert.deepEqual(h.calls.built, [
+        "registry.cluster:5000/shop",
+        "registry.cluster:5000/shop/site",
+      ]);
+      assert.equal(h.calls.uploaded.filter((object) => object.endsWith(".recipe")).length, 1);
+      assert.match(
+        JSON.parse(h.calls.deployed[0].cartridge).services[0].image,
+        /^registry\.cluster:5000\/shop@sha256:/,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("deploys a site-only cartridge's staged copy with no staged image", async () => {
+    const h = harness();
+    try {
+      const staged = h.repo.push("one", { "cartridge.json": siteCartridge(false) }, "develop");
+      await h.signOff(staged.tree, staged.commit);
+      assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+      assert.deepEqual(h.calls.built, ["registry.cluster:5000/shop/site"]);
+      assert.equal(h.calls.deployed[0].env["STAGED_IMAGE"], undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("builds only the app image for a cartridge with no site", async () => {
+    const { h, result } = await release(cartridge("registry.cluster:5000/shop"));
+    try {
+      assert.equal(result._tag, "Success");
+      assert.deepEqual(h.calls.built, ["registry.cluster:5000/shop"]);
+      assert.deepEqual(
+        h.calls.uploaded.filter((object) => object.endsWith(".recipe")),
+        [],
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("refuses a cartridge with neither a service nor a site, before any build", async () => {
+    const { h, result } = await release(
+      JSON.stringify({ ...JSON.parse(cartridge("registry.cluster:5000/shop")), services: [] }),
+    );
+    try {
+      assert.equal(result._tag, "Failure");
+      assert.match((await h.status()).detail, /no service image and no site/);
+      assert.equal(h.calls.registered, 0);
     } finally {
       h.cleanup();
     }

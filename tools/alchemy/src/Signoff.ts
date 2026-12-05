@@ -25,7 +25,8 @@ import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import * as CurrentMigration from "./CurrentMigration.ts";
-import { repositoriesOf } from "./ReleaseImage.ts";
+import { buildOrder, releaseImages } from "./ReleaseImage.ts";
+import { Site } from "./Site.ts";
 import { Remote, type SignoffSend } from "./Remote.ts";
 
 /** The branch reconcile releases live. */
@@ -124,19 +125,25 @@ export const record = Effect.fn("Signoff.record")(function* (folder: string, com
   yield* signOff(folder, commit);
 });
 
-/** Verify, find or build the tree's image, and record. The scope holds verify's archive until the build has read it. */
+/**
+ * Verify, find or build each image the cartridge releases (its service image, its site image,
+ * or both), and record. The scope holds verify's archive until the builds have read it.
+ */
 const signOff = Effect.fn("Signoff.signOff")(function* (folder: string, commit: string) {
   const verified = yield* verify(folder, commit);
-  const repositories = repositoriesOf(verified.cartridge);
-  if (repositories.length !== 1) {
-    return yield* new OpsError({
-      message: `${verified.cartridge.name}/cartridge.json must name one image to release; it names ${repositories.join(", ")}`,
-    });
-  }
-  yield* (yield* Builder).findOrBuild(
-    verified.archive,
-    { repository: repositories[0], key: verified.record.tree },
-    verified.cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
+  const images = yield* releaseImages(verified.cartridge, (yield* Site).registry).pipe(
+    Effect.mapError((error) => new OpsError({ message: error.message })),
+  );
+  const builder = yield* Builder;
+  yield* Effect.forEach(
+    buildOrder(images),
+    (image) =>
+      builder.findOrBuild(
+        verified.archive,
+        { ...image, key: verified.record.tree },
+        verified.cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
+      ),
+    { discard: true },
   );
   yield* send(verified.record);
 }, Effect.scoped);

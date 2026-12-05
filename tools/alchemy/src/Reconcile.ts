@@ -6,6 +6,7 @@
  * approval. A queue job runs it, so it takes turns with deploys.
  */
 import { Cause, Console, Effect, FileSystem, Match, Option, Schema as S } from "effect";
+import * as Arr from "effect/Array";
 import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 import { runBuild, type BuildSite } from "./BuildJob.ts";
 import * as Cartridge from "./Cartridge.ts";
@@ -19,7 +20,7 @@ import { JobCommandError } from "./queue/Run.ts";
 import type { Reconcile as ReconcileState } from "./queue/Store.ts";
 import { Store as StoreService } from "./queue/Store.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
-import { repositoriesOf } from "./ReleaseImage.ts";
+import { releaseImages, type ReleaseImage } from "./ReleaseImage.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
 
 /** A branch reconcile watches, and the stage its head deploys to. */
@@ -416,7 +417,8 @@ const stagedCopyOn = (app: string, commit: string, deps: ReconcileDeps) =>
 /**
  * Export the tree, find or build its image, and plan then deploy the cartridge pinned to it.
  * The live stage records the release with its repository, commit and signoff; the staged copy
- * runs the image as STAGED_IMAGE and records nothing. Returns the pinned image reference.
+ * runs the image as STAGED_IMAGE and records nothing. Returns the pinned
+ * image references, comma separated.
  */
 const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   app: string,
@@ -442,33 +444,46 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
       message: `the repository's cartridge is '${cartridge.name}', not '${app}'`,
     });
   }
-  const repositories = repositoriesOf(cartridge);
-  if (repositories.length !== 1) {
-    return yield* new JobCommandError({
-      message: `cartridge.json must name one image to release; it names ${repositories.join(", ")}`,
-    });
-  }
-  const repository = repositories[0];
-
-  const find = store.findImage({ repository, key: head.tree });
-  const digest = yield* Option.match(yield* find, {
-    onSome: (known) => Effect.succeed(Option.some(known)),
-    onNone: () =>
-      runBuild(
-        {
-          repository,
-          key: head.tree,
-          jobId: deps.jobId,
-          tarFile,
-          memoryMaxMB: cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
-        },
-        deps.site,
-      ).pipe(Effect.andThen(find)),
-  });
-  if (Option.isNone(digest)) {
-    return yield* new JobCommandError({ message: `the build recorded no image for ${repository}` });
-  }
-  const pinned = `${repository}@${digest.value}`;
+  const images = yield* releaseImages(cartridge, Effect.succeed(deps.site.registry)).pipe(
+    Effect.mapError((error) => new JobCommandError({ message: error.message })),
+  );
+  const ensure = (image: ReleaseImage) => {
+    const find = store.findImage({ repository: image.repository, key: head.tree });
+    return Effect.flatMap(find, (known) =>
+      Option.match(known, {
+        onSome: Effect.succeed,
+        onNone: () =>
+          runBuild(
+            {
+              repository: image.repository,
+              key: head.tree,
+              jobId: deps.jobId,
+              tarFile,
+              memoryMaxMB: cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
+              recipe: image.recipe,
+            },
+            deps.site,
+          ).pipe(
+            Effect.andThen(find),
+            Effect.flatMap(
+              Option.match({
+                onNone: () =>
+                  new JobCommandError({
+                    message: `the build recorded no image for ${image.repository}`,
+                  }),
+                onSome: Effect.succeed,
+              }),
+            ),
+          ),
+      }),
+    ).pipe(Effect.map((digest) => `${image.repository}@${digest}`));
+  };
+  // The services run the service image; a backend reads the site image from the registry.
+  const pinned = yield* Effect.forEach(Option.toArray(images.service), ensure).pipe(
+    Effect.map(Arr.head),
+  );
+  const siteImages = yield* Effect.forEach(Option.toArray(images.site), ensure);
+  const released = [...Option.toArray(pinned), ...siteImages].join(", ");
 
   const reserved = yield* Effect.forEach(cartridge.services, (service) => {
     const job = target.live ? service.name : `${service.name}${Cartridge.stagedSuffix}`;
@@ -496,34 +511,52 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
         REVISION: head.commit,
         SIGNOFF: String(signoffId),
       }
-    : { CARTRIDGE_FILE: pinnedFile, REVISION: head.commit, STAGED_IMAGE: pinned };
+    : Object.fromEntries([
+        ["CARTRIDGE_FILE", pinnedFile],
+        ["REVISION", head.commit],
+        // A site-only cartridge has no service image to stage.
+        ...Option.toArray(Option.map(pinned, (image) => ["STAGED_IMAGE", image])),
+      ]);
   // A push is the approval, but the plan still checks the cartridge and its secrets before
   // anything deploys.
   yield* deps.stage("plan", target.stage, env);
   yield* deps.stage("deploy", target.stage, env);
-  return pinned;
+  return released;
 });
 
 /**
- * The host's copy of a release's cartridge, as JSON: every service runs `pinned` and reserves
- * what `reserved` gives for it. The app's repository names its image without a digest and sets
+ * The host's copy of a release's cartridge, as JSON: every service runs `pinned` (none for a
+ * cartridge without services) and reserves what `reserved` gives for it. The app's repository names its image without a digest and sets
  * no reservation; the plan and the deploy both read this copy, and the live stage records it.
  */
 const pinCartridge = (
   cartridge: Cartridge.Cartridge,
-  pinned: string,
+  pinned: Option.Option<string>,
   reserved: ReadonlyMap<string, MemoryReservation.Reservation>,
 ) =>
-  S.encodeEffect(S.fromJsonString(Cartridge.AppCartridge))({
-    ...cartridge,
-    services: cartridge.services.map((service) => ({
-      ...service,
-      image: pinned,
-      reservedMemoryMB: Option.match(Option.fromNullishOr(reserved.get(service.name)), {
-        onNone: () => service.memoryMB,
-        onSome: (reservation) => MemoryReservation.reservedOf(service.memoryMB, reservation),
-      }),
-    })),
+  Effect.gen(function* () {
+    const services = yield* Option.match(pinned, {
+      // Services with no built image would deploy their unpinned tag.
+      onNone: () =>
+        cartridge.services.length === 0
+          ? Effect.succeed([])
+          : Effect.fail(new JobCommandError({ message: "its services have no built image" })),
+      onSome: (image) =>
+        Effect.succeed(
+          cartridge.services.map((service) => ({
+            ...service,
+            image,
+            reservedMemoryMB: Option.match(Option.fromNullishOr(reserved.get(service.name)), {
+              onNone: () => service.memoryMB,
+              onSome: (reservation) => MemoryReservation.reservedOf(service.memoryMB, reservation),
+            }),
+          })),
+        ),
+    });
+    return yield* S.encodeEffect(S.fromJsonString(Cartridge.AppCartridge))({
+      ...cartridge,
+      services,
+    });
   });
 
 /** The repository's root commit, which names it whatever its remotes are called. */

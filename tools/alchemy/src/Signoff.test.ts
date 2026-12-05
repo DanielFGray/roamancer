@@ -239,6 +239,72 @@ describe("ops signoff", () => {
     }
   });
 
+  describe("a cartridge's images", () => {
+    const withSite = (services: boolean) =>
+      JSON.stringify({
+        ...JSON.parse(cartridgeJson),
+        ...(services ? {} : { services: [] }),
+        site: {
+          host: "probe.example.com",
+          build: { image: "node:22", command: "npm run build", output: "dist" },
+        },
+      });
+    const buildsFor = async (cartridge: string) => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n", undefined, cartridge);
+      try {
+        const result = await execute(run(repo), { imageBuild: "build" });
+        return {
+          ...result,
+          tree: git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        };
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    };
+
+    it("builds the service image from its Dockerfile for services only", async () => {
+      const { error, builds } = await buildsFor(cartridgeJson);
+      assert.equal(error, undefined);
+      assert.deepEqual(
+        builds.map(({ repository, recipe }) => [repository, recipe]),
+        [["registry.cluster:5000/signoff-probe", undefined]],
+      );
+    });
+
+    it("builds the site image from a recipe for a site only", async () => {
+      const { error, builds, tree, inputs } = await buildsFor(withSite(false));
+      assert.equal(error, undefined);
+      assert.deepEqual(
+        builds.map(({ repository, key }) => [repository, key]),
+        [["registry.cluster:5000/signoff-probe/site", tree]],
+      );
+      assert.match(builds[0].recipe ?? "", /^FROM node:22 AS build\n/);
+      assert.ok(sent(inputs));
+    });
+
+    it("builds both images of one tree for services and a site", async () => {
+      const { error, builds, tree } = await buildsFor(withSite(true));
+      assert.equal(error, undefined);
+      assert.deepEqual(
+        builds.map(({ repository, key }) => [repository, key]),
+        [
+          ["registry.cluster:5000/signoff-probe", tree],
+          ["registry.cluster:5000/signoff-probe/site", tree],
+        ],
+      );
+    });
+
+    it("refuses a cartridge with neither, and records no signoff", async () => {
+      const { error, builds, inputs } = await buildsFor(
+        JSON.stringify({ ...JSON.parse(cartridgeJson), services: [] }),
+      );
+      assert.ok(error instanceof OpsError);
+      assert.match(error.message, /no service image and no site/);
+      assert.deepEqual(builds, []);
+      assert.ok(!sent(inputs));
+    });
+  });
+
   it("records a signoff and skips the build when the tree image already exists", async () => {
     const repo = gitFixture("#!/bin/sh\necho pass\n");
     try {
@@ -621,12 +687,16 @@ const cartridgeJson = JSON.stringify(
  * A real git repo with one commit: the cartridge, status.txt = "ok", and `verify` as an
  * executable scripts/verify when given. The caller removes its parent folder.
  */
-const gitFixture = (verify: string | undefined, lockfile?: string): string => {
+const gitFixture = (
+  verify: string | undefined,
+  lockfile?: string,
+  cartridge: string = cartridgeJson,
+): string => {
   const root = mkdtempSync(join(tmpdir(), "ops-signoff-"));
   const repo = join(root, "app");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   git(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, "cartridge.json"), `${cartridgeJson}\n`);
+  writeFileSync(join(repo, "cartridge.json"), `${cartridge}\n`);
   writeFileSync(join(repo, "status.txt"), "ok\n");
   if (lockfile !== undefined) writeFileSync(join(repo, "bun.lock"), lockfile);
   if (verify !== undefined) writeFileSync(join(repo, "scripts/verify"), verify, { mode: 0o755 });
@@ -664,7 +734,7 @@ const execute = <A, E, R>(program: Effect.Effect<A, E, R>, options: ExecuteOptio
     const site = yield* fs.makeTempDirectoryScoped();
     yield* fs.writeFileString(
       `${site}/site.toml`,
-      '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\n',
+      '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\nregistryName = "registry.cluster"\nregistryPort = 5000\n',
     );
     const log: Array<string> = [];
     const inputs: Array<string> = [];
