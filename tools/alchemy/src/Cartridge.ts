@@ -20,6 +20,7 @@ import {
 } from "./Job.ts";
 import { DnsEntry, type DnsRecordProps, records as dnsRecords } from "./Dns.ts";
 import { siteFolder } from "./Site.ts";
+import type { SiteWorkerProps } from "./SiteWorker.ts";
 import { SiteEntry } from "./StaticSite.ts";
 import { OpenObserveAccess, OpenObserveError } from "./OpenObserve.ts";
 import {
@@ -519,7 +520,8 @@ export type ExpandedResource =
   | { readonly _tag: "OpenObserveDestination"; readonly destination: OpenObserveDestinationProps }
   | { readonly _tag: "OpenObserveAlert"; readonly alert: OpenObserveAlertProps }
   | { readonly _tag: "OpenObserveIngest"; readonly ingest: OpenObserveIngestProps }
-  | { readonly _tag: "DnsRecord"; readonly dns: DnsRecordProps };
+  | { readonly _tag: "DnsRecord"; readonly dns: DnsRecordProps }
+  | { readonly _tag: "SiteWorker"; readonly app: string; readonly site: SiteWorkerProps };
 
 /** The Postgres role name of a dev database's fixed login (`ops dev db`, which has no OpenBao). */
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
@@ -661,11 +663,14 @@ export const postgresAdmin = (entry: Pick<PostgresEntry, "server">) => {
  * The resources that deploy `cartridge`. `revision` is the app commit a release, stage
  * or rollback deploys; every task then gets it as GIT_COMMIT, so an app can report the commit
  * it runs. The commit comes from the deploy, not the image, because one image can serve every
- * commit with the same tree (docs/design/pr-previews.md). A platform cartridge has none.
+ * commit with the same tree (docs/design/pr-previews.md). A platform cartridge has none. `siteWorker` is the
+ * Worker that serves the cartridge's site when the site is placed on Cloudflare
+ * (src/SiteWorker.ts).
  */
 export const expand = (
   cartridge: Cartridge,
   revision: Option.Option<string> = Option.none(),
+  siteWorker: Option.Option<SiteWorkerProps> = Option.none(),
 ): ReadonlyArray<ExpandedResource> => {
   const databaseResources = cartridge.postgres.map((entry) => {
     const database = entry.database;
@@ -734,6 +739,11 @@ export const expand = (
     ...(cartridge.dns === undefined
       ? []
       : dnsRecords(cartridge.dns).map((dns): ExpandedResource => ({ _tag: "DnsRecord", dns }))),
+    ...Option.toArray(siteWorker).map((site): ExpandedResource => ({
+      _tag: "SiteWorker",
+      app: cartridge.name,
+      site,
+    })),
   ];
 };
 

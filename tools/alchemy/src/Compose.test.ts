@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { expand, Cartridge } from "./Cartridge.ts";
 import { compose } from "./Compose.ts";
@@ -18,6 +19,7 @@ import type { OpenObserveAlertProps, OpenObserveDestinationProps } from "./OpenO
 import type { OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 import type { DnsRecordProps } from "./Dns.ts";
+import type { SiteWorkerProps } from "./SiteWorker.ts";
 
 const readCartridge = (rel: string) => {
   const path = fileURLToPath(new URL(rel, import.meta.url));
@@ -47,6 +49,7 @@ const makeConstructors = () => {
   const alertCalls: Array<{ id: string; props: OpenObserveAlertProps }> = [];
   const ingestCalls: Array<{ id: string; props: OpenObserveIngestProps }> = [];
   const dnsCalls: Array<{ id: string; props: DnsRecordProps }> = [];
+  const siteWorkerCalls: Array<{ id: string; props: SiteWorkerProps }> = [];
   // Alchemy keys resources by logical ID within a stack, so a repeated ID would merge two resources.
   const declaredIds = new Set<string>();
   const declare = <A>(id: string, output: A) =>
@@ -122,11 +125,16 @@ const makeConstructors = () => {
       dnsCalls.push({ id, props });
       return declare(id, {});
     },
+    SiteWorker: (id: string, props: SiteWorkerProps) => {
+      siteWorkerCalls.push({ id, props });
+      return declare(id, {});
+    },
   };
 
   return {
     constructors,
     dnsCalls,
+    siteWorkerCalls,
     nomadJobCalls,
     postgresDatabaseCalls,
     valkeyAccessCalls,
@@ -630,5 +638,40 @@ describe("Compose", () => {
       state.outputs.map((output) => output.kind),
       ["DnsRecord", "DnsRecord"],
     );
+  });
+
+  describe("a site served by a Cloudflare Worker", () => {
+    const shop = S.decodeUnknownSync(Cartridge)({
+      apiVersion: "roamancer/v2",
+      name: "shop",
+      services: [],
+      site: {
+        host: "shop.example.com",
+        build: { image: "node:22", command: "npm run build", output: "dist" },
+      },
+    });
+    const worker: SiteWorkerProps = {
+      name: "shop-site",
+      host: "shop.example.com",
+      assets: { directory: "/work/site", notFoundHandling: "404-page" },
+    };
+
+    it("declares the Worker once, under the app's id", async () => {
+      const { constructors, siteWorkerCalls } = makeConstructors();
+      const state = await Effect.runPromise(
+        compose(expand(shop, Option.none(), Option.some(worker)), constructors),
+      );
+      assert.deepEqual(siteWorkerCalls, [{ id: "site-worker-shop", props: worker }]);
+      assert.deepEqual(state.outputs, [
+        { kind: "SiteWorker", id: "site-worker-shop", name: "shop.example.com" },
+      ]);
+    });
+
+    it("declares nothing when the site is not placed on Cloudflare", async () => {
+      const { constructors, siteWorkerCalls } = makeConstructors();
+      const state = await Effect.runPromise(compose(expand(shop), constructors));
+      assert.deepEqual(siteWorkerCalls, []);
+      assert.deepEqual(state.outputs, []);
+    });
   });
 });

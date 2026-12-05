@@ -19,6 +19,7 @@ import * as Deployments from "./src/Deployments.ts";
 import * as StagedCartridge from "./src/StagedCartridge.ts";
 import { compose } from "./src/Compose.ts";
 import { declareRecord } from "./src/Dns.ts";
+import * as SiteWorker from "./src/SiteWorker.ts";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 
 const stack = Alchemy.Stack(
@@ -34,9 +35,11 @@ const stack = Alchemy.Stack(
       onNone: () =>
         Effect.gen(function* () {
           const { cartridge, revision } = yield* Cartridge.resolve(Package.root, stage);
+          // A site placed on Cloudflare is served by a Worker that only the live stage declares.
+          const siteWorker = yield* SiteWorker.forLiveStage(cartridge);
           // After expand: a dashboard or ingest function names its server job, which compose must declare first.
           return [
-            ...Cartridge.expand(cartridge, revision),
+            ...Cartridge.expand(cartridge, revision, siteWorker),
             ...(yield* Cartridge.loadDashboards(Package.root, cartridge)),
             ...(yield* Cartridge.loadIngestFunctions(Package.root, cartridge)),
           ];
@@ -120,6 +123,7 @@ const stack = Alchemy.Stack(
       OpenObserveIngest,
       GarageBucket,
       DnsRecord: declareRecord,
+      SiteWorker: SiteWorker.declareSiteWorker,
     }).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.
       Effect.mapError(

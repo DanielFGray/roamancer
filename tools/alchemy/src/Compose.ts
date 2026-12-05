@@ -10,6 +10,7 @@ import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 import { adminPasswordBytes, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { type DnsRecordProps, resourceId as dnsResourceId } from "./Dns.ts";
+import { resourceId as siteWorkerResourceId, type SiteWorkerProps } from "./SiteWorker.ts";
 import { TailscaleServeProps } from "./TailscaleServe.ts";
 import { serverAdminPath } from "./Workload.ts";
 import type { DashboardAttributes, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
@@ -144,6 +145,7 @@ export type Constructors<R> = {
     props: OpenObserveIngestProps,
   ) => Effect.Effect<IngestAttributes, never, R>;
   readonly DnsRecord: (id: string, props: DnsRecordProps) => Effect.Effect<unknown, never, R>;
+  readonly SiteWorker: (id: string, props: SiteWorkerProps) => Effect.Effect<unknown, never, R>;
 };
 
 /** The logical ID of a job's Tailscale Serve lease; readers of the state find it by this ID. */
@@ -367,6 +369,16 @@ export const compose = <R>(
             return {
               ...state,
               outputs: Arr.append(state.outputs, { kind: "DnsRecord", id, name: dns.record.name }),
+            };
+          }),
+        ),
+        Match.when({ _tag: "SiteWorker" }, ({ app, site }) =>
+          Effect.gen(function* () {
+            const id = siteWorkerResourceId(app);
+            yield* constructors.SiteWorker(id, site);
+            return {
+              ...state,
+              outputs: Arr.append(state.outputs, { kind: "SiteWorker", id, name: site.host }),
             };
           }),
         ),

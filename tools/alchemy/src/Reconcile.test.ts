@@ -14,6 +14,7 @@ import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } fr
 import * as Mirror from "./Mirror.ts";
 import { PushTimeout } from "./Mirror.ts";
 import { liveRef } from "./Signoff.ts";
+import type { Placement } from "./Placement.ts";
 import { Registry } from "./Registry.ts";
 import { layer as storeLayer, Store } from "./queue/Store.ts";
 import { Operations } from "./queue/Operations.ts";
@@ -167,11 +168,15 @@ const harness = () => {
     built: [] as Array<string>,
     historyAsked: [] as Array<string>,
     destroyed: [] as Array<string>,
+    // Each site release the runner unpacked.
+    fetched: [] as Array<{ repository: string; digest: string; into: string }>,
   };
   const knobs = {
     token: true,
     deployFails: false,
     registryDigest: Option.some(digest),
+    // Where each site runs; a site it does not name runs on ingress.
+    placement: { sites: {}, proxyCache: {} } as Placement,
     // The GitHub repository OpenBao names as the mirror target; none means no mirror.
     mirrorTarget: Option.none<string>(),
     mirrorKeyMissing: false,
@@ -209,7 +214,8 @@ const harness = () => {
   });
   const registry = Registry.of({
     digest: () => Effect.succeed(knobs.registryDigest),
-    fetchSite: () => Effect.void,
+    fetchSite: (repository, digest, into) =>
+      Effect.sync(() => void calls.fetched.push({ repository, digest, into })),
   });
 
   const deps = (patch: Partial<ReconcileDeps> = {}): ReconcileDeps => ({
@@ -217,6 +223,7 @@ const harness = () => {
     retry: false,
     repositories: repo.repositories,
     site: { registry: "registry.cluster:5000", registryCaDir: "/var/lib/registry-ca" },
+    placement: Effect.succeed(knobs.placement),
     tokenValid: Effect.sync(() => knobs.token),
     // A local target ignores the key; only its absence matters to these tests.
     mirrorTarget: () =>
@@ -773,6 +780,71 @@ describe("a release's images", () => {
     } finally {
       h.cleanup();
     }
+  });
+
+  describe("a site on Cloudflare", () => {
+    const placed = { sites: { shop: "cloudflare" }, proxyCache: {} } as Placement;
+
+    it("unpacks the live release's site once and hands the folder to the plan and the deploy", async () => {
+      const h = harness();
+      try {
+        h.knobs.placement = placed;
+        const main = h.repo.push("one", { "cartridge.json": siteCartridge(true) });
+        await h.signOff(main.tree, main.commit);
+        assert.equal((await h.reconcile())._tag, "Success");
+        assert.deepEqual(h.calls.fetched, [
+          {
+            repository: "registry.cluster:5000/shop/site",
+            digest,
+            into: h.calls.deployed[0].env["SITE_ASSETS"],
+          },
+        ]);
+        assert.match(h.calls.deployed[0].env["SITE_ASSETS"], /\/site$/);
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("unpacks nothing for a site placed on ingress", async () => {
+      const { h, result } = await release(siteCartridge(false));
+      try {
+        assert.equal(result._tag, "Success");
+        assert.deepEqual(h.calls.fetched, []);
+        assert.equal(h.calls.deployed[0].env["SITE_ASSETS"], undefined);
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("unpacks nothing for the staged copy, which runs on ingress whatever the placement", async () => {
+      const h = harness();
+      try {
+        h.knobs.placement = placed;
+        const staged = h.repo.push("one", { "cartridge.json": siteCartridge(false) }, "develop");
+        await h.signOff(staged.tree, staged.commit);
+        assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+        assert.deepEqual(h.calls.fetched, []);
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("does not read the placement for a cartridge with no site", async () => {
+      const h = harness();
+      try {
+        const main = h.repo.push("one", {
+          "cartridge.json": cartridge("registry.cluster:5000/shop"),
+        });
+        await h.signOff(main.tree, main.commit);
+        const result = await h.reconcile({
+          placement: Effect.fail({ message: "placement.json is unreadable" }),
+        });
+        assert.equal(result._tag, "Success");
+        assert.deepEqual(h.calls.fetched, []);
+      } finally {
+        h.cleanup();
+      }
+    });
   });
 
   it("builds only the app image for a cartridge with no site", async () => {
