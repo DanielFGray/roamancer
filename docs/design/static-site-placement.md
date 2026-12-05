@@ -4,6 +4,8 @@
 
 Where a static site runs is a choice roamancer makes, and moving a site is one edit. The first two backends are Cloudflare and the Caddy file server on the ingress host. Decisions (user, 2026-11-26).
 
+Memory stays flat as sites are added: one shared file server serves every site placed on the ingress host, and no site gets a server process of its own. Platforms that run a web server per static site grow in memory with each site, and avoiding that is one reason roamancer exists (user, 2026-12-05).
+
 ## Decisions
 
 ### The cartridge describes, roamancer places
