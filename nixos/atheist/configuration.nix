@@ -5,7 +5,9 @@
 let
   operator = site.operator;
   # Traefik reads every file in this folder. host.toml names the static file server; the
-  # other files are the routes/ folder of the site, one link each.
+  # other files are the routes/ folder of the site, one link each. Batch jobs of the static
+  # site backend (tools/alchemy/src/IngressSite.ts) write `site-<name>.toml` files beside
+  # them, so a linked route never uses a `site-` name: the link would replace the job's file.
   routesDir = "/var/lib/traefik-routes";
   routeFiles = builtins.attrNames (builtins.readDir "${siteDir}/routes");
   hostRoutes = (pkgs.formats.toml { }).generate "host.toml" {
@@ -32,11 +34,15 @@ in
   users.users.${operator.name}.hashedPasswordFile = "/var/lib/user-passwords/${operator.name}";
 
   systemd.tmpfiles.rules = [
-    "d ${routesDir} 0755 root root -"
+    # The batch jobs run in nomad's rootless Podman, where container root is the nomad user.
+    # They bind the folder by path; Traefik's own mount of it stays read-only.
+    "d ${routesDir} 0755 nomad nomad -"
     "L+ ${routesDir}/host.toml - - - - ${hostRoutes}"
-    # Site releases are copied here as the operator (nixos/modules/static-sites.nix serves
-    # them).
-    "d /srv/www 0755 ${operator.name} users -"
+    # Batch jobs write site releases here as the nomad user, and Caddy reads them
+    # (nixos/modules/static-sites.nix). Folders that an earlier hand copy made as the operator
+    # change owner too, so a job can add a release beside them.
+    "d /srv/www 0755 nomad nomad -"
+    "Z /srv/www - nomad nomad -"
     "z /var/lib/user-passwords 0700 root root -"
     "z /var/lib/user-passwords/${operator.name} 0600 root root -"
   ] ++ map (file: "L+ ${routesDir}/${file} - - - - ${siteDir}/routes/${file}") routeFiles;

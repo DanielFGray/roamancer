@@ -76,7 +76,14 @@ in
         "driver.exec.enable" = "0"
       }
 
-      # Route files include absolute symlinks into the Nix store.
+      # The static-site batch jobs (tools/alchemy/src/IngressSiteJob.ts) run only on this node,
+      # which holds the shared file server and the routes folder.
+      meta {
+        ingress = "true"
+      }
+
+      # Route files include absolute symlinks into the Nix store. Traefik's mount is
+      # read-only; the batch jobs that write the folder bind it by path instead.
       host_volume "traefik-routes" {
         path = "/var/lib/traefik-routes"
         read_only = true
