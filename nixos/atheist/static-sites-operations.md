@@ -32,7 +32,7 @@ Caddy also sends `Cache-Control: no-cache` with every HTML response, including `
 
 ## Publish, promote and roll back
 
-A site that `placement.json` places on `ingress` needs no host work. Its app's deploy runs a short Nomad batch job on atheist (`tools/alchemy/src/IngressSiteJob.ts`) that writes the release folder `/srv/www/<app>/<digest>/` unless it exists, then writes `site-<app>.toml` to a temporary name in `/var/lib/traefik-routes/.tmp/` and renames it, so Traefik never reads half a file. A rollback deploys an older release again: its folder is still on disk, so the job only rewrites the route. A move of the site to Cloudflare, and `ops retire`, remove the route file and leave the release folders. A `develop` push does the same for `<app>-site-staged`, whose route sits on the tailnet entry point.
+A site that `placement.json` places on `ingress` needs no host work. Its app's deploy runs a short Nomad batch job on atheist (`tools/alchemy/src/IngressSiteJob.ts`) that writes the release folder `/srv/www/<app>/<digest>/` unless it exists, then writes `site-<app>.toml` as `.site-<app>.toml.tmp`, a name Traefik does not parse, and renames it, so Traefik never reads half a file. A rollback deploys an older release again: its folder is still on disk, so the job only rewrites the route. A move of the site to Cloudflare, and `ops retire`, remove the route file and leave the release folders. A `develop` push does the same for `<app>-site-staged`, whose route sits on the tailnet entry point.
 
 A site that no cartridge declares is published by hand:
 

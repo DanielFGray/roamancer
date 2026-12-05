@@ -162,10 +162,11 @@ const writeScript = [
   `  chmod -R a+rX "${releasesFolder}/$SITE/.$RELEASE.tmp"`,
   `  mv "${releasesFolder}/$SITE/.$RELEASE.tmp" "$release"`,
   "fi",
-  "mkdir -p /routes/.tmp",
-  'cp /local/route.toml "/routes/.tmp/site-$SITE.toml"',
-  'chmod a+r "/routes/.tmp/site-$SITE.toml"',
-  'mv "/routes/.tmp/site-$SITE.toml" "/routes/site-$SITE.toml"',
+  // Traefik's file provider reads subfolders too, but only files that end in .toml or .yaml,
+  // so the half-written copy ends in .tmp until the rename.
+  'cp /local/route.toml "/routes/.site-$SITE.toml.tmp"',
+  'chmod a+r "/routes/.site-$SITE.toml.tmp"',
+  'mv "/routes/.site-$SITE.toml.tmp" "/routes/site-$SITE.toml"',
 ].join("\n");
 
 const removeScript = ["set -eu", 'rm -f "/routes/site-$SITE.toml"'].join("\n");

@@ -46,7 +46,8 @@ describe("writeJobSpec", () => {
     const script = task.Config.args[1];
     assert.match(script, /cp -R \/local\/site .*\.\$RELEASE\.tmp/);
     assert.match(script, /mv .*\.\$RELEASE\.tmp" "\$release"/);
-    assert.match(script, /mv "\/routes\/\.tmp\/site-\$SITE\.toml" "\/routes\/site-\$SITE\.toml"/);
+    assert.match(script, /mv "\/routes\/\.site-\$SITE\.toml\.tmp" "\/routes\/site-\$SITE\.toml"/);
+    assert.doesNotMatch(script, /\/routes\/[^"]*\/[^"]*\.toml"/);
     assert.match(script, /if \[ ! -d "\$release" \]/);
   });
 
