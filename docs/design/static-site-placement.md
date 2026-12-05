@@ -12,14 +12,19 @@ An app's cartridge declares a static site: its build command, the image the comm
 
 ### Both backends are Alchemy resources
 
-- **Cloudflare**: `Website.StaticSite` from `@alchemy.run/cloudflare` (the provider package that matches the runner's `alchemy` version).
+- **Cloudflare**: a Worker from `@alchemy.run/cloudflare` (the provider package that matches the runner's `alchemy` version) whose assets are the release's files, unpacked into a folder on the control host. `Website.StaticSite` is not used: it runs the site's build command itself, on the machine that runs Alchemy, which would put repository code on the control host beside the Cloudflare token.
 - **ingress**: the runner writes the release folder to `/srv/www/<site>/<release>/` and writes the site's Traefik route itself. A static release no longer needs a host rebuild. The Caddy file server in `nixos/modules/static-sites.nix` stays as it is.
 
 A backend that exists only as a manual procedure makes a move one-way, so both exist as resources from the start.
 
-### The runner builds a site with the cartridge's command
+### A release is an image the runner's recipe builds
 
-On a push, a build job runs the cartridge's command in the cartridge's build image on the commit's tree, and keeps the output folder as the release. This is a second build path beside the image build in `BuildJob.ts`. An image that holds the built files was the other choice: it reuses the image builder and the registry, but every site repository then needs a Dockerfile (user, 2026-11-26).
+On a push, the runner writes a build recipe from the cartridge's `site.build`: start from `image`, copy in the commit's tree, run `command`, then copy only the `output` folder into an empty image. The existing image build (`BuildJob.ts`) builds it in the same sandbox as an app image, pushes it to the cluster registry and records its digest. A site repository needs no Dockerfile. A release is that digest, so a rollback deploys a recorded digest again, and both backends read the files from the registry (user, 2026-12-04; this replaces the 2026-11-26 choice of a second build path that kept the output folder).
+
+- The site image has its own repository name, beside the app's image, so an app with a page and services (giglist) records two images for one tree.
+- The recipe reaches the build as a file, beside the tree. The command never enters the Nomad job spec, which reads `${` as its own interpolation.
+- The command runs in exec form, `sh -c` with the command as one argument, so its text is not parsed as recipe syntax.
+- One build serves every stage: the staged and live copies of a tree get the same files, so no build-time value can differ between them.
 
 ### Releases follow the app flow
 
