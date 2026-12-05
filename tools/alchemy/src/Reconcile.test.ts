@@ -770,6 +770,41 @@ describe("a release's images", () => {
       assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
       assert.deepEqual(h.calls.built, ["registry.cluster:5000/shop/site"]);
       assert.equal(h.calls.deployed[0].env["STAGED_IMAGE"], undefined);
+      // The staged stage unpacks the release its host cartridge names, to serve it on ingress.
+      assert.match(
+        JSON.parse(h.calls.deployed[0].cartridge).site.release,
+        /^registry\.cluster:5000\/shop\/site@sha256:[0-9a-f]{64}$/,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("pins the site image into the host's cartridge, over a release the repository set itself", async () => {
+    const own = JSON.stringify({
+      ...JSON.parse(siteCartridge(true)),
+      site: {
+        ...JSON.parse(siteCartridge(true)).site,
+        release: `registry.cluster:5000/shop/site@sha256:${"e".repeat(64)}`,
+      },
+    });
+    const { h, result } = await release(own);
+    try {
+      assert.equal(result._tag, "Success");
+      assert.equal(
+        JSON.parse(h.calls.deployed[0].cartridge).site.release,
+        `registry.cluster:5000/shop/site@${digest}`,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("writes no site entry for a cartridge with no site", async () => {
+    const { h, result } = await release(cartridge("registry.cluster:5000/shop"));
+    try {
+      assert.equal(result._tag, "Success");
+      assert.equal(JSON.parse(h.calls.deployed[0].cartridge).site, undefined);
     } finally {
       h.cleanup();
     }

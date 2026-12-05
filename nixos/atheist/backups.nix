@@ -7,6 +7,9 @@
     paths = [
       # The only copy of the static site releases.
       "/srv/www"
+      # The route files that batch jobs write. A restored host has no job to write them again
+      # until each site's next deploy.
+      "/var/lib/traefik-routes"
       # Traefik's Let's Encrypt account and certificates. Without them a restart asks for
       # every certificate again, and Let's Encrypt rate-limits that.
       "/var/lib/nomad/traefik-acme"

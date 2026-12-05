@@ -19,6 +19,9 @@ import * as Deployments from "./src/Deployments.ts";
 import * as StagedCartridge from "./src/StagedCartridge.ts";
 import { compose } from "./src/Compose.ts";
 import { declareRecord } from "./src/Dns.ts";
+import * as SiteWorker from "./src/SiteWorker.ts";
+import * as SiteServing from "./src/SiteServing.ts";
+import { IngressSite } from "./src/IngressSite.ts";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 
 const stack = Alchemy.Stack(
@@ -34,9 +37,11 @@ const stack = Alchemy.Stack(
       onNone: () =>
         Effect.gen(function* () {
           const { cartridge, revision } = yield* Cartridge.resolve(Package.root, stage);
+          // The site is served by the backend the placement names.
+          const site = yield* SiteServing.forStage(cartridge, { staged: false });
           // After expand: a dashboard or ingest function names its server job, which compose must declare first.
           return [
-            ...Cartridge.expand(cartridge, revision),
+            ...Cartridge.expand(cartridge, revision, site),
             ...(yield* Cartridge.loadDashboards(Package.root, cartridge)),
             ...(yield* Cartridge.loadIngestFunctions(Package.root, cartridge)),
           ];
@@ -44,8 +49,9 @@ const stack = Alchemy.Stack(
       onSome: (base) =>
         Effect.gen(function* () {
           // A staged stage has no default image: without one the run would deploy the
-          // live image again, which is the opposite of what the stage asked for.
-          const image = yield* Config.String("STAGED_IMAGE");
+          // live image again, which is the opposite of what the stage asked for. A site-only
+          // cartridge has no services and needs none.
+          const image = yield* Config.option(Config.String("STAGED_IMAGE"));
           const { cartridge } = yield* Cartridge.resolve(Package.root, base);
           // The candidate's commit, which ops stage sends; the record's commit is the live one.
           const revision = yield* Config.option(Config.String("REVISION"));
@@ -60,7 +66,9 @@ const stack = Alchemy.Stack(
                 ),
             ),
           );
-          return Cartridge.expand(staged, revision);
+          // The staged copy of a site is on the ingress host whatever its live placement.
+          const site = yield* SiteServing.forStage(cartridge, { staged: true });
+          return Cartridge.expand(staged, revision, site);
         }),
     }).pipe(
       Effect.provide(Deployments.layer()),
@@ -107,6 +115,7 @@ const stack = Alchemy.Stack(
       | Alchemy.Provider<OpenObserveAlert>
       | Alchemy.Provider<OpenObserveIngest>
       | Alchemy.Provider<GarageBucket>
+      | Alchemy.Provider<IngressSite>
       | Cloudflare.Providers
     >(resources, {
       NomadJob,
@@ -119,7 +128,9 @@ const stack = Alchemy.Stack(
       OpenObserveAlert,
       OpenObserveIngest,
       GarageBucket,
+      IngressSite,
       DnsRecord: declareRecord,
+      SiteWorker: SiteWorker.declareSiteWorker,
     }).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.
       Effect.mapError(

@@ -6,7 +6,7 @@ import * as S from "effect/Schema";
 import { NodeFileSystem } from "@effect/platform-node";
 import { fileURLToPath } from "node:url";
 import { AppCartridge, Cartridge, baseName, decodeFile, expand } from "./Cartridge.ts";
-import { ImagesNotShared, WritableStorage, staged } from "./StagedCartridge.ts";
+import { ImagesNotShared, NoCandidateImage, WritableStorage, staged } from "./StagedCartridge.ts";
 import { routeTags, tailnetPath } from "./Job.ts";
 
 const candidate = "registry.cluster:5000/candidate:abc123@sha256:staged";
@@ -19,10 +19,10 @@ const load = (relative: string) =>
   );
 
 const stage = (cartridge: Cartridge, released = true) =>
-  Effect.runPromise(staged(cartridge, candidate, { released }));
+  Effect.runPromise(staged(cartridge, Option.some(candidate), { released }));
 
 const refusal = (cartridge: Cartridge) =>
-  Effect.runPromise(Effect.flip(staged(cartridge, candidate, { released: true })));
+  Effect.runPromise(Effect.flip(staged(cartridge, Option.some(candidate), { released: true })));
 
 const serviceNames = (cartridge: Cartridge) => cartridge.services.map((service) => service.name);
 
@@ -448,6 +448,32 @@ describe("staged cartridge", () => {
     assert.ok(error instanceof ImagesNotShared);
     assert.equal(error.cartridge, "giglist");
     assert.deepEqual(error.images, ["img-0", "img-1"]);
+  });
+
+  it("stages a site-only cartridge with no candidate image, keeping its site", async () => {
+    const siteOnly = S.decodeUnknownSync(Cartridge)({
+      apiVersion: "roamancer/v2",
+      name: "shop",
+      services: [],
+      site: {
+        host: "shop.example.com",
+        build: { image: "node:22", command: "npm run build", output: "dist" },
+      },
+    });
+
+    const copy = await Effect.runPromise(staged(siteOnly, Option.none(), { released: false }));
+
+    assert.equal(copy.name, "shop-staged");
+    assert.deepEqual(copy.services, []);
+    assert.equal(copy.site?.host, "shop.example.com");
+  });
+
+  it("refuses a cartridge with services when no candidate image is named", async () => {
+    const live = await load("../examples/apps/giglist/cartridge.json");
+    const error = await Effect.runPromise(
+      Effect.flip(staged(live, Option.none(), { released: true })),
+    );
+    assert.ok(error instanceof NoCandidateImage);
   });
 
   it("refuses a service that writes a host volume", async () => {

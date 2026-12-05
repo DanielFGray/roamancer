@@ -7,7 +7,7 @@ Every host backs up to one restic repository in Cloudflare R2. Restic encrypts o
 | cynic | `restic-backups-postgres` | `pg_dumpall` of every database and role, as `postgres.sql` | 03:00, then prune and check |
 | cynic | `restic-backups-alchemy` | Alchemy state (`/var/lib/alchemy/.alchemy/state`), a `VACUUM INTO` copy of its operation journal, `alchemy-operations.sqlite`, and Forgejo's data volume with the apps' repositories, `/var/lib/nomad/forge/data` | 02:00 |
 | cynic | `restic-backups-garage` | The Garage object store volume, `/var/lib/nomad/garage-data`, with a fresh `garage meta snapshot` of its database in place of the live database | 04:00 |
-| atheist | `restic-backups-files` | `/srv/www` (static site releases) and `/var/lib/nomad/traefik-acme` (Let's Encrypt account and certificates) | 01:00 |
+| atheist | `restic-backups-files` | `/srv/www` (static site releases), `/var/lib/traefik-routes` (route files that jobs write) and `/var/lib/nomad/traefik-acme` (Let's Encrypt account and certificates) | 01:00 |
 
 Each timer adds up to 30 minutes of random delay, and runs a missed backup at the next boot.
 

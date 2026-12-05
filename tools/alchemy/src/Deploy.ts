@@ -14,7 +14,9 @@ import * as Deployments from "./Deployments.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import type { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
+import type { Registry } from "./Registry.ts";
 import * as Package from "./Package.ts";
+import * as SiteRelease from "./SiteRelease.ts";
 import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
@@ -106,11 +108,36 @@ export const planOrDeploy = Effect.fn("planOrDeploy")(function* (
   if (Option.isSome(reserved)) {
     env[Cartridge.reservedMemorySetting] = JSON.stringify(reserved.value);
   }
-  yield* runAlchemy(stageArgv(command, stage), env);
+  // The release's files outlast the Alchemy child that hashes (plan) or uploads (deploy) them.
+  const siteAssets = yield* unpackedSite(stage, cartridgeFile);
+  yield* runAlchemy(
+    stageArgv(command, stage),
+    Option.match(siteAssets, {
+      onNone: () => env,
+      onSome: (folder) => ({ ...env, [SiteRelease.assetsSetting]: folder }),
+    }),
+  );
   if (recorded && command === "deploy") {
     yield* recordDeployment(stage, cartridgeFile, origin, revision, signoff);
   }
   return reserved;
+}, Effect.scoped);
+
+/**
+ * The folder of the site release that an app stage serves, for the lifetime of the caller's
+ * scope. A live stage and a staged copy both need it: the live stage on its placed backend, the
+ * staged copy on ingress whatever the placement says. A platform stage and a stage without a
+ * sent cartridge have none.
+ */
+const unpackedSite = Effect.fn("unpackedSite")(function* (
+  stage: string,
+  cartridgeFile: string | undefined,
+) {
+  if (cartridgeFile === undefined) return Option.none<string>();
+  const cartridge = yield* appCartridgeAt(cartridgeFile, Cartridge.liveName(stage));
+  return yield* SiteRelease.unpackRelease(cartridge, {
+    staged: Option.isSome(Cartridge.baseName(stage)),
+  });
 });
 
 const platformDataStage = "platform-data";
@@ -125,6 +152,7 @@ export const postgresHostLayer = (env: Record<string, string>) =>
       | HttpClient.HttpClient
       | Nomad
       | OpenBao
+      | Registry
     >().pipe(
       Effect.map((services) =>
         PostgresUpgrade.PostgresHost.layerDeploying((major) =>
@@ -229,6 +257,9 @@ const sentDeployment = Effect.fn("sentDeployment")(function* (
   const unpinned = cartridge.services
     .map((service) => service.image)
     .filter((image) => !image.includes("@sha256:"));
+  if (cartridge.site !== undefined && cartridge.site.release === undefined) {
+    unpinned.push(`the site of ${name}`);
+  }
   if (unpinned.length > 0) {
     return yield* new CliError({
       message: `${name} names images without a digest: ${unpinned.join(", ")}. Release it with a signed-off push to its repository's main.`,

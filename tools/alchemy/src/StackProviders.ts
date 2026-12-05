@@ -12,6 +12,8 @@ import { OpenObserveDashboardProvider } from "./OpenObserveDashboard.ts";
 import { OpenObserveAlertProvider, OpenObserveDestinationProvider } from "./OpenObserveAlert.ts";
 import { OpenObserveIngestProvider } from "./OpenObserveIngest.ts";
 import { GarageBucketProvider } from "./GarageBucket.ts";
+import * as BuildStore from "./BuildStore.ts";
+import { IngressSiteProvider } from "./IngressSite.ts";
 import * as NomadLive from "./Nomad.ts";
 import * as OperationHistory from "./OperationJournal.ts";
 import { OpenBao } from "./OpenBao.ts";
@@ -29,6 +31,7 @@ export const providers = Layer.mergeAll(
   OpenObserveAlertProvider(),
   OpenObserveIngestProvider(),
   GarageBucketProvider(),
+  IngressSiteProvider().pipe(Layer.provide(BuildStore.layer)),
   Cloudflare.providers(),
 ).pipe(
   Layer.provide(

@@ -497,7 +497,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   const pinnedFile = `${work}/cartridge.pinned.json`;
   yield* fs.writeFileString(
     pinnedFile,
-    yield* pinCartridge(cartridge, pinned, new Map(reserved)).pipe(
+    yield* pinCartridge(cartridge, pinned, Arr.head(siteImages), new Map(reserved)).pipe(
       Effect.mapError(
         (cause) =>
           new JobCommandError({ message: `could not pin the cartridge: ${cause.message}` }),
@@ -532,6 +532,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
 const pinCartridge = (
   cartridge: Cartridge.Cartridge,
   pinned: Option.Option<string>,
+  siteRelease: Option.Option<string>,
   reserved: ReadonlyMap<string, MemoryReservation.Reservation>,
 ) =>
   Effect.gen(function* () {
@@ -556,6 +557,14 @@ const pinCartridge = (
     return yield* S.encodeEffect(S.fromJsonString(Cartridge.AppCartridge))({
       ...cartridge,
       services,
+      // The site image the deploy unpacks, when its placement needs the files on the host.
+      ...Option.match(
+        Option.all({ site: Option.fromNullishOr(cartridge.site), release: siteRelease }),
+        {
+          onNone: () => ({}),
+          onSome: ({ site, release }) => ({ site: { ...site, release } }),
+        },
+      ),
     });
   });
 

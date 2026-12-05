@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { expand, Cartridge } from "./Cartridge.ts";
 import { compose } from "./Compose.ts";
@@ -18,6 +19,8 @@ import type { OpenObserveAlertProps, OpenObserveDestinationProps } from "./OpenO
 import type { OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
 import type { DnsRecordProps } from "./Dns.ts";
+import type { IngressSiteProps } from "./IngressSite.ts";
+import type { SiteWorkerProps } from "./SiteWorker.ts";
 
 const readCartridge = (rel: string) => {
   const path = fileURLToPath(new URL(rel, import.meta.url));
@@ -47,6 +50,8 @@ const makeConstructors = () => {
   const alertCalls: Array<{ id: string; props: OpenObserveAlertProps }> = [];
   const ingestCalls: Array<{ id: string; props: OpenObserveIngestProps }> = [];
   const dnsCalls: Array<{ id: string; props: DnsRecordProps }> = [];
+  const siteWorkerCalls: Array<{ id: string; props: SiteWorkerProps }> = [];
+  const ingressSiteCalls: Array<{ id: string; props: IngressSiteProps }> = [];
   // Alchemy keys resources by logical ID within a stack, so a repeated ID would merge two resources.
   const declaredIds = new Set<string>();
   const declare = <A>(id: string, output: A) =>
@@ -122,11 +127,21 @@ const makeConstructors = () => {
       dnsCalls.push({ id, props });
       return declare(id, {});
     },
+    SiteWorker: (id: string, props: SiteWorkerProps) => {
+      siteWorkerCalls.push({ id, props });
+      return declare(id, {});
+    },
+    IngressSite: (id: string, props: IngressSiteProps) => {
+      ingressSiteCalls.push({ id, props });
+      return declare(id, {});
+    },
   };
 
   return {
     constructors,
     dnsCalls,
+    siteWorkerCalls,
+    ingressSiteCalls,
     nomadJobCalls,
     postgresDatabaseCalls,
     valkeyAccessCalls,
@@ -630,5 +645,115 @@ describe("Compose", () => {
       state.outputs.map((output) => output.kind),
       ["DnsRecord", "DnsRecord"],
     );
+  });
+
+  describe("a site served by a Cloudflare Worker", () => {
+    const shop = S.decodeUnknownSync(Cartridge)({
+      apiVersion: "roamancer/v2",
+      name: "shop",
+      services: [],
+      site: {
+        host: "shop.example.com",
+        build: { image: "node:22", command: "npm run build", output: "dist" },
+      },
+    });
+    const worker: SiteWorkerProps = {
+      name: "shop-site",
+      host: "shop.example.com",
+      assets: { directory: "/work/site", notFoundHandling: "404-page" },
+    };
+
+    it("declares the Worker once, under the app's id", async () => {
+      const { constructors, siteWorkerCalls } = makeConstructors();
+      const state = await Effect.runPromise(
+        compose(
+          expand(
+            shop,
+            Option.none(),
+            Option.some({ _tag: "SiteWorker", app: "shop", site: worker }),
+          ),
+          constructors,
+        ),
+      );
+      assert.deepEqual(siteWorkerCalls, [{ id: "site-worker-shop", props: worker }]);
+      assert.deepEqual(state.outputs, [
+        { kind: "SiteWorker", id: "site-worker-shop", name: "shop.example.com" },
+      ]);
+    });
+
+    it("declares nothing when the site is not placed on Cloudflare", async () => {
+      const { constructors, siteWorkerCalls } = makeConstructors();
+      const state = await Effect.runPromise(compose(expand(shop), constructors));
+      assert.deepEqual(siteWorkerCalls, []);
+      assert.deepEqual(state.outputs, []);
+    });
+  });
+
+  describe("a site served by the shared file server", () => {
+    const shop = S.decodeUnknownSync(Cartridge)({
+      apiVersion: "roamancer/v2",
+      name: "shop",
+      services: [],
+      site: {
+        host: "shop.example.com",
+        build: { image: "node:22", command: "npm run build", output: "dist" },
+      },
+    });
+    const digest = "a".repeat(64);
+    const publicSite: IngressSiteProps = {
+      name: "shop",
+      digest,
+      route: { access: "public", host: "shop.example.com" },
+      directory: "/work/site",
+    };
+
+    it("declares the site once, under its name, and no Worker", async () => {
+      const { constructors, ingressSiteCalls, siteWorkerCalls } = makeConstructors();
+      const state = await Effect.runPromise(
+        compose(
+          expand(shop, Option.none(), Option.some({ _tag: "IngressSite", site: publicSite })),
+          constructors,
+        ),
+      );
+      assert.deepEqual(ingressSiteCalls, [{ id: "ingress-site-shop", props: publicSite }]);
+      assert.deepEqual(siteWorkerCalls, []);
+      assert.deepEqual(state.outputs, [
+        { kind: "IngressSite", id: "ingress-site-shop", name: "shop" },
+      ]);
+    });
+
+    it("gives a tailnet-only site its own Tailscale Service", async () => {
+      const staged: IngressSiteProps = {
+        ...publicSite,
+        name: "shop-site-staged",
+        route: { access: "tailnet" },
+      };
+      const { constructors, ingressSiteCalls } = makeConstructors();
+      const state = await Effect.runPromise(
+        compose(
+          expand(shop, Option.none(), Option.some({ _tag: "IngressSite", site: staged })),
+          constructors,
+        ),
+      );
+      assert.deepEqual(
+        ingressSiteCalls.map((call) => call.id),
+        ["ingress-site-shop-site-staged"],
+      );
+      assert.deepEqual(
+        state.tailnetServes.map((serve) => serve.name),
+        ["shop-site-staged"],
+      );
+    });
+
+    it("declares no Tailscale Service for a public site", async () => {
+      const { constructors } = makeConstructors();
+      const state = await Effect.runPromise(
+        compose(
+          expand(shop, Option.none(), Option.some({ _tag: "IngressSite", site: publicSite })),
+          constructors,
+        ),
+      );
+      assert.deepEqual(state.tailnetServes, []);
+    });
   });
 });

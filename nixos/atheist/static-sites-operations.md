@@ -8,8 +8,10 @@ One Caddy process on atheist serves the files of every static site (`nixos/modul
 | --- | --- | --- |
 | Caddy file server and its Caddyfile | NixOS | `nixos/modules/static-sites.nix` |
 | `static-sites` Traefik service | NixOS | `host.toml` in `/var/lib/traefik-routes`, a link into the Nix store |
-| Site routes and redirects | NixOS | `routes/*.toml` in the site folder (`OPS_SITE`; `nixos/site/routes` holds an example), linked into `/var/lib/traefik-routes` |
-| Site releases | the operator | `/srv/www/<site>/<release>/` |
+| Hand-kept routes and redirects | NixOS | `routes/*.toml` in the site folder (`OPS_SITE`; `nixos/site/routes` holds an example), linked into `/var/lib/traefik-routes` |
+| Routes of placed sites | Alchemy | `site-<app>.toml` in `/var/lib/traefik-routes`, written by a batch job |
+| Releases of placed sites | Alchemy | `/srv/www/<app>/<digest>/`, written by the same job |
+| Other site releases | the operator | `/srv/www/<site>/<release>/`, copied as root or as the `nomad` user, which owns `/srv/www` |
 
 ## Releases
 
@@ -30,11 +32,17 @@ Caddy also sends `Cache-Control: no-cache` with every HTML response, including `
 
 ## Publish, promote and roll back
 
+A site that `placement.json` places on `ingress` needs no host work. Its app's deploy runs a short Nomad batch job on atheist (`tools/alchemy/src/IngressSiteJob.ts`) that writes the release folder `/srv/www/<app>/<digest>/` unless it exists, then writes `site-<app>.toml` as `.site-<app>.toml.tmp`, a name Traefik does not parse, and renames it, so Traefik never reads half a file. A rollback deploys an older release again: its folder is still on disk, so the job only rewrites the route. A move of the site to Cloudflare, and `ops retire`, remove the route file and leave the release folders. A `develop` push does the same for `<app>-site-staged`, whose route sits on the tailnet entry point.
+
+A site that no cartridge declares is published by hand:
+
 1. Copy the new release folder to `/srv/www/<site>/<release>/` on atheist.
 2. Change `X-Site-Release` in the site's route in `routes/sites.toml` of the site folder.
 3. Rebuild atheist with `ops rebuild atheist`. The route file is a link into the Nix store, so the rebuild replaces it in one step and Traefik never reads a half-written file.
 
 To roll back, set the previous release in the route and rebuild again. Keep old release folders until no route names them.
+
+A linked route must not be named `site-*.toml`: the link would replace a job's file. A job-written route for a host does not replace a linked route for the same host; remove the linked one when a site moves under an app.
 
 ## Live checks
 
@@ -51,4 +59,5 @@ The `ss` line must show `127.0.0.1:8080`.
 
 ## Limits
 
-- No Alchemy resource owns static sites. Their release folders are copied by hand, and their routes change through a rebuild.
+- Nothing prunes old release folders; they stay until someone removes them.
+- Caddy reads a release folder as the `caddy` user, so the job leaves every file world-readable.
