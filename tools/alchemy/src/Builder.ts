@@ -18,6 +18,8 @@ export interface BuildImage {
    * Two commits with the same files share it, as after a squash merge.
    */
   readonly key: string;
+  /** The recipe that builds the tree (src/SiteRecipe.ts). Absent, the tree's Dockerfile builds. */
+  readonly recipe?: string;
 }
 
 export class Builder extends Context.Service<Builder>()("ops/Builder", {
@@ -37,7 +39,7 @@ export class Builder extends Context.Service<Builder>()("ops/Builder", {
     ) {
       const id = yield* remote.build(archive, { ...image, memoryMaxMB });
       yield* remote.follow(id);
-      const digest = yield* remote.findImage(image);
+      const digest = yield* remote.findImage({ repository: image.repository, key: image.key });
       return yield* Option.match(digest, {
         onNone: () =>
           Effect.fail(
@@ -55,7 +57,7 @@ export class Builder extends Context.Service<Builder>()("ops/Builder", {
       image: BuildImage,
       memoryMaxMB: number,
     ) {
-      const found = yield* remote.findImage(image);
+      const found = yield* remote.findImage({ repository: image.repository, key: image.key });
       if (Option.isSome(found)) {
         yield* Console.error(`Reusing the image of tree ${image.key.slice(0, 12)}`);
         return `${image.repository}@${found.value}`;

@@ -23,6 +23,9 @@ const BuildRequest = S.Struct({
   key: S.NonEmptyString,
   spool: SpoolId,
   memoryMaxMB: BuildMemoryMB,
+  // The recipe text that builds the tree. A row stored without it builds the tree's Dockerfile.
+  // Flat, because the ops check compares top-level keys only.
+  recipe: S.optional(S.NonEmptyString),
 });
 
 /**
@@ -35,12 +38,12 @@ export const Build = Operation.job("build", {
   payload: BuildRequest,
   subject: ({ repository }) => repository,
   recovery: Operation.Recovery.none,
-  run: ({ repository, key, spool, memoryMaxMB }, job) =>
+  run: ({ repository, key, spool, memoryMaxMB, recipe }, job) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const tarFile = spoolFile(production, spool);
       yield* runBuild(
-        { repository, key, jobId: job.id, tarFile, memoryMaxMB },
+        { repository, key, jobId: job.id, tarFile, memoryMaxMB, recipe },
         yield* siteFromEnv,
       ).pipe(Effect.ensuring(fs.remove(tarFile, { force: true }).pipe(Effect.ignore)));
     }),
@@ -64,6 +67,7 @@ export const Upload = Operation.direct(
       repository: S.NonEmptyString,
       key: ImageKey,
       memoryMaxMB: BuildMemoryMB,
+      recipe: S.optional(S.NonEmptyString),
       size: UploadSize,
     },
     success: UploadEvent,
@@ -73,7 +77,7 @@ export const Upload = Operation.direct(
   {
     summary: "Upload an app's exported tree, then queue its build",
     serve: (group) =>
-      group.toLayerHandler("build-upload", ({ repository, key, memoryMaxMB, size }) =>
+      group.toLayerHandler("build-upload", ({ repository, key, memoryMaxMB, recipe, size }) =>
         Stream.unwrap(
           Effect.gen(function* () {
             const spool = yield* Spool;
@@ -88,6 +92,7 @@ export const Upload = Operation.direct(
                 key,
                 spool: upload.id,
                 memoryMaxMB,
+                recipe,
               });
               const job = yield* store.enqueueRegistered(Build.name, payload);
               yield* tryStart();

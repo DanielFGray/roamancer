@@ -1499,11 +1499,13 @@ describe("build upload", () => {
   const decodeBuild = S.decodeUnknownSync(S.fromJsonString(Build.Build.payload));
 
   /** Upload `tree` as `ops` does, over the rpc socket through `connect`'s stdio; the job id. */
-  const upload = (paths: Paths, tree: Uint8Array) => {
+  const upload = (paths: Paths, tree: Uint8Array, extra: { readonly recipe?: string } = {}) => {
     const archive = join(paths.spool, "..", "tree.tar");
     writeFileSync(archive, tree);
     return Effect.runPromise(
-      uploadBuild(archive, request, viaRpc(paths)).pipe(Effect.provide(BunServices.layer)),
+      uploadBuild(archive, { ...request, ...extra }, viaRpc(paths)).pipe(
+        Effect.provide(BunServices.layer),
+      ),
     );
   };
 
@@ -1537,6 +1539,27 @@ describe("build upload", () => {
       );
       assert.deepEqual(readFileSync(spoolFile(paths, queued.spool)), Buffer.from(tree));
       assert.deepEqual(await settledSpool(paths), [`${queued.spool}.tar`]);
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("queues a build with the recipe the upload carries, and one without when it carries none", async () => {
+    const { root, paths } = tempRoot();
+    const server = await runServe(paths, fakeUnits().layer);
+    const recipe = 'FROM scratch\nRUN ["sh","-c","echo ${HOME}"]\n';
+    try {
+      const payloadOf = (id: number) =>
+        withStore(
+          paths,
+          fakeUnits().layer,
+          Effect.flatMap(Store, (store) => store.load(id)),
+        ).then((job) => decodeBuild(job.payload));
+      const withRecipe = await payloadOf(await upload(paths, new Uint8Array(8), { recipe }));
+      const without = await payloadOf(await upload(paths, new Uint8Array(8)));
+      assert.equal(withRecipe.recipe, recipe);
+      assert.equal(without.recipe, undefined);
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });

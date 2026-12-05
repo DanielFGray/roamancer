@@ -22,7 +22,8 @@ const SiteFile = S.Struct({
   cluster: S.Struct({
     server: S.String,
     lanAddress: S.String,
-    // Only `ops image` reads the registry, so other commands work without these.
+    // Only `ops image` and a signoff of a cartridge with a site read the registry, so other
+    // commands work without these.
     registryName: S.optionalKey(S.String),
     registryPort: S.optionalKey(S.Number),
     nodes: S.optionalKey(S.Record(S.String, S.String)),

@@ -440,6 +440,8 @@ export interface BuildRequest {
   readonly repository: string;
   readonly key: string;
   readonly memoryMaxMB: number;
+  /** The recipe that builds the tree (src/SiteRecipe.ts). Absent, the tree's Dockerfile builds. */
+  readonly recipe?: string;
 }
 
 /** The most bytes one `build-chunk` carries, well under the rpc's 16 MiB frame. */
@@ -457,11 +459,15 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
     const fs = yield* FileSystem.FileSystem;
     const size = Number((yield* fs.stat(archive)).size);
     const payload = { ...request, size };
+    // An absent recipe sends no key, so a runner that predates the key still takes the request.
+    const keys = Object.entries(payload).flatMap(([key, value]) =>
+      value === undefined ? [] : [key],
+    );
     const { client, check } = yield* runnerClient(
       RpcGroup.make(Build.Upload.rpc, Build.Chunk.rpc),
       connection,
     );
-    yield* check(Build.Upload.name, Object.keys(payload));
+    yield* check(Build.Upload.name, keys);
     yield* check(Build.Chunk.name, ["spool", "offset", "bytes"]);
 
     const sendTree = (spool: string) =>

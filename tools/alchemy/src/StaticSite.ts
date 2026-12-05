@@ -28,16 +28,20 @@ const TreePath = S.String.check(
   ),
 );
 
+/** How a site is built: the recipe (src/SiteRecipe.ts) is written from these three fields. */
+export const SiteBuild = S.Struct({
+  // The image the command runs in. No spaces or line breaks, as a service's image.
+  image: S.String.check(S.isPattern(/^\S+$/)),
+  // Run by `sh -c` at the root of the commit's tree.
+  command: S.String.check(S.isNonEmpty()),
+  // The folder the command writes, relative to the repository root. Its files are the release.
+  output: TreePath,
+});
+export type SiteBuild = typeof SiteBuild.Type;
+
 export const SiteEntry = S.Struct({
   host: HostName,
-  build: S.Struct({
-    // The image the command runs in. No spaces or line breaks, as a service's image.
-    image: S.String.check(S.isPattern(/^\S+$/)),
-    // Run by `sh -c` at the root of the commit's tree.
-    command: S.String.check(S.isNonEmpty()),
-    // The folder the command writes, relative to the repository root. Its files are the release.
-    output: TreePath,
-  }),
+  build: SiteBuild,
   // The file, relative to `output`, that a path with no file gets: a single-page app's index.
   // Without it such a path is a 404.
   spaFallback: S.optionalKey(TreePath),

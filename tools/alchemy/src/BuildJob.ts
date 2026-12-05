@@ -6,7 +6,7 @@
  * finished build. It never reads the digest from the job's output: Nomad's client garbage
  * collection may delete a finished allocation, and its logs, within seconds.
  */
-import { Config, Console, Effect, Option, Schedule, Schema as S } from "effect";
+import { Config, Console, Effect, FileSystem, Option, Schedule, Schema as S } from "effect";
 import * as Arr from "effect/Array";
 import { taskEvents } from "./BatchRun.ts";
 import { BuildStore } from "./BuildStore.ts";
@@ -33,6 +33,9 @@ const artifactSeconds = 600;
 /** A job nothing placed within this time fails, so a blocked build cannot stall the queue. */
 const placementLimit = "5 minutes";
 const buildLimit = "30 minutes";
+
+/** Where the Nomad client puts the runner's recipe, beside the tree and outside its context. */
+const recipeFile = "/local/recipe";
 
 /** The build task; its log holds the build's output. */
 const buildTask = "buildah";
@@ -68,6 +71,11 @@ export interface BuildRequest {
   readonly jobId: number;
   /** The exported tree as a tar. */
   readonly tarFile: string;
+  /**
+   * The recipe text that builds the tree (src/SiteRecipe.ts). Absent, the build reads the tree's
+   * own Dockerfile.
+   */
+  readonly recipe?: string;
   readonly memoryMaxMB: number;
 }
 
@@ -91,6 +99,8 @@ export const buildJobSpec = (input: {
   readonly repository: string;
   readonly key: string;
   readonly artifactUrl: string;
+  /** Where the recipe file is fetched from; absent, the tree's own Dockerfile builds. */
+  readonly recipeUrl?: string;
   readonly memoryMaxMB: number;
   readonly registryCaDir: string;
 }) => {
@@ -103,8 +113,9 @@ export const buildJobSpec = (input: {
   // result in the app's cache for the next build. The default pull policy (missing) would
   // never refresh a FROM tag the cache holds; newer pulls a newer one and uses the cached one
   // when the registry cannot be reached.
+  const recipe = input.recipeUrl === undefined ? "/local/tree/Dockerfile" : recipeFile;
   const script = [
-    `buildah bud --layers --pull=newer --isolation chroot --storage-driver overlay --cert-dir /run/registry-ca -f /local/tree/Dockerfile -t ${tagged} /local/tree >&2`,
+    `buildah bud --layers --pull=newer --isolation chroot --storage-driver overlay --cert-dir /run/registry-ca -f ${recipe} -t ${tagged} /local/tree >&2`,
     `buildah push --storage-driver overlay --cert-dir /run/registry-ca ${tagged} >&2`,
   ].join(" && ");
   return {
@@ -145,7 +156,19 @@ export const buildJobSpec = (input: {
             },
             // The Nomad client fetches the tree, so the task holds no credential. No Identity
             // block: the task gets no workload identity file or variable.
-            Artifacts: [{ GetterSource: input.artifactUrl, RelativeDest: "local/tree" }],
+            Artifacts: [
+              { GetterSource: input.artifactUrl, RelativeDest: "local/tree" },
+              ...(input.recipeUrl === undefined
+                ? []
+                : [
+                    // One file, not an archive: `file` mode writes it at the destination path.
+                    {
+                      GetterSource: input.recipeUrl,
+                      GetterMode: "file",
+                      RelativeDest: "local/recipe",
+                    },
+                  ]),
+            ],
           },
           {
             // The build task's bind mount needs the folder to exist, and the build task must see
@@ -179,10 +202,18 @@ export const runBuild = Effect.fn("runBuild")(function* (request: BuildRequest, 
   const store = yield* BuildStore;
   const nomad = yield* Nomad;
   const object = `${request.jobId}-${request.key}.tar`;
-  const nomadJob = `build-${request.jobId}`;
+  const recipeObject = `${request.jobId}-${request.key}.recipe`;
+  // A release that builds an app image and a site image runs two builds in one runner job, one
+  // after the other; Nomad's purge of the first job may not have removed its allocations yet,
+  // so the second needs its own job name.
+  const nomadJob = `build-${request.jobId}${request.recipe === undefined ? "" : "-site"}`;
 
   yield* store.put(object, request.tarFile);
   yield* Effect.gen(function* () {
+    const recipeUrl = yield* Option.match(Option.fromNullishOr(request.recipe), {
+      onNone: () => Effect.succeed(undefined),
+      onSome: (recipe) => putRecipe(recipeObject, recipe),
+    });
     const artifactUrl = yield* store.getUrl(object, artifactSeconds);
     yield* nomad.registerBatch(
       buildJobSpec({
@@ -190,6 +221,7 @@ export const runBuild = Effect.fn("runBuild")(function* (request: BuildRequest, 
         repository: request.repository,
         key: request.key,
         artifactUrl,
+        recipeUrl,
         memoryMaxMB: request.memoryMaxMB,
         registryCaDir: site.registryCaDir,
       }),
@@ -204,6 +236,9 @@ export const runBuild = Effect.fn("runBuild")(function* (request: BuildRequest, 
         [
           nomad.stop(nomadJob).pipe(Effect.catch(report("stop Nomad job"))),
           store.remove(object).pipe(Effect.catch(report("delete tree"))),
+          ...(request.recipe === undefined
+            ? []
+            : [store.remove(recipeObject).pipe(Effect.catch(report("delete recipe")))]),
         ],
         { discard: true },
       ),
@@ -212,6 +247,16 @@ export const runBuild = Effect.fn("runBuild")(function* (request: BuildRequest, 
 
   yield* recordBuilt(request);
 });
+
+/** Upload `recipe` as `object` and return the URL the Nomad client fetches it from. */
+const putRecipe = Effect.fn("putRecipe")(function* (object: string, recipe: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const store = yield* BuildStore;
+  const file = `${yield* fs.makeTempDirectoryScoped()}/recipe`;
+  yield* fs.writeFileString(file, recipe);
+  yield* store.put(object, file);
+  return yield* store.getUrl(object, artifactSeconds);
+}, Effect.scoped);
 
 /**
  * The refusals that need no Nomad: an image key that is not a tree hash, a repository outside
