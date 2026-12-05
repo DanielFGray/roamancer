@@ -10,7 +10,6 @@ import { planOrDeploy, runAlchemy, stageArgv } from "./Deploy.ts";
 import { Deployments } from "./Deployments.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import * as Mirror from "./Mirror.ts";
-import { readPlacement } from "./Placement.ts";
 import { OpenBao } from "./OpenBao.ts";
 import * as Operation from "./Operation.ts";
 import { production as paths } from "./queue/Paths.ts";
@@ -50,10 +49,6 @@ export const ReconcileStage = Operation.job("reconcile", {
         retry,
         repositories: paths.repositories,
         site: yield* siteFromEnv,
-        placement: readPlacement().pipe(
-          Effect.provide(services),
-          Effect.mapError((error) => ({ message: error.message })),
-        ),
         // An absent, expired or revoked token all read as "run ops login".
         tokenValid: bao.checkToken().pipe(
           Effect.exit,

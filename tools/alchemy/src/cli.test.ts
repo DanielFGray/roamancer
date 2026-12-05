@@ -2,7 +2,17 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, FileSystem, Layer, Option, Redacted, Schema as S, Sink, Stream } from "effect";
+import {
+  ConfigProvider,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Redacted,
+  Schema as S,
+  Sink,
+  Stream,
+} from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { loadNomadEnvironment, parseEnvFile } from "./NomadEnv.ts";
@@ -15,7 +25,8 @@ import { Nomad, NomadError } from "./Nomad.ts";
 import { reservedMemorySetting } from "./Cartridge.ts";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import { PostgresSetting, dataVolume } from "./PostgresMajor.ts";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { Registry } from "./Registry.ts";
 import { emptySite } from "./testing/emptySite.ts";
 import { unusedNomad } from "./testing/unused.ts";
 import { LoginRequired } from "./queue/Errors.ts";
@@ -138,6 +149,76 @@ describe("mapQueuedFailure", () => {
 
   it("asks for a login only when the token check failed", async () => {
     assert.equal((await failure(new LoginRequired()))._tag, "LoginRequired");
+  });
+});
+
+const siteCartridge = (release?: string) =>
+  JSON.stringify({
+    ...JSON.parse(tinyCartridge),
+    services: [],
+    site: {
+      host: "tiny.example.com",
+      build: { image: "node:22", command: "npm run build", output: "dist" },
+      ...(release === undefined ? {} : { release }),
+    },
+  });
+const siteRelease = `registry.cluster:5000/tiny/site@sha256:${"b".repeat(64)}`;
+
+describe("planOrDeploy of a site", () => {
+  const deployWith = (options: {
+    readonly placement?: "cloudflare" | "ingress";
+    readonly stage?: string;
+    readonly cartridge?: string;
+  }) =>
+    record({
+      program: (env) => planOrDeploy("deploy", options.stage ?? "tiny", env),
+      // The recorded cartridge a rollback replays: no ORIGIN, so no deployment record is written.
+      env: {},
+      placement: options.placement,
+      cartridge: options.cartridge ?? siteCartridge(siteRelease),
+    });
+
+  it("unpacks the pinned release for a site placed on Cloudflare and hands the folder to the run", async () => {
+    const { fetched, siteAssets, error } = await deployWith({ placement: "cloudflare" });
+    assert.equal(error, undefined);
+    assert.equal(fetched.length, 1);
+    assert.deepEqual(
+      { repository: fetched[0].repository, digest: fetched[0].digest },
+      { repository: "registry.cluster:5000/tiny/site", digest: `sha256:${"b".repeat(64)}` },
+    );
+    assert.deepEqual(siteAssets, [{ folder: fetched[0].into, existed: true }]);
+    assert.equal(existsSync(fetched[0].into), false, "the folder goes with the run");
+  });
+
+  it("unpacks nothing for a site placed on ingress", async () => {
+    const { fetched, siteAssets, error } = await deployWith({ placement: "ingress" });
+    assert.equal(error, undefined);
+    assert.deepEqual(fetched, []);
+    assert.deepEqual(siteAssets, [{ folder: undefined, existed: false }]);
+  });
+
+  it("unpacks nothing for a staged copy, whatever the placement", async () => {
+    const { fetched, error } = await record({
+      program: (env) => planOrDeploy("deploy", "tiny-staged", env),
+      env: { STAGED_IMAGE: "unused" },
+      placement: "cloudflare",
+      cartridge: siteCartridge(siteRelease),
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(fetched, []);
+  });
+
+  it("refuses a Cloudflare site whose cartridge names no release, before any run", async () => {
+    const { fetched, log, error } = await deployWith({
+      placement: "cloudflare",
+      cartridge: siteCartridge(),
+    });
+    assert.deepEqual(fetched, []);
+    assert.deepEqual(log, []);
+    assert.match(
+      String((error as { message?: unknown } | undefined)?.message),
+      /names no site release/,
+    );
   });
 });
 
@@ -284,8 +365,11 @@ const record = (options: {
     | FileSystem.FileSystem
     | HttpClient.HttpClient
     | Nomad
+    | Registry
   >;
   readonly env: Record<string, string>;
+  /** Where the site folder's placement.json puts the app's site; no site folder content when absent. */
+  readonly placement?: "cloudflare" | "ingress";
   readonly cartridge?: string;
   readonly alchemyExit?: number;
   /** The host volume the deployed Postgres job mounts; none when the job does not exist. */
@@ -297,6 +381,10 @@ const record = (options: {
     const log: Array<string> = [];
     // The reservations each Alchemy run was sent.
     const reserved: Array<unknown> = [];
+    // The site folder each Alchemy run was sent, and whether it existed while the run lasted.
+    const siteAssets: Array<{ folder: string | undefined; existed: boolean }> = [];
+    // The site releases the registry was asked to unpack.
+    const fetched: Array<{ repository: string; digest: string; into: string }> = [];
     const fs = yield* FileSystem.FileSystem;
     const env = { ...options.env };
     if (options.cartridge !== undefined) {
@@ -322,6 +410,9 @@ const record = (options: {
         log.push(major === undefined ? line : `${line} (POSTGRES_MAJOR=${major})`);
         if (ChildProcess.isStandardCommand(command)) {
           reserved.push(command.options.env?.[reservedMemorySetting]);
+          const sent = command.options.env?.["SITE_ASSETS"];
+          const folder = typeof sent === "string" ? sent : undefined;
+          siteAssets.push({ folder, existed: folder !== undefined && existsSync(folder) });
         }
         return Effect.succeed(handle(options.alchemyExit ?? 0));
       }),
@@ -403,13 +494,37 @@ const record = (options: {
           ),
       }),
     );
+    const registry = Layer.succeed(
+      Registry,
+      Registry.of({
+        digest: () => Effect.succeed(Option.none()),
+        fetchSite: (repository, digest, into) =>
+          Effect.sync(() => void fetched.push({ repository, digest, into })),
+      }),
+    );
+    const siteFolder = yield* fs.makeTempDirectoryScoped();
+    yield* fs.writeFileString(
+      `${siteFolder}/placement.json`,
+      JSON.stringify({
+        sites: options.placement === undefined ? {} : { tiny: options.placement },
+        proxyCache: {},
+      }),
+    );
     const error = yield* options.program(env).pipe(
       Effect.as(Option.none()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
-      Effect.provide(Layer.mergeAll(spawner, deployments, openbao, nomad, FetchHttpClient.layer)),
-      Effect.provide(emptySite),
+      Effect.provide(
+        Layer.mergeAll(spawner, deployments, openbao, nomad, registry, FetchHttpClient.layer),
+      ),
+      Effect.provide(
+        options.placement === undefined
+          ? emptySite
+          : ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord({ OPS_SITE: siteFolder }), {
+              asPrimary: true,
+            }),
+      ),
     );
-    return { log, reserved, error: Option.getOrUndefined(error) };
+    return { log, reserved, siteAssets, fetched, error: Option.getOrUndefined(error) };
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
 
 /** A registered job whose server task reserves `heldMB` and may grow to twice that. */

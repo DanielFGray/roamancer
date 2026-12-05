@@ -28,6 +28,9 @@ const TreePath = S.String.check(
   ),
 );
 
+/** An image pinned by digest. */
+const ImageReference = S.String.check(S.isPattern(/^[^\s@]+@sha256:[0-9a-f]{64}$/));
+
 /** How a site is built: the recipe (src/SiteRecipe.ts) is written from these three fields. */
 export const SiteBuild = S.Struct({
   // The image the command runs in. No spaces or line breaks, as a service's image.
@@ -45,5 +48,10 @@ export const SiteEntry = S.Struct({
   // The file, relative to `output`, that a path with no file gets: a single-page app's index.
   // Without it such a path is a 404.
   spaFallback: S.optionalKey(TreePath),
+  // The site image of the release, `<registry>/<app>/site@sha256:...`. Reconcile writes it into the
+  // host's pinned copy of the cartridge, as it does a service's `image`, so a recorded deployment
+  // names the files it served and a rollback replays them. A repository's own value is
+  // overwritten, and a deploy refuses a cartridge without one.
+  release: S.optionalKey(ImageReference),
 });
 export type SiteEntry = typeof SiteEntry.Type;

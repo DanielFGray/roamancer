@@ -20,10 +20,7 @@ import { JobCommandError } from "./queue/Run.ts";
 import type { Reconcile as ReconcileState } from "./queue/Store.ts";
 import { Store as StoreService } from "./queue/Store.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
-import type { Placement } from "./Placement.ts";
 import { releaseImages, type ReleaseImage } from "./ReleaseImage.ts";
-import { Registry } from "./Registry.ts";
-import * as SiteWorker from "./SiteWorker.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
 
 /** A branch reconcile watches, and the stage its head deploys to. */
@@ -114,8 +111,6 @@ export interface ReconcileDeps {
   /** The folder of the apps' repositories in Forgejo's volume (queue/Paths.ts `repositoryOf`). */
   readonly repositories: string;
   readonly site: BuildSite;
-  /** Where each site runs (Placement.ts `readPlacement`); read only for a live release with a site. */
-  readonly placement: Effect.Effect<Placement, { readonly message: string }>;
   /** Whether the job holds a token OpenBao accepts. */
   readonly tokenValid: Effect.Effect<boolean>;
   /** Whether `app` has a recorded live release (Deployments.ts `latest`). */
@@ -452,7 +447,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   const images = yield* releaseImages(cartridge, Effect.succeed(deps.site.registry)).pipe(
     Effect.mapError((error) => new JobCommandError({ message: error.message })),
   );
-  const ensureDigest = (image: ReleaseImage) => {
+  const ensure = (image: ReleaseImage) => {
     const find = store.findImage({ repository: image.repository, key: head.tree });
     return Effect.flatMap(find, (known) =>
       Option.match(known, {
@@ -481,22 +476,14 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
             ),
           ),
       }),
-    );
+    ).pipe(Effect.map((digest) => `${image.repository}@${digest}`));
   };
-  const ensure = (image: ReleaseImage) =>
-    Effect.map(ensureDigest(image), (digest) => `${image.repository}@${digest}`);
   // The services run the service image; a backend reads the site image from the registry.
   const pinned = yield* Effect.forEach(Option.toArray(images.service), ensure).pipe(
     Effect.map(Arr.head),
   );
-  const builtSites = yield* Effect.forEach(Option.toArray(images.site), (image) =>
-    Effect.map(ensureDigest(image), (digest) => ({ repository: image.repository, digest })),
-  );
-  const siteImages = builtSites.map(({ repository, digest }) => `${repository}@${digest}`);
+  const siteImages = yield* Effect.forEach(Option.toArray(images.site), ensure);
   const released = [...Option.toArray(pinned), ...siteImages].join(", ");
-  const siteAssets = target.live
-    ? yield* unpackCloudflareSite(cartridge, Arr.head(builtSites), `${work}/site`, deps)
-    : Option.none<string>();
 
   const reserved = yield* Effect.forEach(cartridge.services, (service) => {
     const job = target.live ? service.name : `${service.name}${Cartridge.stagedSuffix}`;
@@ -510,7 +497,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   const pinnedFile = `${work}/cartridge.pinned.json`;
   yield* fs.writeFileString(
     pinnedFile,
-    yield* pinCartridge(cartridge, pinned, new Map(reserved)).pipe(
+    yield* pinCartridge(cartridge, pinned, Arr.head(siteImages), new Map(reserved)).pipe(
       Effect.mapError(
         (cause) =>
           new JobCommandError({ message: `could not pin the cartridge: ${cause.message}` }),
@@ -523,10 +510,6 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
         ORIGIN: yield* rootCommit(source, head.commit),
         REVISION: head.commit,
         SIGNOFF: String(signoffId),
-        // The folder lives in `work`, so it outlasts the plan and the deploy that both read it.
-        ...Object.fromEntries(
-          Option.toArray(Option.map(siteAssets, (folder) => [SiteWorker.assetsSetting, folder])),
-        ),
       }
     : Object.fromEntries([
         ["CARTRIDGE_FILE", pinnedFile],
@@ -542,29 +525,6 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
 });
 
 /**
- * Unpack the release's site into `folder` when its site is placed on Cloudflare, where a Worker
- * serves the files; the registry is read once here, not by each Alchemy run. A site placed on
- * ingress, or a cartridge without a site, unpacks nothing.
- */
-const unpackCloudflareSite = Effect.fn("Reconcile.unpackCloudflareSite")(function* (
-  cartridge: Cartridge.Cartridge,
-  site: Option.Option<{ readonly repository: string; readonly digest: string }>,
-  folder: string,
-  deps: ReconcileDeps,
-) {
-  if (Option.isNone(site) || cartridge.site === undefined) return Option.none<string>();
-  const placement = yield* deps.placement.pipe(
-    Effect.mapError((error) => new JobCommandError({ message: error.message })),
-  );
-  if (!SiteWorker.placedOnCloudflare(placement, cartridge)) return Option.none<string>();
-  const registry = yield* Registry;
-  yield* registry
-    .fetchSite(site.value.repository, site.value.digest, folder)
-    .pipe(Effect.mapError((error) => new JobCommandError({ message: error.message })));
-  return Option.some(folder);
-});
-
-/**
  * The host's copy of a release's cartridge, as JSON: every service runs `pinned` (none for a
  * cartridge without services) and reserves what `reserved` gives for it. The app's repository names its image without a digest and sets
  * no reservation; the plan and the deploy both read this copy, and the live stage records it.
@@ -572,6 +532,7 @@ const unpackCloudflareSite = Effect.fn("Reconcile.unpackCloudflareSite")(functio
 const pinCartridge = (
   cartridge: Cartridge.Cartridge,
   pinned: Option.Option<string>,
+  siteRelease: Option.Option<string>,
   reserved: ReadonlyMap<string, MemoryReservation.Reservation>,
 ) =>
   Effect.gen(function* () {
@@ -596,6 +557,14 @@ const pinCartridge = (
     return yield* S.encodeEffect(S.fromJsonString(Cartridge.AppCartridge))({
       ...cartridge,
       services,
+      // The site image the deploy unpacks, when its placement needs the files on the host.
+      ...Option.match(
+        Option.all({ site: Option.fromNullishOr(cartridge.site), release: siteRelease }),
+        {
+          onNone: () => ({}),
+          onSome: ({ site, release }) => ({ site: { ...site, release } }),
+        },
+      ),
     });
   });
 
