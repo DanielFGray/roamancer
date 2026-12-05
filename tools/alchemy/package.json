@@ -23,6 +23,7 @@
     "@redis/client": "^5.12.1",
     "alchemy": "2.0.0-beta.87",
     "effect": "4.1.4",
+    "modern-tar": "0.8.6",
     "pg": "8.23.1"
   },
   "devDependencies": {

@@ -307,6 +307,7 @@ const build = async (options: {
         asked.push({ repository, tag });
         return options.registryHas === false ? Option.none() : Option.some(digest);
       }),
+    fetchSite: () => Effect.void,
   } as Context.Service.Shape<typeof Registry>;
   const queue = {
     recordImage: (image: { repository: string; key: string; digest: string }) =>
