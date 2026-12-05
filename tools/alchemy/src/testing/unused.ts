@@ -83,7 +83,13 @@ export const unusedJobServices = Layer.mergeAll(
       remove: unused("BuildStore", "remove"),
     }),
   ),
-  Layer.succeed(Registry, Registry.of({ digest: unused("Registry", "digest") })),
+  Layer.succeed(
+    Registry,
+    Registry.of({
+      digest: unused("Registry", "digest"),
+      fetchSite: unused("Registry", "fetchSite"),
+    }),
+  ),
   Layer.succeed(
     Deployments,
     Deployments.of({

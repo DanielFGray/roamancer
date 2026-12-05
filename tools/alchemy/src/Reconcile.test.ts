@@ -207,7 +207,10 @@ const harness = () => {
     getUrl: (object) => Effect.succeed(`http://garage/${object}`),
     remove: () => Effect.void,
   });
-  const registry = Registry.of({ digest: () => Effect.succeed(knobs.registryDigest) });
+  const registry = Registry.of({
+    digest: () => Effect.succeed(knobs.registryDigest),
+    fetchSite: () => Effect.void,
+  });
 
   const deps = (patch: Partial<ReconcileDeps> = {}): ReconcileDeps => ({
     jobId: 11,
