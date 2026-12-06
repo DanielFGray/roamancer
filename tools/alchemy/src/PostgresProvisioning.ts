@@ -50,9 +50,35 @@ export type PostgresDatabaseDeclaration = {
   readonly logins: ReadonlyArray<PostgresLoginDeclaration>;
 };
 
+/**
+ * Opens an admin SqlClient for one database. The layer must lend more than one
+ * session at a time: the advisory lock reserves a session, and later steps query
+ * the pool while it is held. `PgClient.layer` does this; `PgClient.makeClient`
+ * leases one session and would deadlock.
+ */
 export type PostgresAdminLayer<E = never, R = never> = (
   database: string,
 ) => Layer.Layer<SqlClient.SqlClient, E, R>;
+
+/**
+ * Makes an admin-layer factory return one layer object per database name.
+ * Effect memoizes a layer by object identity within one build, and a nested
+ * build reuses only an object the outer build already built, so a run that
+ * provides `adminLayer("postgres")` around several steps shares one pool only
+ * when every call returns that same object.
+ */
+export const memoizeAdminLayer = <E, R>(
+  adminLayer: PostgresAdminLayer<E, R>,
+): PostgresAdminLayer<E, R> => {
+  const layers = new Map<string, Layer.Layer<SqlClient.SqlClient, E, R>>();
+  return (database) => {
+    const existing = layers.get(database);
+    if (existing !== undefined) return existing;
+    const layer = adminLayer(database);
+    layers.set(database, layer);
+    return layer;
+  };
+};
 
 /**
  * One place for LOGIN / NOINHERIT and the session-role statement. OpenBao builds
@@ -87,23 +113,25 @@ export const provisionPostgresDatabase = <E, R>(
 > =>
   Effect.scoped(
     Effect.gen(function* () {
-      const lockPool = yield* Layer.build(adminLayer("postgres"));
-      yield* lockDatabase(declaration.name).pipe(Effect.provideContext(lockPool));
+      // One pool for every cluster step, with the lock on a connection it reserves.
+      const adminPool = yield* Layer.build(adminLayer("postgres"));
+      yield* lockDatabase(declaration.name).pipe(Effect.provideContext(adminPool));
       yield* ensureDatabaseRoles({
         name: declaration.name,
         ownerRole: declaration.ownerRole,
         visitorRole: declaration.visitorRole,
-      }).pipe(Effect.provide(adminLayer("postgres")));
+      }).pipe(Effect.provideContext(adminPool));
       const created = yield* createDatabase({
         name: declaration.name,
         ownerRole: declaration.ownerRole,
-      }).pipe(Effect.provide(adminLayer("postgres")));
+      }).pipe(Effect.provideContext(adminPool));
+      // Extensions connect to the database they extend, not to `postgres`.
       yield* ensureExtensions({
         database: declaration.name,
         ownerRole: declaration.ownerRole,
         extensions: declaration.extensions,
       }).pipe(Effect.provide(adminLayer(declaration.name)));
-      yield* ensureLoginRoles(declaration).pipe(Effect.provide(adminLayer("postgres")));
+      yield* ensureLoginRoles(declaration).pipe(Effect.provideContext(adminPool));
       return { created };
     }),
   );

@@ -26,6 +26,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { postgresLoginRole } from "../Cartridge.ts";
 import { postgresRoles } from "../PostgresDatabase.ts";
 import {
+  memoizeAdminLayer,
   type PostgresAdminLayer,
   type PostgresDatabaseDeclaration,
   provisionPostgresDatabase,
@@ -85,12 +86,15 @@ export const runDevDbAction = <E, R>(
   request: DevDbRequest,
   action: DevDbAction,
   adminLayer: PostgresAdminLayer<E, R>,
-) =>
-  Match.value(action).pipe(
+) => {
+  // The outer provide builds the pool once; every nested build of the same
+  // memoized layer object reuses it, for every database the run provisions.
+  const layers = memoizeAdminLayer(adminLayer);
+  return Match.value(action).pipe(
     Match.tagsExhaustive({
       Up: () =>
-        provisionAll(request, databaseDeclarations(request), adminLayer).pipe(
-          Effect.andThen(reportUndeclared(request).pipe(Effect.provide(adminLayer("postgres")))),
+        provisionAll(request, databaseDeclarations(request), layers).pipe(
+          Effect.andThen(reportUndeclared(request)),
         ),
       Reset: ({ database }) =>
         Option.match(declarationsForDatabase(request, database), {
@@ -98,12 +102,14 @@ export const runDevDbAction = <E, R>(
             Effect.fail(new DevDbUnknownDatabase({ database, owned: ownedDatabases(request) })),
           onSome: (declarations) =>
             Effect.forEach(declarations, (declaration) =>
-              dropDatabase(request, declaration.name).pipe(Effect.provide(adminLayer("postgres"))),
-            ).pipe(Effect.andThen(provisionAll(request, declarations, adminLayer))),
+              dropDatabase(request, declaration.name),
+            ).pipe(Effect.andThen(provisionAll(request, declarations, layers))),
         }),
-      List: () => listDatabases(request).pipe(Effect.provide(adminLayer("postgres"))),
+      List: () => listDatabases(request),
     }),
+    Effect.provide(layers("postgres")),
   );
+};
 
 /** One action on every app's marked dev databases, through `adminLayer`. */
 export const runDevDbClusterAction = <E, R>(
@@ -124,12 +130,11 @@ const provisionAll = Effect.fn("devdb.provisionAll")(function* <E, R>(
 ) {
   yield* Effect.forEach(declarations, (declaration) =>
     claim(request, declaration.name).pipe(
-      Effect.provide(adminLayer("postgres")),
       Effect.andThen(provisionPostgresDatabase(declaration, adminLayer)),
-      Effect.andThen(mark(request, declaration.name).pipe(Effect.provide(adminLayer("postgres")))),
+      Effect.andThen(mark(request, declaration.name)),
     ),
   );
-  yield* fenceLogins(request).pipe(Effect.provide(adminLayer("postgres")));
+  yield* fenceLogins(request);
   const names = declarations.map((declaration) => declaration.name);
   yield* Console.log("provisioned:");
   yield* Effect.forEach(
