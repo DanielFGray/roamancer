@@ -50,6 +50,12 @@ export type PostgresDatabaseDeclaration = {
   readonly logins: ReadonlyArray<PostgresLoginDeclaration>;
 };
 
+/**
+ * Opens an admin SqlClient for one database. The layer must lend more than one
+ * session at a time: the advisory lock reserves a session, and later steps query
+ * the pool while it is held. `PgClient.layer` does this; `PgClient.makeClient`
+ * leases one session and would deadlock.
+ */
 export type PostgresAdminLayer<E = never, R = never> = (
   database: string,
 ) => Layer.Layer<SqlClient.SqlClient, E, R>;
