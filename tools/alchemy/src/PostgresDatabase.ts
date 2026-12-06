@@ -625,39 +625,48 @@ export const PostgresDatabaseProvider = () =>
             // adopted from a restore, must drop too, and no live database can hold the
             // `staged` segment.
             namesInstance("staged", olds.name)
-              ? Effect.gen(function* () {
-                  const { adminLayer } = yield* adminConnection({ props: olds, openBao, nomad });
-                  const sql = adminLayer("postgres");
-                  yield* dropDatabase(olds.name).pipe(
-                    Effect.provide(sql),
-                    Effect.catchTag("SqlError", () =>
-                      Effect.fail(
-                        new PostgresDatabaseError({
-                          operation: "connect to PostgreSQL",
-                          target: olds.server,
-                        }),
-                      ),
-                    ),
-                  );
-                  yield* Effect.forEach(
-                    [olds.ownerRole, olds.visitorRole],
-                    (role) =>
-                      Effect.gen(function* () {
-                        const client = yield* SqlClient.SqlClient;
-                        yield* client`DROP ROLE IF EXISTS ${client(role)}`.pipe(
-                          Effect.asVoid,
-                          Effect.mapError(
-                            () =>
-                              new PostgresDatabaseError({
-                                operation: "drop database role",
-                                target: role,
-                              }),
-                          ),
-                        );
-                      }).pipe(Effect.provide(sql)),
-                    { discard: true },
-                  );
-                })
+              ? Effect.scoped(
+                  Effect.gen(function* () {
+                    const { adminLayer } = yield* adminConnection({ props: olds, openBao, nomad });
+                    const connectError = () =>
+                      new PostgresDatabaseError({
+                        operation: "connect to PostgreSQL",
+                        target: olds.server,
+                      });
+                    const adminPool = yield* Layer.build(adminLayer("postgres")).pipe(
+                      Effect.catchTag("SqlError", () => Effect.fail(connectError())),
+                    );
+                    // A pooled layer connects on the first query. Probe before the steps
+                    // that map their own errors, so a server that does not answer still
+                    // reports a connection failure rather than the first query's failure.
+                    yield* Effect.gen(function* () {
+                      const client = yield* SqlClient.SqlClient;
+                      yield* client`SELECT 1`;
+                    }).pipe(
+                      Effect.provideContext(adminPool),
+                      Effect.catchTag("SqlError", () => Effect.fail(connectError())),
+                    );
+                    yield* dropDatabase(olds.name).pipe(Effect.provideContext(adminPool));
+                    yield* Effect.forEach(
+                      [olds.ownerRole, olds.visitorRole],
+                      (role) =>
+                        Effect.gen(function* () {
+                          const client = yield* SqlClient.SqlClient;
+                          yield* client`DROP ROLE IF EXISTS ${client(role)}`.pipe(
+                            Effect.asVoid,
+                            Effect.mapError(
+                              () =>
+                                new PostgresDatabaseError({
+                                  operation: "drop database role",
+                                  target: role,
+                                }),
+                            ),
+                          );
+                        }).pipe(Effect.provideContext(adminPool)),
+                      { discard: true },
+                    );
+                  }),
+                )
               : Effect.void,
           );
         }),

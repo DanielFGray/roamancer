@@ -1,14 +1,15 @@
 import { describe, it, before, after } from "node:test";
 import * as assert from "node:assert/strict";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
-  lockDatabase,
   loginRolePolicy,
   provisionPostgresDatabase,
   publicCanConnect,
@@ -177,32 +178,55 @@ describe("provisionPostgresDatabase", () => {
     assert.equal(counted.builds.get("pool_count_db"), 1, "one pool for the target database");
   });
 
-  it("holds the advisory lock on its own connection while the pool serves queries", async () => {
-    const name = "pool_lock_probe";
-    const layer = adminLayer("postgres");
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const pool = yield* Layer.build(layer);
-          yield* lockDatabase(name).pipe(Effect.provideContext(pool));
-          const served = yield* Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            const rows = yield* sql<{ readonly one: number }>`SELECT 1 AS one`;
-            return rows[0]?.one;
-          }).pipe(Effect.provideContext(pool));
-          // A second connection cannot take the lock the first one holds.
-          const lockedElsewhere = yield* Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            const rows = yield* sql<{ readonly locked: boolean }>`
-              SELECT NOT pg_try_advisory_lock(hashtextextended(${`alchemy:${name}`}, 0)) AS locked
-            `;
-            return rows[0]?.locked;
-          }).pipe(Effect.provide(adminLayer("postgres")));
-          return { served, lockedElsewhere };
-        }),
-      ),
+  it("waits for another session's advisory lock, then provisions when it is released", async () => {
+    const name = "pool_lock_wait_db";
+    // A single session, so the lock and the unlock run on the same connection.
+    const lockHolder = PgClient.layerFrom(
+      PgClient.makeClient({
+        host: "127.0.0.1",
+        port: PORT,
+        database: "postgres",
+        username: "postgres",
+        password: Redacted.make(PASSWORD),
+        applicationName: "alchemy-postgres-provisioning-test",
+      }),
     );
-    assert.deepEqual(result, { served: 1, lockedElsewhere: true });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const acquired = yield* Deferred.make<void>();
+        const released = yield* Deferred.make<void>();
+        const holder = yield* Effect.forkChild(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql`SELECT pg_advisory_lock(hashtextextended(${`alchemy:${name}`}, 0))`;
+              yield* Deferred.succeed(acquired, void 0);
+              yield* Deferred.await(released);
+              yield* sql`SELECT pg_advisory_unlock(hashtextextended(${`alchemy:${name}`}, 0))`;
+            }).pipe(Effect.provide(lockHolder)),
+          ),
+        );
+        yield* Deferred.await(acquired);
+        const provisioning = yield* Effect.forkChild(
+          provisionPostgresDatabase(
+            declaration({
+              name,
+              ownerRole: `${name}_owner`,
+              visitorRole: `${name}_visitor`,
+              logins: [],
+            }),
+            adminLayer,
+          ),
+        );
+        const early = yield* Fiber.await(provisioning).pipe(Effect.timeoutOption("300 millis"));
+        assert.equal(Option.isNone(early), true, "provisioning waits while the lock is held");
+        yield* Deferred.succeed(released, void 0);
+        const provisioned = yield* Fiber.join(provisioning);
+        yield* Fiber.join(holder);
+        return provisioned;
+      }),
+    );
+    assert.equal(result.created, true);
   });
 
   it("makes the cluster match the declaration, and a repeat run is a no-op", async () => {
