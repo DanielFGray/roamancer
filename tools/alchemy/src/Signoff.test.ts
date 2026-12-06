@@ -809,6 +809,7 @@ const handle = (code: number, stdout: string, all = stdout) =>
   Spawner.makeHandle({
     pid: Spawner.ProcessId(1),
     exitCode: Effect.succeed(Spawner.ExitCode(code)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: Spawner.ExitCode(code) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,

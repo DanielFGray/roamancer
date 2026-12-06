@@ -832,6 +832,7 @@ const journalSpawner = (log: Array<string>) =>
         Spawner.makeHandle({
           pid: Spawner.ProcessId(1),
           exitCode: Effect.succeed(Spawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: Spawner.ExitCode(0) }),
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           stdin: Sink.drain,
