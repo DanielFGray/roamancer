@@ -20,7 +20,7 @@ export const serve = Effect.gen(function* () {
   return yield* Layer.launch(
     RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
       Layer.provide(Layer.mergeAll(listingLayer(served), ...served.map(({ serve }) => serve))),
-      Layer.provide(RpcServer.layerProtocolStdio),
+      Layer.provide(RpcServer.layerProtocolStdio()),
       Layer.provide(serialization),
     ),
   );

@@ -185,11 +185,15 @@ const stdioServer = Effect.fnUntraced(function* (
   // The stdio protocol interrupts the fiber that built it when the client ends, as a stdio
   // server process exits; its own fiber keeps that from reaching the caller.
   yield* Layer.launch(
-    server.pipe(Layer.provide(RpcServer.layerProtocolStdio), Layer.provide([stdio, serialization])),
+    server.pipe(
+      Layer.provide(RpcServer.layerProtocolStdio()),
+      Layer.provide([stdio, serialization]),
+    ),
   ).pipe(Effect.forkScoped);
   return Spawner.makeHandle({
     pid: Spawner.ProcessId(1),
     exitCode: Effect.succeed(Spawner.ExitCode(0)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: Spawner.ExitCode(0) }),
     isRunning: Effect.succeed(true),
     kill: () => Effect.void,
     stdin: Sink.forEach((chunk: Uint8Array) => Queue.offer(toServer, chunk)).pipe(
