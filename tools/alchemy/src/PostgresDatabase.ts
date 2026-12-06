@@ -393,16 +393,14 @@ export const adminConnection = Effect.fn("PostgresDatabase.adminConnection")(fun
     input.props.adminCredential.key,
   );
   const adminLayer = (database: string) =>
-    PgClient.layerFrom(
-      PgClient.makeClient({
-        host: location.Address,
-        port: location.Port,
-        database,
-        username: input.props.adminUsername,
-        password,
-        applicationName: "alchemy-postgres-provider",
-      }),
-    );
+    PgClient.layer({
+      host: location.Address,
+      port: location.Port,
+      database,
+      username: input.props.adminUsername,
+      password,
+      applicationName: "alchemy-postgres-provider",
+    });
   return { location, password, adminLayer };
 });
 
@@ -454,22 +452,22 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
     onSome: (source) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const lockPool = yield* Layer.build(adminLayer("postgres"));
+          const adminPool = yield* Layer.build(adminLayer("postgres")).pipe(catchProvision);
           yield* lockDatabase(input.news.name).pipe(
-            Effect.provideContext(lockPool),
+            Effect.provideContext(adminPool),
             catchProvision,
           );
           yield* ensureDatabaseRoles({
             name: input.news.name,
             ownerRole: input.news.ownerRole,
             visitorRole: input.news.visitorRole,
-          }).pipe(Effect.provide(adminLayer("postgres")), catchProvision);
+          }).pipe(Effect.provideContext(adminPool), catchProvision);
 
           const target = input.news.name;
           const ownerRole = input.news.ownerRole;
 
           const owner = yield* readDatabaseOwner(target).pipe(
-            Effect.provide(adminLayer("postgres")),
+            Effect.provideContext(adminPool),
             catchProvision,
           );
           if (Option.isSome(owner)) {
@@ -485,26 +483,17 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
               ownerRole,
               extensions: input.news.extensions,
             }).pipe(Effect.provide(adminLayer(target)), catchProvision);
-            yield* limitConnect(target).pipe(
-              Effect.provide(adminLayer("postgres")),
-              catchProvision,
-            );
+            yield* limitConnect(target).pipe(Effect.provideContext(adminPool), catchProvision);
             return;
           }
           // The copy is built under a temporary name and renamed into place only once it has
           // committed. A leftover temporary database from an earlier failure is dropped first.
-          const into = yield* copyDatabaseName(target).pipe(
-            Effect.provide(adminLayer("postgres")),
-            Effect.catchTag("SqlError", connectError),
-          );
-          const dropInto = dropDatabase(into).pipe(
-            Effect.provide(adminLayer("postgres")),
-            Effect.catchTag("SqlError", connectError),
-          );
+          const into = yield* copyDatabaseName(target).pipe(Effect.provideContext(adminPool));
+          const dropInto = dropDatabase(into).pipe(Effect.provideContext(adminPool));
           yield* Effect.gen(function* () {
             yield* dropInto;
             yield* createDatabase({ name: into, ownerRole }).pipe(
-              Effect.provide(adminLayer("postgres")),
+              Effect.provideContext(adminPool),
               catchProvision,
             );
             yield* ensureExtensions({
@@ -520,10 +509,7 @@ const reconcile = Effect.fn("PostgresDatabase.reconcile")(function* (input: {
               admin: input.news.adminUsername,
               password,
             });
-            yield* renameDatabase(into, target).pipe(
-              Effect.provide(adminLayer("postgres")),
-              Effect.catchTag("SqlError", connectError),
-            );
+            yield* renameDatabase(into, target).pipe(Effect.provideContext(adminPool));
           }).pipe(
             Effect.onError(() =>
               dropInto.pipe(

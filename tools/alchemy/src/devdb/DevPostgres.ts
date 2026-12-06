@@ -104,16 +104,14 @@ export const ensureDevPostgres = Effect.fn("devdb.ensureDevPostgres")(function* 
 const adminLayer =
   (port: number, password: Redacted.Redacted<string>): PostgresAdminLayer<SqlError> =>
   (database) =>
-    PgClient.layerFrom(
-      PgClient.makeClient({
-        host: devPostgresHost,
-        port,
-        database,
-        username: adminRole,
-        password,
-        applicationName: "ops-dev-db",
-      }),
-    );
+    PgClient.layer({
+      host: devPostgresHost,
+      port,
+      database,
+      username: adminRole,
+      password,
+      applicationName: "ops-dev-db",
+    });
 
 /**
  * Stops another dev cluster that publishes this cluster's port, such as the cluster of the

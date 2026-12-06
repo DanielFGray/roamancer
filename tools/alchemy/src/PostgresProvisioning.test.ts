@@ -2,11 +2,13 @@ import { describe, it, before, after } from "node:test";
 import * as assert from "node:assert/strict";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
+  lockDatabase,
   loginRolePolicy,
   provisionPostgresDatabase,
   publicCanConnect,
@@ -20,16 +22,29 @@ const PASSWORD = "provision-test";
 const container = postgresContainer("alchemy-postgres-provisioning-test", PORT, PASSWORD);
 
 const adminLayer = (database: string) =>
-  PgClient.layerFrom(
-    PgClient.makeClient({
-      host: "127.0.0.1",
-      port: PORT,
-      database,
-      username: "postgres",
-      password: Redacted.make(PASSWORD),
-      applicationName: "alchemy-postgres-provisioning-test",
-    }),
-  );
+  PgClient.layer({
+    host: "127.0.0.1",
+    port: PORT,
+    database,
+    username: "postgres",
+    password: Redacted.make(PASSWORD),
+    applicationName: "alchemy-postgres-provisioning-test",
+  });
+
+/** Counts how often a build of the admin layer for a database starts. */
+const countingAdminLayer = () => {
+  const builds = new Map<string, number>();
+  const layer = (database: string) =>
+    Layer.merge(
+      adminLayer(database),
+      Layer.effectDiscard(
+        Effect.sync(() => {
+          builds.set(database, (builds.get(database) ?? 0) + 1);
+        }),
+      ),
+    );
+  return { builds, layer };
+};
 
 const declaration = (
   overrides: Partial<PostgresDatabaseDeclaration> = {},
@@ -144,6 +159,51 @@ describe("loginRolePolicy", () => {
 describe("provisionPostgresDatabase", () => {
   before(container.start);
   after(container.remove);
+
+  it("builds the postgres admin layer once for a whole database", async () => {
+    const counted = countingAdminLayer();
+    await Effect.runPromise(
+      provisionPostgresDatabase(
+        declaration({
+          name: "pool_count_db",
+          ownerRole: "pool_count_db_owner",
+          visitorRole: "pool_count_db_visitor",
+          logins: [],
+        }),
+        counted.layer,
+      ),
+    );
+    assert.equal(counted.builds.get("postgres"), 1, "one admin pool for every cluster step");
+    assert.equal(counted.builds.get("pool_count_db"), 1, "one pool for the target database");
+  });
+
+  it("holds the advisory lock on its own connection while the pool serves queries", async () => {
+    const name = "pool_lock_probe";
+    const layer = adminLayer("postgres");
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const pool = yield* Layer.build(layer);
+          yield* lockDatabase(name).pipe(Effect.provideContext(pool));
+          const served = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const rows = yield* sql<{ readonly one: number }>`SELECT 1 AS one`;
+            return rows[0]?.one;
+          }).pipe(Effect.provideContext(pool));
+          // A second connection cannot take the lock the first one holds.
+          const lockedElsewhere = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const rows = yield* sql<{ readonly locked: boolean }>`
+              SELECT NOT pg_try_advisory_lock(hashtextextended(${`alchemy:${name}`}, 0)) AS locked
+            `;
+            return rows[0]?.locked;
+          }).pipe(Effect.provide(adminLayer("postgres")));
+          return { served, lockedElsewhere };
+        }),
+      ),
+    );
+    assert.deepEqual(result, { served: 1, lockedElsewhere: true });
+  });
 
   it("makes the cluster match the declaration, and a repeat run is a no-op", async () => {
     const names = ["alchemy_app_needs_api", "alchemy_app_needs_migration"] as const;

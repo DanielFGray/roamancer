@@ -29,7 +29,30 @@ const clientLayer = (username: string, password: string, database: string) =>
       applicationName: "ops-devdb-test",
     }),
   );
-const adminLayer = (database: string) => clientLayer("postgres", ADMIN, database);
+const adminLayer = (database: string) =>
+  PgClient.layer({
+    host: "127.0.0.1",
+    port: PORT,
+    database,
+    username: "postgres",
+    password: Redacted.make(ADMIN),
+    applicationName: "ops-devdb-test",
+  });
+
+/** Counts how often a run builds the admin layer for a database. */
+const countingAdminLayer = () => {
+  const builds = new Map<string, number>();
+  const layer = (database: string) =>
+    Layer.merge(
+      adminLayer(database),
+      Layer.effectDiscard(
+        Effect.sync(() => {
+          builds.set(database, (builds.get(database) ?? 0) + 1);
+        }),
+      ),
+    );
+  return { builds, layer };
+};
 
 const query = <A extends object>(
   layer: ReturnType<typeof clientLayer>,
@@ -165,6 +188,12 @@ describe("ops dev db host job", () => {
           (sql) => sql`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${role}) AS found`,
         )
       ).map((row) => row.found);
+
+    it("builds the postgres admin layer once for a whole run", async () => {
+      const counted = countingAdminLayer();
+      await output(runDevDbAction(await twoEntries(), { _tag: "Up" }, counted.layer));
+      assert.equal(counted.builds.get("postgres"), 1);
+    });
 
     it("dates each app's dev databases, and stale lists the app", async () => {
       await up(await twoEntries());
