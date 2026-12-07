@@ -90,7 +90,7 @@ export const ensureDevValkey = Effect.fn("devdb.ensureDevValkey")(function* (
 ) {
   const exists = yield* Exec.succeeds("docker", ["container", "inspect", settings.name]);
   if (exists && (yield* publishedPort(settings.name)) !== `127.0.0.1:${settings.port}`) {
-    yield* Exec.run("docker", ["rm", "--force", settings.name]);
+    yield* Exec.run("docker", ["rm", "--force", "--volumes", settings.name]);
     yield* Console.log(
       `Replaced ${settings.name} to publish 127.0.0.1:${settings.port}. Run \`ops dev db up\` once in each other app that uses Valkey.`,
     );

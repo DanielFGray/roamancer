@@ -76,7 +76,7 @@ const start = (settings: DevPostgresSettings, password: string) =>
   );
 
 const removeCluster = (settings: DevPostgresSettings) => {
-  spawnSync("docker", ["rm", "-f", settings.name], { stdio: "ignore" });
+  spawnSync("docker", ["rm", "-f", "-v", settings.name], { stdio: "ignore" });
   spawnSync("docker", ["volume", "rm", "-f", settings.volume], { stdio: "ignore" });
 };
 
@@ -130,7 +130,7 @@ describe("local dev cluster", { skip: !haveImage }, () => {
     );
 
     // Removing the container leaves the volume, and the next call mounts it again.
-    spawnSync("docker", ["rm", "-f", source.name], { stdio: "ignore" });
+    spawnSync("docker", ["rm", "-f", "-v", source.name], { stdio: "ignore" });
     const recreated = await start(source, "admin-two");
     const databases = await query<{ readonly name: string }>(
       recreated.adminLayer("postgres"),

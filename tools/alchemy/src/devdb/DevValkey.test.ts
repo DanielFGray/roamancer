@@ -57,7 +57,7 @@ describe("dev Valkey login", { skip: !haveImage }, () => {
 
   const settings = { name: container, volume: `${container}-data`, port: 0, image };
   const remove = () => {
-    spawnSync("docker", ["rm", "-f", container], { stdio: "ignore" });
+    spawnSync("docker", ["rm", "-f", "-v", container], { stdio: "ignore" });
     spawnSync("docker", ["volume", "rm", "-f", settings.volume], { stdio: "ignore" });
   };
 
@@ -113,7 +113,7 @@ describe("dev Valkey container", { skip: !haveImage }, () => {
   const docker = (...args: Array<string>) =>
     spawnSync("docker", args, { encoding: "utf8" }).stdout.trim();
   const remove = () => {
-    spawnSync("docker", ["rm", "-f", settings.name], { stdio: "ignore" });
+    spawnSync("docker", ["rm", "-f", "-v", settings.name], { stdio: "ignore" });
     spawnSync("docker", ["volume", "rm", "-f", settings.volume], { stdio: "ignore" });
   };
   const waitForPing = () => {
