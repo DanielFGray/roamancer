@@ -501,7 +501,7 @@ const releaseHolding = Effect.fn("Reconcile.releaseHolding")(function* (
   if (yield* isAncestor(app, develop.commit, released.value, deps)) return released;
   const tree = yield* Exec.output("git", [
     ...["-C", repositoryOf(deps.repositories, app), "rev-parse", "--verify"],
-    ...[`${released.value}^{tree}`],
+    `${released.value}^{tree}`,
   ]);
   return tree.trim() === develop.tree ? released : Option.none<string>();
 });
