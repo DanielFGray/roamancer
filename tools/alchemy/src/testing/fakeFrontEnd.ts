@@ -7,6 +7,7 @@ import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from 
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
+import type { Snapshot } from "../fleet/Snapshot.ts";
 import * as Follow from "../FollowOperation.ts";
 import * as Host from "../HostOperations.ts";
 import { Listing, listingLayer, type Operation, type Registered, Refused } from "../Operation.ts";
@@ -38,8 +39,12 @@ export interface FakeHost {
   readonly revision?: string;
   /** A runner from before `site-revision`: it neither lists nor serves it. */
   readonly withoutSiteOperation?: boolean;
+  /** A runner that serves `snapshots` but omits it from its operation list. */
+  readonly withoutSnapshotsListing?: boolean;
   /** The site folder's commit the runner was built with; none when its wrapper records none. */
   readonly siteRevision?: string;
+  /** The fleet snapshots a live `snapshots` call streams, in order. */
+  readonly snapshots?: ReadonlyArray<Snapshot>;
   /** What each queued job writes, and its exit code; without `exit` it never ends. */
   readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
@@ -67,7 +72,6 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
   const has = (app: string) => (host.repositories ?? []).includes(app);
   const url = (app: string) => `ssh://git@forge.test:2222/apps/${app}.git`;
   const handlers = Layer.mergeAll(
-    listingLayer(served),
     RpcGroup.make(Repository.CreateRepository.rpc).toLayerHandler("create-repository", (payload) =>
       Effect.as(record("create-repository", payload), {
         created: !has(payload.app),
@@ -112,11 +116,18 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return yield* stdioServer(servedBy(served, handlers));
+  return yield* stdioServer(servedBy(served, served, handlers));
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
-const operatorServed = [Host.Version, Host.SiteRevision, Host.Dash, Host.Logs, Follow.FollowJob];
+const operatorServed = [
+  Host.Version,
+  Host.SiteRevision,
+  Host.Dash,
+  Host.Snapshots,
+  Host.Logs,
+  Follow.FollowJob,
+];
 
 /**
  * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each logs
@@ -128,12 +139,14 @@ export const fakeOperator = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
-  const served =
-    host.withoutSiteOperation === true
-      ? operatorServed.filter((operation) => operation !== Host.SiteRevision)
-      : operatorServed;
+  const served = operatorServed.filter(
+    (operation) => !(host.withoutSiteOperation === true && operation === Host.SiteRevision),
+  );
+  // Serving an operation without listing it shows whether ops refused before sending.
+  const listed = served.filter(
+    (operation) => !(host.withoutSnapshotsListing === true && operation === Host.Snapshots),
+  );
   const handlers = Layer.mergeAll(
-    listingLayer(served),
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
       host.revision === undefined
         ? Effect.fail(new Refused({ message: "this runner has no revision" }))
@@ -145,6 +158,9 @@ export const fakeOperator = Effect.fnUntraced(function* (
         : Effect.succeed(host.siteRevision),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
+    RpcGroup.make(Host.Snapshots.rpc).toLayerHandler("snapshots", () =>
+      Stream.unwrap(Effect.as(record("snapshots", {}), Stream.fromIterable(host.snapshots ?? []))),
+    ),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
       const { output, exit } = host.job ?? { output: [], exit: 0 };
       return Stream.concat(
@@ -156,13 +172,17 @@ export const fakeOperator = Effect.fnUntraced(function* (
       Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
     ),
   );
-  return yield* stdioServer(servedBy(served, handlers));
+  return yield* stdioServer(servedBy(served, listed, handlers));
 });
 
-/** An rpc server of `served`'s rpcs and the `operations` list, with `handlers`. */
-const servedBy = <H>(served: ReadonlyArray<Pick<Registered, "rpc">>, handlers: Layer.Layer<H>) =>
+/** An rpc server of `served`'s rpcs and the `listed` operations, with `handlers`. */
+const servedBy = <H>(
+  served: ReadonlyArray<Pick<Registered, "rpc">>,
+  listed: ReadonlyArray<Pick<Registered, "name" | "keys">>,
+  handlers: Layer.Layer<H>,
+) =>
   RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
-    Layer.provide(handlers),
+    Layer.provide(Layer.mergeAll(listingLayer(listed), handlers)),
   );
 
 /** A child handle whose stdin and stdout are `server`'s. The server lives in the spawn's scope. */

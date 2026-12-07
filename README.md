@@ -92,7 +92,9 @@ Traffic and operations:
   another host. A route can also be on the tailnet only, through Tailscale Serve.
 - Every node runs an OpenTelemetry collector that sends traces, logs and metrics to OpenObserve.
 - `ops logs` and `ops status` show task output and allocations; `ops dash` shows each job's
-  health and counts, and each node's memory and reservations.
+  health and counts, and each node's memory and reservations. The operator's `snapshots`
+  operation streams the same fleet snapshot, decoded, every five seconds until the client drops
+  the connection, for a live view.
 - `ops deploy` refuses a plan that is out of date, and the host runs only the runner code that the
   last `ops rebuild` installed, or a commit that `ops switch` built with the OpenBao login token.
 

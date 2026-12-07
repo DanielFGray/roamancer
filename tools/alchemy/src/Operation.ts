@@ -194,7 +194,7 @@ export type Entry = typeof Entry.Type;
 export const Listing = RpcGroup.make(Rpc.make("operations", { success: S.Array(Entry) }));
 
 /** The handler of the `operations` rpc: each registered operation's entry. */
-export const listingLayer = (operations: ReadonlyArray<Registered>) =>
+export const listingLayer = (operations: ReadonlyArray<Pick<Registered, "name" | "keys">>) =>
   Listing.toLayer({
     operations: () => Effect.succeed(operations.map(({ name, keys }): Entry => ({ name, keys }))),
   });

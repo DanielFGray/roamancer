@@ -1,12 +1,14 @@
 /**
  * Reads of the control host that `alchemy-runner operator` answers as the operator: the runner's
- * revision, the fleet snapshot and a Nomad job's logs.
+ * revision, the fleet snapshot (streamed or as text) and a Nomad job's logs.
  */
-import { Array as Arr, Config, Effect, Option, Schema as S, Stream } from "effect";
+import { Array as Arr, Config, Effect, Option, Schedule, Schema as S, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { Rpc } from "effect/rpc";
 import * as FleetApi from "./fleet/Api.ts";
+import { fleetUrl } from "./fleet/Endpoint.ts";
+import { Snapshot } from "./fleet/Snapshot.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import { Nomad } from "./Nomad.ts";
 import { operatorEnvPath, readOnlyNomad } from "./NomadEnv.ts";
@@ -68,7 +70,11 @@ const wrapperSetting = (name: string) =>
     Effect.map(Option.filter((value) => value !== "")),
   );
 
-const fleetUrl = `http://127.0.0.1:${FleetApi.port}`;
+/** A fleet service failure as the operator reads it, naming the service to inspect. */
+const fleetUnavailable = (baseUrl: string, error: { readonly message: string }) =>
+  new Operation.Refused({
+    message: `the fleet service did not answer at ${baseUrl} (${error.message}). See systemctl status alchemy-fleet.`,
+  });
 
 /** The fleet service's snapshot, rendered as text. */
 export const Dash = Operation.operator(
@@ -81,15 +87,43 @@ export const Dash = Operation.operator(
           const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: fleetUrl });
           return FleetStatus.render(yield* client.fleet.snapshot());
         }).pipe(
-          Effect.mapError(
-            (error) =>
-              new Operation.Refused({
-                message: `the fleet service did not answer at ${fleetUrl} (${error.message}). See systemctl status alchemy-fleet.`,
-              }),
-          ),
+          Effect.mapError((error) => fleetUnavailable(fleetUrl, error)),
           Effect.provide(FetchHttpClient.layer),
         ),
       ),
+  },
+);
+
+/**
+ * The fleet service's snapshot now, then a fresh decoded read every `FleetApi.snapshotTtl`
+ * until the stream ends. A read costs no more than the service's cached copy, so a shorter
+ * interval would only repeat it.
+ */
+const fleetSnapshots = (baseUrl: string): Stream.Stream<Snapshot, Operation.Refused> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl });
+      return Stream.fromEffectSchedule(
+        client.fleet.snapshot().pipe(Effect.mapError((error) => fleetUnavailable(baseUrl, error))),
+        Schedule.spaced(FleetApi.snapshotTtl),
+      );
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+  );
+
+/**
+ * The fleet service's snapshot, then each newer decoded snapshot every five seconds until the
+ * client drops the connection, as `logs --tail` streams until interrupted.
+ */
+export const Snapshots = Operation.operator(
+  Rpc.make("snapshots", {
+    payload: {},
+    success: Snapshot,
+    error: Operation.Refused,
+    stream: true,
+  }),
+  {
+    summary: "Stream the fleet service's snapshot at its cache interval",
+    serve: (group) => group.toLayerHandler("snapshots", () => fleetSnapshots(fleetUrl)),
   },
 );
 

@@ -1,6 +1,18 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { removeJobSpec, routesFolder, releasesFolder, writeJobSpec } from "./IngressSiteJob.ts";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import * as BunServices from "@effect/platform-bun/BunServices";
+import * as Effect from "effect/Effect";
+import {
+  packRelease,
+  removeJobSpec,
+  routesFolder,
+  releasesFolder,
+  writeJobSpec,
+} from "./IngressSiteJob.ts";
 
 const digest = "e".repeat(64);
 
@@ -68,5 +80,44 @@ describe("removeJobSpec", () => {
     assert.deepEqual(task.Artifacts, []);
     assert.match(task.Config.args[1], /rm -f "\/routes\/site-\$SITE\.toml"/);
     assert.doesNotMatch(task.Config.args[1], /srv\/www/);
+  });
+});
+
+describe("packRelease", () => {
+  it("stores a private release folder readable by all, owned by uid 0", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pack-release-"));
+    try {
+      const release = join(root, "release");
+      mkdirSync(join(release, "assets"), { recursive: true });
+      writeFileSync(join(release, "index.html"), "<p>hi</p>");
+      writeFileSync(join(release, "assets", "app.js"), "");
+      chmodSync(join(release, "index.html"), 0o600);
+      chmodSync(join(release, "assets"), 0o700);
+      chmodSync(release, 0o700);
+      const tarFile = join(root, "site.tar");
+      await Effect.runPromise(
+        packRelease(release, tarFile).pipe(Effect.provide(BunServices.layer)),
+      );
+      const listing = spawnSync(
+        "tar",
+        ["--list", "--verbose", "--numeric-owner", "--file", tarFile],
+        {
+          encoding: "utf8",
+        },
+      ).stdout;
+      const entries = listing
+        .trim()
+        .split("\n")
+        .map((line) => line.split(/\s+/))
+        .map((fields) => `${fields[0]} ${fields[1]} ${fields.at(-1)}`);
+      assert.deepEqual(entries.toSorted(), [
+        "-rw-r--r-- 0/0 ./assets/app.js",
+        "-rw-r--r-- 0/0 ./index.html",
+        "drwxr-xr-x 0/0 ./",
+        "drwxr-xr-x 0/0 ./assets/",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

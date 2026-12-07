@@ -16,17 +16,19 @@
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
-    "@effect/platform-bun": "4.2.0",
-    "@effect/platform-node": "4.2.0",
-    "@effect/sql-pg": "4.2.0",
-    "@effect/sql-sqlite-node": "4.2.0",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
+    "@effect/sql-sqlite-node": "4.2.1",
     "@redis/client": "^5.12.1",
     "alchemy": "2.0.0-beta.87",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "modern-tar": "0.8.6",
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@effect/ui-opentui": "4.2.1",
+    "@opentui/core": "0.9.17",
     "@solidjs/vite-plugin": "3.0.0-next.51",
     "@solidjs/web": "2.0.0-rc.18",
     "bun2nix": "2.1.2",
@@ -37,7 +39,7 @@
     "vite": "8.3.5"
   },
   "overrides": {
-    "@effect/sql-d1": "4.2.0",
+    "@effect/sql-d1": "4.2.1",
     "@solidjs/babel-plugin": "2.0.0-rc.18",
     "@solidjs/compiler": "2.0.0-rc.18"
   }

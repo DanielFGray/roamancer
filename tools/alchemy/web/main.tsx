@@ -10,7 +10,7 @@ import { Effect, Schedule } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { type Accessor, createSignal, For, Show } from "solid-js";
-import { FleetApi } from "../src/fleet/Api.ts";
+import { FleetApi, snapshotTtl } from "../src/fleet/Api.ts";
 import {
   type AppRow as AppRowItem,
   appRows,
@@ -22,9 +22,6 @@ import {
   type RunnerJob,
   type Snapshot,
 } from "../src/fleet/Snapshot.ts";
-
-// The fleet service keeps one snapshot for five seconds, so reading more often gains nothing.
-const pollEvery = "5 seconds";
 
 const [snapshot, setSnapshot] = createSignal<Snapshot | null>(null);
 const [failure, setFailure] = createSignal<string | null>(null);
@@ -41,7 +38,8 @@ const poll = Effect.gen(function* () {
     }),
   );
   yield* Effect.all([readSnapshot, reloadWhenReplaced], { concurrency: "unbounded" }).pipe(
-    Effect.repeat(Schedule.spaced(pollEvery)),
+    // The fleet service keeps one snapshot for this long, so reading more often gains nothing.
+    Effect.repeat(Schedule.spaced(snapshotTtl)),
   );
 }).pipe(Effect.provide(FetchHttpClient.layer));
 
