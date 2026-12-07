@@ -3,11 +3,12 @@
  * operator` reach it, for tests that fake `ssh` with a spawner. Each is a real rpc server on the
  * child's stdio, with the registry's own rpcs, so it speaks the runner's serialization.
  */
-import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from "effect";
+import { type Cause, Effect, Layer, Option, Queue, Redacted, Sink, Stdio, Stream } from "effect";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
 import type { Snapshot } from "../fleet/Snapshot.ts";
+import * as BranchStage from "../BranchStageOperations.ts";
 import * as Follow from "../FollowOperation.ts";
 import * as Host from "../HostOperations.ts";
 import { Listing, listingLayer, type Operation, type Registered, Refused } from "../Operation.ts";
@@ -16,6 +17,7 @@ import * as QueueOperations from "../QueueOperations.ts";
 import * as Repository from "../RepositoryOperations.ts";
 import * as Secret from "../SecretOperations.ts";
 import * as Signoff from "../SignoffOperations.ts";
+import { branch, name } from "../StageName.ts";
 
 /** The registry's job operations: the fake serves their submits. */
 const jobs = operations.filter((operation): operation is Operation => operation.executor === "job");
@@ -31,6 +33,9 @@ const served = [
   Secret.SecretKeys,
   Signoff.Signoff,
   Signoff.Signoffs,
+  BranchStage.RecordBranchStage,
+  BranchStage.ForgetBranchStage,
+  BranchStage.BranchStages,
 ];
 
 /** What the fake host holds. */
@@ -55,6 +60,8 @@ export interface FakeHost {
   readonly secrets?: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Every app's signoffs; none means `signoffs` is refused, as by a host that cannot answer. */
   readonly signoffs?: ReadonlyArray<typeof Signoff.SignoffRecord.Type>;
+  /** The branch stages already recorded on the host. */
+  readonly branchStages?: ReadonlyArray<BranchStage.BranchStageRecord>;
 }
 
 /**
@@ -106,6 +113,26 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       host.signoffs === undefined
         ? Effect.fail(new Refused({ message: "the host did not answer" }))
         : Effect.succeed(host.signoffs.filter((row) => row.app === app)),
+    ),
+    RpcGroup.make(BranchStage.RecordBranchStage.rpc).toLayerHandler(
+      "record-branch-stage",
+      ({ app, branch: pushed }) =>
+        Effect.gen(function* () {
+          const copy = yield* Option.match(branch(app, pushed), {
+            onNone: () =>
+              Effect.fail(new Refused({ message: `'${app}' has no stage for '${pushed}'` })),
+            onSome: Effect.succeed,
+          });
+          yield* record("record-branch-stage", { app, branch: pushed });
+          return { stage: name(copy) };
+        }),
+    ),
+    RpcGroup.make(BranchStage.ForgetBranchStage.rpc).toLayerHandler(
+      "forget-branch-stage",
+      (payload) => Effect.as(record("forget-branch-stage", payload), true),
+    ),
+    RpcGroup.make(BranchStage.BranchStages.rpc).toLayerHandler("branch-stages", ({ app }) =>
+      Effect.succeed((host.branchStages ?? []).filter((row) => row.app === app)),
     ),
     ...jobs.map((operation) =>
       operation.serve((payload) =>
