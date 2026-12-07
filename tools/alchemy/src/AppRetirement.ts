@@ -40,6 +40,12 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   );
   yield* destroyStage(app, true);
   yield* destroyStage(name(copy), true);
+  // Each recorded branch stage runs its own jobs and databases; the repository deletion stops
+  // its reconcile, so nothing else destroys them.
+  for (const stage of yield* remote.branchStages(app)) {
+    yield* destroyStage(stage.stage, true);
+    yield* remote.forgetBranchStage(stage.stage);
+  }
   yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(
