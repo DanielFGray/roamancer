@@ -14,6 +14,7 @@ import { untilEnded } from "./BatchRun.ts";
 import { Nomad } from "./Nomad.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import * as Operation from "./Operation.ts";
+import { isStaged } from "./StageName.ts";
 import { isPlatformStage } from "./Workload.ts";
 
 /** The most argv words, and characters in all, one exec job carries; the job row stores them. */
@@ -21,16 +22,15 @@ export const maxExecWords = 64;
 export const maxExecChars = 16 * 1024;
 
 /**
- * `stage` is `<app>-staged`: a live stage or a platform stage cannot be named. `job` is that
- * stage's Nomad job, such as `tavern-staged`. `argv` is never run through a shell.
+ * `stage` is a staged copy, `<app>-staged` or `<app>--<slug>`: a live stage or a platform stage
+ * cannot be named. `job` is that stage's Nomad job, such as `tavern-staged`. `argv` is never run
+ * through a shell.
  */
 export const ExecRequest = S.Struct({
   stage: S.String.check(
     S.isPattern(/^[a-z][a-z0-9-]{0,62}$/),
     S.makeFilter((stage) =>
-      !stage.endsWith("-staged") || isPlatformStage(stage)
-        ? "is not an app's -staged stage"
-        : undefined,
+      !isStaged(stage) || isPlatformStage(stage) ? "is not an app's staged stage" : undefined,
     ),
   ),
   job: S.NonEmptyString,

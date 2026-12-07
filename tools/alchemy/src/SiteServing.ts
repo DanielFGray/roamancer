@@ -11,16 +11,17 @@ import type { SiteServing } from "./Cartridge.ts";
 import * as IngressSite from "./IngressSite.ts";
 import * as SiteWorker from "./SiteWorker.ts";
 import type { SiteEntry } from "./StaticSite.ts";
+import type { StagedCopy } from "./StageName.ts";
 
 export const forStage = Effect.fn("SiteServing.forStage")(function* (
   cartridge: { readonly name: string; readonly site?: SiteEntry },
-  stage: { readonly staged: boolean },
+  copy: Option.Option<StagedCopy>,
 ) {
   const ingress = Effect.map(
-    IngressSite.forStage(cartridge, stage),
+    IngressSite.forStage(cartridge, copy),
     Option.map((site): SiteServing => ({ _tag: "IngressSite", site })),
   );
-  if (stage.staged) return yield* ingress;
+  if (Option.isSome(copy)) return yield* ingress;
   const worker = yield* SiteWorker.forLiveStage(cartridge);
   return yield* Option.match(worker, {
     onSome: (site) =>

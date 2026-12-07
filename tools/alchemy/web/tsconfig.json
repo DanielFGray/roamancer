@@ -2,9 +2,7 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": [],
-    "jsx": "preserve",
-    "jsxImportSource": "@solidjs/web"
+    "types": ["node", "bun-types"]
   },
-  "include": ["*.tsx"]
+  "include": ["*.ts"]
 }

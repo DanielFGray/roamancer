@@ -12,7 +12,8 @@
     "history": "node --import ./node_modules/alchemy/bin/register-oxc.js src/history.ts",
     "format": "oxfmt --check",
     "lint": "oxlint",
-    "build:web": "vite build web"
+    "build:web": "bun build web/index.html --outdir web/dist --production --conditions=production",
+    "dev:web": "bun run web/dev.ts"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
@@ -29,18 +30,14 @@
   "devDependencies": {
     "@effect/ui-opentui": "4.2.1",
     "@opentui/core": "0.9.17",
-    "@solidjs/vite-plugin": "3.0.0-next.51",
-    "@solidjs/web": "2.0.0-rc.18",
+    "bun-types": "1.4.5",
     "bun2nix": "2.1.2",
+    "happy-dom": "21.0.4",
     "oxfmt": "^0.74.0",
     "oxlint": "^1.89.0",
-    "solid-js": "2.0.0-rc.18",
-    "typescript": "^7.0.2",
-    "vite": "8.3.5"
+    "typescript": "^7.0.2"
   },
   "overrides": {
-    "@effect/sql-d1": "4.2.1",
-    "@solidjs/babel-plugin": "2.0.0-rc.18",
-    "@solidjs/compiler": "2.0.0-rc.18"
+    "@effect/sql-d1": "4.2.1"
   }
 }
