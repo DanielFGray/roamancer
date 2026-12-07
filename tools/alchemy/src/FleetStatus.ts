@@ -1,9 +1,9 @@
 /**
- * One read-only picture of the cluster: each Nomad job's health, its live containers and
- * why its waiting allocations cannot be placed; each node's measured use beside what the
- * scheduler has reserved on it; each app's newest release; the newest runner jobs; and, from
- * Alchemy's state, where each deployed job answers and each OpenObserve dashboard opens.
- * The fleet service (fleet/Server.ts) serves it; `ops dash` and the fleet page read it there.
+ * One read-only picture of the cluster: each Nomad job's health and its Nomad UI link; each
+ * node's measured use beside what the scheduler has reserved on it; each app's newest
+ * release; the newest runner jobs; and, from Alchemy's state, where each deployed job
+ * answers and each OpenObserve dashboard opens. Allocation and task detail stays in Nomad's
+ * UI. The fleet service (fleet/Server.ts) serves it; `ops dash` and the fleet page read it there.
  */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -13,17 +13,10 @@ import * as S from "effect/Schema";
 import { State } from "alchemy/State";
 import * as DeployedStages from "./DeployedStages.ts";
 import { type Deployment, Deployments } from "./Deployments.ts";
+import type { OpsError } from "./Exec.ts";
 import { Nomad, type NomadError } from "./Nomad.ts";
+import type { JobListItem, JobSnapshot, Node, NodeStats, PlacedAllocation } from "./Nomad.ts";
 import type {
-  Evaluation,
-  JobListItem,
-  JobSnapshot,
-  Node,
-  NodeStats,
-  PlacedAllocation,
-} from "./Nomad.ts";
-import type {
-  AllocationStatus,
   AppRelease,
   Health,
   JobStatus,
@@ -33,8 +26,10 @@ import type {
   RunnerJob,
   Snapshot,
 } from "./fleet/Snapshot.ts";
+import { nomadJobUrl } from "./fleet/Snapshot.ts";
 import type { Job } from "./queue/Schema.ts";
 import { type Mirror, type Reconcile, Store } from "./queue/Store.ts";
+import { Site } from "./Site.ts";
 
 const runnerJobs = 20;
 
@@ -45,11 +40,12 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const deployments = yield* Deployments;
   const store = yield* Store;
   const state = yield* yield* State;
+  const site = yield* Site;
   // Both sections read the stages: where jobs answer, and where dashboards open.
   const stages = yield* Effect.cached(DeployedStages.readStages(state));
   const [read, nodes, apps, runner, reconciles, mirrors, dashboards, endpoints] = yield* Effect.all(
     [
-      available(readJobs(nomad, allocations)),
+      available(readJobs(nomad, allocations, site.nomadUiUrl)),
       available(readNodes(nomad, allocations)),
       available(deployments.newest().pipe(Effect.flatMap(Effect.forEach(appRelease)))),
       available(store.list({ limit: runnerJobs }).pipe(Effect.map(Arr.map(runnerJob)))),
@@ -108,34 +104,6 @@ export const runnerJob = (job: Job): RunnerJob => ({
   finishedAt: job.finishedAt,
 });
 
-/** A live allocation as the snapshot shows it, its tasks in name order. */
-export const allocationStatus = (allocation: PlacedAllocation): AllocationStatus => ({
-  id: allocation.ID,
-  node: allocation.NodeName,
-  status: allocation.ClientStatus,
-  version: allocation.JobVersion,
-  createdAt: fromNanos(allocation.CreateTime),
-  tasks: Arr.sort(
-    Object.entries(allocation.TaskStates ?? {}),
-    Order.mapInput(Order.String, ([name]: readonly [string, unknown]) => name),
-  ).map(([name, task]) => ({
-    name,
-    state: task.State,
-    restarts: task.Restarts,
-    startedAt: task.StartedAt ?? null,
-    lastEvent: Arr.last(task.Events ?? []).pipe(
-      Option.map((event) => ({
-        type: event.Type,
-        message: event.DisplayMessage,
-        at: fromNanos(event.Time),
-      })),
-      Option.getOrNull,
-    ),
-  })),
-});
-
-const fromNanos = (nanos: number) => new Date(nanos / 1e6).toISOString();
-
 /**
  * Nomad calls a job "running" while it is registered, even with no allocation placed, so
  * health comes from the allocation counts and checks instead.
@@ -183,24 +151,6 @@ export const withDependencies = (
       health: job.health === "healthy" && dependencies.length > 0 ? "degraded" : job.health,
     };
   });
-
-/** The reasons in a job's newest evaluation that failed to place allocations. */
-export const blockedBy = (evaluations: ReadonlyArray<Evaluation>): ReadonlyArray<string> =>
-  Arr.head(evaluations.filter((evaluation) => evaluation.FailedTGAllocs != null)).pipe(
-    Option.map((evaluation) =>
-      Object.values(evaluation.FailedTGAllocs ?? {}).flatMap((failed) => [
-        ...Object.entries(failed.ConstraintFiltered ?? {}).map(
-          ([reason, nodes]) => `${reason} (${nodes} ${nodes === 1 ? "node" : "nodes"})`,
-        ),
-        ...Object.entries(failed.DimensionExhausted ?? {}).map(
-          ([resource, nodes]) =>
-            `${resource} exhausted (${nodes} ${nodes === 1 ? "node" : "nodes"})`,
-        ),
-      ]),
-    ),
-    Option.map((reasons) => [...new Set(reasons)]),
-    Option.getOrElse(() => []),
-  );
 
 /** A node's line in the snapshot; `stats` is null when the node did not answer. */
 export const nodeStatus = (
@@ -267,26 +217,28 @@ type Allocations = Effect.Effect<ReadonlyArray<PlacedAllocation>, NomadError>;
 const readJobs = Effect.fn("FleetStatus.readJobs")(function* (
   nomad: typeof Nomad.Service,
   allocations: Allocations,
+  nomadUiUrl: Effect.Effect<string, OpsError>,
 ) {
   const jobs = Arr.sort(
     yield* nomad.jobs(),
     Order.mapInput(Order.String, (job: JobListItem) => job.ID),
   );
   const placed = yield* allocations;
-  return yield* Effect.forEach(jobs, (job) => readJob(nomad, job, placed), { concurrency: 8 });
+  const uiBase = yield* nomadUiUrl;
+  return yield* Effect.forEach(jobs, (job) => readJob(nomad, job, placed, uiBase), {
+    concurrency: 8,
+  });
 });
 
 const readJob = Effect.fn("FleetStatus.readJob")(function* (
   nomad: typeof Nomad.Service,
   job: JobListItem,
   allocations: ReadonlyArray<PlacedAllocation>,
+  nomadUiUrl: string,
 ) {
-  const live = allocations.filter(
-    (allocation) =>
-      allocation.JobID === job.ID &&
-      (allocation.ClientStatus === "running" || allocation.ClientStatus === "pending"),
+  const running = allocations.filter(
+    (allocation) => allocation.JobID === job.ID && allocation.ClientStatus === "running",
   );
-  const running = live.filter((allocation) => allocation.ClientStatus === "running");
   const [found, spec] = yield* Effect.all([
     Effect.forEach(running, (allocation) => nomad.allocationChecks(allocation.ID)),
     nomad.job(job.ID),
@@ -310,10 +262,9 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
     images: Option.match(spec, { onNone: () => [], onSome: images }),
     health: health({ status: job.Status, type: job.Type, checks, ...counts }),
     ...counts,
-    blockedBy: counts.queued > 0 ? blockedBy(yield* nomad.evaluations(job.ID)) : [],
     checks,
     dependencies: [],
-    allocations: live.map(allocationStatus),
+    nomadUiUrl: nomadJobUrl(nomadUiUrl, job.ID),
   } satisfies JobStatus;
 });
 
@@ -379,21 +330,9 @@ export const render = (snapshot: Snapshot): string =>
       const version = job.version === null ? "" : `  v${job.version}`;
       return [
         `  ${job.health.padEnd(8)} ${job.name.padEnd(24)} ${job.type.padEnd(7)} ${counts}${version}  ${job.images.join(" ")}`,
-        ...job.blockedBy.map((reason) => `           waiting: ${reason}`),
         ...failing.map((check) => `           check ${check.service}: ${check.status}`),
         ...job.dependencies.map(
           (dependency) => `           needs ${dependency.service}: ${dependency.health}`,
-        ),
-        ...job.allocations.flatMap((allocation) =>
-          allocation.tasks.map(
-            (task) =>
-              `           ${allocation.id.slice(0, 8)} ${allocation.node.padEnd(10)} v${allocation.version} ${task.name} ${task.state}` +
-              ` since ${minute(task.startedAt ?? allocation.createdAt)}` +
-              (task.restarts > 0 ? `  ${task.restarts} restarts` : "") +
-              (task.lastEvent === null
-                ? ""
-                : `  last: ${task.lastEvent.message || task.lastEvent.type}`),
-          ),
         ),
       ];
     }),

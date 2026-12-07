@@ -22,6 +22,10 @@ const SiteFile = S.Struct({
   cluster: S.Struct({
     server: S.String,
     lanAddress: S.String,
+    // Where a browser on the tailnet opens Nomad's UI; nomad-tailnet-serve publishes
+    // Nomad's loopback HTTP listener there (nixos/modules/alchemy-runner.nix). The fleet
+    // page links each job to <nomadUiUrl>/ui/jobs/<job>. Only the fleet service reads it.
+    nomadUiUrl: S.optionalKey(S.String),
     // Only `ops image` and a signoff of a cartridge with a site read the registry, so other
     // commands work without these.
     registryName: S.optionalKey(S.String),
@@ -69,6 +73,18 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       return (yield* siteFile).cluster.server;
     });
 
+    /** The base address of Nomad's UI, where each fleet job links; fails when unset. */
+    const nomadUiUrl = Effect.gen(function* () {
+      const { nomadUiUrl } = (yield* siteFile).cluster;
+      if (nomadUiUrl === undefined) {
+        return yield* new OpsError({
+          message:
+            "site.toml must set cluster.nomadUiUrl to the address where the Nomad UI opens, for the fleet page's job links",
+        });
+      }
+      return nomadUiUrl;
+    });
+
     /** The cluster image registry, as `name:port`, which every machine reaches by that name. */
     const registry = Effect.gen(function* () {
       const { registryName, registryPort } = (yield* siteFile).cluster;
@@ -80,7 +96,7 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       return `${registryName}:${registryPort}`;
     });
 
-    return { folder, host, registry };
+    return { folder, host, registry, nomadUiUrl };
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make);

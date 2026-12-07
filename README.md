@@ -91,8 +91,8 @@ Traffic and operations:
 - Traefik reads routes from Nomad service tags, so a route follows a container that moves to
   another host. A route can also be on the tailnet only, through Tailscale Serve.
 - Every node runs an OpenTelemetry collector that sends traces, logs and metrics to OpenObserve.
-- `ops logs`, `ops status` and `ops dash` show task output, allocations, health, and each node's
-  memory and reservations.
+- `ops logs` and `ops status` show task output and allocations; `ops dash` shows each job's
+  health and counts, and each node's memory and reservations.
 - `ops deploy` refuses a plan that is out of date, and the host runs only the runner code that the
   last `ops rebuild` installed, or a commit that `ops switch` built with the OpenBao login token.
 
@@ -165,6 +165,7 @@ the Traefik routes for static sites. `nixos/site` holds placeholder values. Host
 `testground/` still hold some installation-specific names (see [Status](#status)).
 
 1. Copy `nixos/site` to a private git repository and commit it. Edit `site.toml` and the files under `routes/`.
+   `site.toml` includes `cluster.nomadUiUrl`, the tailnet address where `nomad-tailnet-serve` publishes Nomad's UI; the fleet page links each job there.
    Do not put secrets there, because the Nix store is readable by every user on a host.
 2. Set `OPS_SITE` to that folder in your shell.
 

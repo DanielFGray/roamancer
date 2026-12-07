@@ -1,24 +1,33 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { inMemoryState } from "alchemy/State";
 import * as S from "effect/Schema";
+import { Nomad, NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
+import { Deployments } from "./Deployments.ts";
+import { Store } from "./queue/Store.ts";
+import { Site } from "./Site.ts";
 import {
-  allocationStatus,
-  blockedBy,
   health,
   nodeStatus,
   render,
   runnerJob,
+  snapshot,
   withDependencies,
 } from "./FleetStatus.ts";
 import {
   jobDashboard,
   jobDashboardUrl,
+  nomadJobUrl,
   type JobStatus,
   type ReconcileOutcome,
   type Snapshot,
 } from "./fleet/Snapshot.ts";
+import { unusedNomad } from "./testing/unused.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
-import { NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import type { Job } from "./queue/Schema.ts";
 
 const job = { status: "running", type: "service", running: 1, starting: 0, queued: 0, checks: [] };
@@ -39,25 +48,80 @@ describe("health", () => {
   });
 });
 
-describe("blockedBy", () => {
-  it("lists the newest failed placement's reasons once each", () => {
-    const failed = {
-      Status: "blocked",
-      FailedTGAllocs: {
-        service: {
-          ConstraintFiltered: { "missing compatible host volumes": 1 },
-          DimensionExhausted: { memory: 1 },
+describe("nomadJobUrl", () => {
+  it("opens the job's page under the site's Nomad UI base", () => {
+    assert.equal(
+      nomadJobUrl("https://control.tail.example:4646/", "giglist-api"),
+      "https://control.tail.example:4646/ui/jobs/giglist-api",
+    );
+  });
+});
+
+describe("snapshot", () => {
+  const base = "https://control.tail.example:4646";
+  // Nomad dies on every call except the four this snapshot makes, so a read the trim left
+  // behind fails the test.
+  const nomad = Nomad.of({
+    ...unusedNomad,
+    jobs: () =>
+      Effect.succeed([
+        {
+          ID: "giglist-api",
+          Type: "service",
+          Status: "running",
+          JobSummary: { Summary: { app: { Running: 0, Queued: 1 } } },
+          JobModifyIndex: 1,
         },
-      },
-    };
-    assert.deepEqual(blockedBy([{ Status: "complete", FailedTGAllocs: null }, failed, failed]), [
-      "missing compatible host volumes (1 node)",
-      "memory exhausted (1 node)",
-    ]);
+      ]),
+    placedAllocations: () => Effect.succeed([]),
+    job: () => Effect.succeed(Option.none()),
+    nodes: () => Effect.succeed([]),
+  });
+  const deployments = { newest: () => Effect.succeed([]) } as unknown as Context.Service.Shape<
+    typeof Deployments
+  >;
+  const store = {
+    list: () => Effect.succeed([]),
+    listReconciles: () => Effect.succeed([]),
+    listMirrors: () => Effect.succeed([]),
+  } as unknown as Context.Service.Shape<typeof Store>;
+  const site = {
+    folder: Effect.succeed("/site"),
+    host: Effect.succeed("control"),
+    registry: Effect.succeed("registry.cluster:5000"),
+    nomadUiUrl: Effect.succeed(base),
+  } satisfies Context.Service.Shape<typeof Site>;
+
+  const read = () =>
+    Effect.runPromise(
+      snapshot().pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Nomad, nomad),
+            Layer.succeed(Deployments, deployments),
+            Layer.succeed(Store, store),
+            Layer.succeed(Site, site),
+            inMemoryState(),
+          ),
+        ),
+      ),
+    );
+
+  it("links each job to its page in Nomad's UI, from the site's base", async () => {
+    const taken = await read();
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    assert.equal(taken.jobs.items[0]?.nomadUiUrl, `${base}/ui/jobs/giglist-api`);
   });
 
-  it("is empty when no evaluation failed to place", () => {
-    assert.deepEqual(blockedBy([{ Status: "complete", FailedTGAllocs: null }]), []);
+  it("carries no allocation or placement detail, and renders no waiting lines", async () => {
+    const taken = await read();
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    const shown = taken.jobs.items[0]!;
+    assert.ok(!("allocations" in shown));
+    assert.ok(!("blockedBy" in shown));
+    assert.doesNotMatch(render(taken), /waiting:/);
   });
 });
 
@@ -152,59 +216,6 @@ describe("nodeStatus", () => {
     assert.equal(status.cpuPercent, null);
     assert.equal(status.memoryBytes, null);
     assert.deepEqual(status.disks, []);
-  });
-});
-
-describe("allocationStatus", () => {
-  // Trimmed from a valkey allocation on cynic, 2026-11-07.
-  const restarted = S.decodeUnknownSync(PlacedAllocationSchema)({
-    ID: "7dc5b18f-2d61-e4dd-1d82-27d16d1b619e",
-    JobID: "valkey",
-    TaskGroup: "service",
-    NodeName: "cynic",
-    DesiredStatus: "run",
-    ClientStatus: "running",
-    JobVersion: 2,
-    CreateTime: 1792860002551104000,
-    TaskStates: {
-      server: {
-        State: "running",
-        Failed: false,
-        Restarts: 1,
-        StartedAt: "2026-11-01T20:40:07.703298733Z",
-        Events: [
-          {
-            Type: "Restarting",
-            DisplayMessage: "Task restarting in 0s",
-            Time: 1793565607462922240,
-          },
-          { Type: "Started", DisplayMessage: "Task started by client", Time: 1793565607703256320 },
-        ],
-      },
-    },
-    AllocatedResources: null,
-  });
-
-  it("gives each task its restarts and newest event, with Nomad's nanosecond times as ISO", () => {
-    const status = allocationStatus(restarted);
-    assert.equal(status.createdAt, "2026-10-24T16:40:02.551Z");
-    assert.deepEqual(status.tasks, [
-      {
-        name: "server",
-        state: "running",
-        restarts: 1,
-        startedAt: "2026-11-01T20:40:07.703298733Z",
-        lastEvent: {
-          type: "Started",
-          message: "Task started by client",
-          at: "2026-11-01T20:40:07.703Z",
-        },
-      },
-    ]);
-  });
-
-  it("lists no tasks before the client starts them", () => {
-    assert.deepEqual(allocationStatus(allocation("dev", "pending", 64)).tasks, []);
   });
 });
 
@@ -316,10 +327,9 @@ describe("withDependencies", () => {
     running: health === "down" ? 0 : 1,
     starting: 0,
     queued: 0,
-    blockedBy: [],
     checks: [],
     dependencies: [],
-    allocations: [],
+    nomadUiUrl: nomadJobUrl("https://control.tail.example:4646", name),
   });
 
   it("degrades a healthy job whose connected job is down, and names it", () => {

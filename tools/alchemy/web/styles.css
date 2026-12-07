@@ -483,50 +483,6 @@ h3 {
   font-size: 12.5px;
 }
 
-.allocs {
-  margin: 8px 0 0 19px;
-  border-radius: 8px;
-  background: var(--panel-soft);
-}
-
-.allocs:empty {
-  display: none;
-}
-
-.alloc {
-  display: grid;
-  grid-template-columns: 70px 60px 72px 76px 64px 76px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  font-size: 12px;
-}
-
-.alloc .pill {
-  justify-self: start;
-}
-
-.alloc + .alloc {
-  border-top: 1px solid var(--line);
-}
-
-.event {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .alloc {
-    grid-template-columns: 64px 1fr 1fr auto;
-  }
-  .alloc > :nth-child(5),
-  .alloc > :nth-child(6),
-  .alloc > :nth-child(7) {
-    display: none;
-  }
-}
-
 /* Nodes */
 
 .node {

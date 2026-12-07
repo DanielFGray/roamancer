@@ -23,6 +23,10 @@ lanAddress = "192.168.50.10"
 lanPrefixLength = 24
 # The router: every machine's default route and DNS server.
 lanGateway = "192.168.50.1"
+# Where a browser on the tailnet opens Nomad's UI. `nomad-tailnet-serve` publishes Nomad's
+# loopback HTTP listener there (nixos/modules/alchemy-runner.nix), and the fleet page links
+# each job to <nomadUiUrl>/ui/jobs/<job>. Use the control host's tailnet name.
+nomadUiUrl = "https://control-host.example.ts.net:4646"
 # The operator's workstation address (a VPN address, for example). It may reach only the
 # listeners behind the cluster CA: images are pushed from it, and test VMs on it join
 # from it.
