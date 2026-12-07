@@ -16,6 +16,7 @@ import { Store } from "./queue/Store.ts";
 import {
   health,
   nodeStatus,
+  reconcileOutcome,
   render,
   runnerJob,
   snapshot,
@@ -114,6 +115,10 @@ describe("snapshot", () => {
     listMirrors: () => Effect.succeed([]),
     saveMirror: unused("Store", "saveMirror"),
     removeMirror: unused("Store", "removeMirror"),
+    getBranchStage: unused("Store", "getBranchStage"),
+    listBranchStages: () => Effect.succeed([]),
+    recordBranchStage: unused("Store", "recordBranchStage"),
+    forgetBranchStage: unused("Store", "forgetBranchStage"),
     finishedSince: unused("Store", "finishedSince"),
   });
   // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, exits 1
@@ -329,6 +334,35 @@ describe("runnerJob", () => {
   });
 });
 
+describe("reconcileOutcome", () => {
+  const row = {
+    stage: "shop--feat-rocks",
+    seenCommit: null,
+    seenTree: null,
+    triedTree: null,
+    triedCommit: null,
+    triedJob: null,
+    deployedCommit: null,
+    status: "staged" as const,
+    detail: "commit abc staged as img@sha",
+    checkedAt: "2026-12-07T10:00:00.000Z",
+  };
+
+  it("names the branch a branch stage follows", () => {
+    const outcome = reconcileOutcome(row, [
+      { stage: "shop--feat-rocks", app: "shop", branch: "feat/rocks", createdAt: "" },
+    ]);
+    assert.equal(outcome.branch, "feat/rocks");
+  });
+
+  it("leaves the branch off the live stage and the develop copy", () => {
+    for (const stage of ["shop", "shop-staged"]) {
+      const outcome = reconcileOutcome({ ...row, stage }, []);
+      assert.equal("branch" in outcome, false, stage);
+    }
+  });
+});
+
 describe("render", () => {
   const empty = { _tag: "Available" as const, items: [] };
   const snapshot = (stage: string, status: ReconcileOutcome["status"]): Snapshot => ({
@@ -377,6 +411,21 @@ describe("render", () => {
       .split("\n")
       .find((row) => row.includes("commit abc"));
     assert.ok(line && !line.includes("tail.example"));
+  });
+
+  it("shows a branch stage with the branch it follows", () => {
+    const shown = snapshot("giglist--feat-rocks", "staged");
+    if (shown.reconciles._tag !== "Available") throw new Error("reconciles unavailable");
+    const line = render({
+      ...shown,
+      reconciles: {
+        _tag: "Available",
+        items: [{ ...shown.reconciles.items[0]!, branch: "feat/rocks" }],
+      },
+    })
+      .split("\n")
+      .find((row) => row.includes("giglist--feat-rocks"));
+    assert.match(line ?? "", /giglist--feat-rocks \(feat\/rocks\)\s+staged/);
   });
 });
 

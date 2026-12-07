@@ -83,9 +83,12 @@ export const RunnerJob = S.Struct({
 });
 export type RunnerJob = typeof RunnerJob.Type;
 
-/** What reconcile last did for one stage: an app live, fed by `main`, or its staged copy, fed by `develop`. */
+/** What reconcile last did for one stage: an app live, fed by `main`, or its staged copy, fed by `develop`, or a branch stage. */
 export const ReconcileOutcome = S.Struct({
   stage: S.String,
+  // The branch a branch stage follows, so `ops dash` names the branch beside the stage's slug.
+  // Absent for the live stage and the develop copy.
+  branch: S.optionalKey(S.String),
   status: ReconcileStatus,
   // One sentence: the commit, and why it waits or what it released or failed on.
   detail: S.String,
