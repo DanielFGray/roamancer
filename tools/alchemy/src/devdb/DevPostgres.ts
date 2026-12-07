@@ -24,7 +24,6 @@ import * as PostgresMajor from "../PostgresMajor.ts";
 import type { PostgresAdminLayer } from "../PostgresProvisioning.ts";
 import type { SqlError } from "effect/sql/SqlError";
 import { devPostgresHost, devPostgresPort } from "./Declaration.ts";
-import { LoopbackPort } from "./DevValkey.ts";
 import { withFileLock } from "./FileLock.ts";
 import { stateDir } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
@@ -281,3 +280,9 @@ const platformPostgresServer = Effect.fn("devdb.platformPostgresServer")(functio
   }
   return server;
 });
+
+const LoopbackPort = S.NumberFromString.check(
+  S.isInt(),
+  S.isGreaterThanOrEqualTo(1),
+  S.isLessThanOrEqualTo(65535),
+);
