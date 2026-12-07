@@ -9,6 +9,12 @@ import { Snapshot } from "./Snapshot.ts";
 /** The loopback port the fleet service listens on. nixos/modules/alchemy-runner.nix publishes it on the tailnet. */
 export const port = 8780;
 
+/**
+ * The fleet service keeps one snapshot for five seconds. Its readers, the page and the
+ * `snapshots` stream, wait at least this long before reading again.
+ */
+export const snapshotTtl = "5 seconds";
+
 export class FleetApi extends HttpApi.make("fleet").add(
   HttpApiGroup.make("fleet").add(
     HttpApiEndpoint.get("snapshot", "/api/snapshot", { success: Snapshot }),

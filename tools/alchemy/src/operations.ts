@@ -56,6 +56,7 @@ export const operations: ReadonlyArray<Registered> = [
   Host.Version,
   Host.SiteRevision,
   Host.Dash,
+  Host.Snapshots,
   Host.Logs,
   FollowJob,
 ];

@@ -11,9 +11,7 @@ import { Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpStaticServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as FleetStatus from "../FleetStatus.ts";
-import { FleetApi, port } from "./Api.ts";
-
-const snapshotTtl = "5 seconds";
+import { FleetApi, port, snapshotTtl } from "./Api.ts";
 
 /** The server; it needs Nomad, Deployments, the queue Store and Alchemy's State for the snapshot. */
 export const layer = (options: { readonly webRoot: Option.Option<string> }) =>

@@ -133,6 +133,18 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
+     * The fleet service's snapshots on the host: the current one, then a new one every five
+     * seconds until interrupted. Interrupting drops the connection, which ends the host's read.
+     */
+    const snapshots = Stream.unwrap(
+      site.host.pipe(
+        Effect.map((host) =>
+          askStream(host, Host.Snapshots, {}, (client, sent) => client("snapshots", sent)),
+        ),
+      ),
+    );
+
+    /**
      * Store `value` at the KV v2 `path` with the `ops login` token the host holds. The value
      * travels in the rpc payload over ssh, never on a command line.
      */
@@ -267,6 +279,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       createRepository,
       deleteRepository,
       dash,
+      snapshots,
       logs,
       setSecret,
       secretKeys,
@@ -506,10 +519,28 @@ export const uploadBuild = Effect.fn("Remote.uploadBuild")(
 );
 
 /**
- * Call `operation` on `host` once: open the connection its executor serves (the front end for
- * a direct operation, `alchemy-runner operator` for an operator one), stop the call unless the
- * runner lists the operation with every key of `payload`, then run `use` with the client and
- * the payload. The connection closes when `use` ends; failures read as `fromRunner` says.
+ * Open the connection `operation`'s executor serves (the front end for a direct operation,
+ * `alchemy-runner operator` for an operator one), and stop the call unless the runner lists
+ * the operation with every key of `payload`. The connection lives in the caller's scope.
+ */
+const requestClient = <R extends Rpc.Any, P extends Rpc.PayloadConstructor<R> & object>(
+  host: string,
+  operation: { readonly executor: "direct" | "operator"; readonly name: string; readonly rpc: R },
+  payload: P,
+) =>
+  Effect.gen(function* () {
+    const { client, check } = yield* runnerClient(
+      RpcGroup.make(operation.rpc),
+      operation.executor === "operator" ? operatorSocket(host) : frontEndSocket(host),
+    );
+    yield* check(operation.name, Object.keys(payload));
+    return client;
+  });
+
+/**
+ * Call `operation` on `host` once: open its executor's connection, check the runner's list,
+ * then run `use` with the client. The connection closes when `use` ends; failures read as
+ * `fromRunner` says.
  */
 const ask = <
   R extends Rpc.Any,
@@ -527,13 +558,41 @@ const ask = <
   ) => Effect.Effect<A, E, Requires>,
 ) =>
   Effect.gen(function* () {
-    const { client, check } = yield* runnerClient(
-      RpcGroup.make(operation.rpc),
-      operation.executor === "operator" ? operatorSocket(host) : frontEndSocket(host),
-    );
-    yield* check(operation.name, Object.keys(payload));
+    const client = yield* requestClient(host, operation, payload);
     return yield* use(client, payload);
   }).pipe(Effect.scoped, fromRunner(operation.name), Effect.withSpan(`Remote.${operation.name}`));
+
+/**
+ * Like `ask`, for an operation that answers with a stream: keep the connection open for as long
+ * as the stream `use` builds runs, and stop the call unless the runner lists the operation.
+ * Interrupting the stream drops the connection, which ends the host's read.
+ */
+const askStream = <
+  R extends Rpc.Any,
+  P extends Rpc.PayloadConstructor<R> & object,
+  A,
+  E extends { readonly message: string },
+  Requires,
+>(
+  host: string,
+  operation: { readonly executor: "direct" | "operator"; readonly name: string; readonly rpc: R },
+  payload: P,
+  use: (
+    client: RpcClient.RpcClient.Flat<R, RpcClientError.RpcClientError>,
+    payload: P,
+  ) => Stream.Stream<A, E, Requires>,
+) =>
+  Stream.unwrap(
+    requestClient(host, operation, payload).pipe(
+      Effect.map((client) =>
+        use(client, payload).pipe(
+          Stream.mapError((error) => runnerFailure(operation.name, error)),
+          olderWithoutListStream,
+        ),
+      ),
+      fromRunner(operation.name),
+    ),
+  ).pipe(Stream.withSpan(`Remote.${operation.name}`));
 
 /**
  * The front end that `connection` reaches: a client of `group`, and the ops check against the
@@ -566,18 +625,20 @@ const runnerClient = Effect.fn("Remote.runnerClient")(function* <Rpcs extends Rp
 });
 
 /**
- * A call's failures as the operator reads them: the ops check's own, or the operation's name
- * with what the runner or the connection said.
+ * A call's failure as the operator reads it: the ops check's own, or the operation's name with
+ * what the runner or the connection said.
  */
+const runnerFailure = (name: string, error: { readonly message: string }) =>
+  error instanceof Exec.OpsError
+    ? error
+    : new Exec.OpsError({ message: `${name}: ${error.message}` });
+
+/** A whole call's failures as the operator reads them. */
 const fromRunner =
   (name: string) =>
   <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.mapError((error) =>
-        error instanceof Exec.OpsError
-          ? error
-          : new Exec.OpsError({ message: `${name}: ${error.message}` }),
-      ),
+      Effect.mapError((error) => runnerFailure(name, error)),
       olderWithoutList,
     );
 
@@ -585,6 +646,16 @@ const fromRunner =
 const olderWithoutList = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.catchDefect(effect, (defect) =>
     S.is(UnknownRequestTag)(defect) ? runnerOlder("it has no operation list") : Effect.die(defect),
+  );
+
+/** `olderWithoutList` for a stream: a defect anywhere in it reads as the same refusal. */
+const olderWithoutListStream = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
+  stream.pipe(
+    Stream.catchDefect((defect) =>
+      S.is(UnknownRequestTag)(defect)
+        ? Stream.fromEffect(runnerOlder("it has no operation list"))
+        : Stream.die(defect),
+    ),
   );
 
 /**
