@@ -53,8 +53,9 @@ export const RecordBranchStage = Operation.direct(
 );
 
 /**
- * Forget a recorded branch stage with its reconcile row; whether a stage was recorded. A stage
- * that still runs is destroyed before it is forgotten.
+ * Forget a recorded branch stage with its reconcile row; whether a stage was recorded. Forgetting
+ * destroys nothing: reconcile's retire destroys the stage first, and `ops discard` forgets it
+ * first, so a queued reconcile cannot deploy it again, and then destroys it.
  */
 export const ForgetBranchStage = Operation.direct(
   Rpc.make("forget-branch-stage", {
