@@ -1,13 +1,16 @@
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Alchemy from "alchemy";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { NodeFileSystem } from "@effect/platform-node";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { declareSiteWorker, forLiveStage, type DeclaredSiteWorkerProps } from "./SiteWorker.ts";
+import { declareSiteWorker, forLiveStage } from "./SiteWorker.ts";
 import type { SiteEntry } from "./StaticSite.ts";
 
 const site = (extra: Partial<SiteEntry> = {}): SiteEntry => ({
@@ -104,25 +107,43 @@ describe("SiteWorker.forLiveStage", () => {
 });
 
 describe("SiteWorker.declareSiteWorker", () => {
+  // A Worker registration asks for the stack it registers on; the test provides an empty one and
+  // reads the registered resource's Props, the same path the production call in alchemy.run.ts
+  // takes. Registration does not consult the provider collection, so an empty one satisfies the
+  // Worker effect's declared requirement. `__ALCHEMY_RUNTIME__` skips the deploy-time async binding
+  // hook (`onCreate`), which the compatibility date, routes and assets under test do not go
+  // through; skipping it keeps the registration synchronous so `runSync` can read the Props.
+  const stack = Layer.succeed(Alchemy.Stack, {
+    name: "test",
+    stage: "test",
+    resources: {},
+    bindings: {},
+    actions: {},
+  });
+  const providers = Layer.succeed(Cloudflare.Providers, {
+    kind: "ProviderCollection",
+    get: () => undefined,
+    providers: {},
+  });
+  const runtimeFlag = globalThis.__ALCHEMY_RUNTIME__;
+  beforeEach(() => {
+    globalThis.__ALCHEMY_RUNTIME__ = true;
+  });
+  afterEach(() => {
+    globalThis.__ALCHEMY_RUNTIME__ = runtimeFlag;
+  });
+
   it("declares the Worker with an explicit compatibility date", () => {
-    const declared: Array<{ id: string; props: DeclaredSiteWorkerProps }> = [];
-    Effect.runSync(
-      declareSiteWorker(
-        "site-worker-shop",
-        {
-          name: "shop-site",
-          host: "shop.example.com",
-          assets: { directory: "/work/site", notFoundHandling: "404-page" },
-        },
-        (id, props) =>
-          Effect.sync(() => {
-            declared.push({ id, props });
-          }),
-      ),
+    const worker = Effect.runSync(
+      declareSiteWorker("site-worker-shop", {
+        name: "shop-site",
+        host: "shop.example.com",
+        assets: { directory: "/work/site", notFoundHandling: "404-page" },
+      }).pipe(Effect.provide(Layer.merge(stack, providers))),
     );
-    assert.equal(declared.length, 1);
-    assert.equal(declared[0]?.id, "site-worker-shop");
-    assert.deepEqual(declared[0]?.props.compatibility, { date: "2026-11-17" });
-    assert.deepEqual(declared[0]?.props.routes, [{ pattern: "shop.example.com/*" }]);
+    assert.equal(worker.Type, "Cloudflare.Worker");
+    assert.equal(worker.LogicalId, "site-worker-shop");
+    assert.deepEqual(worker.Props.compatibility, { date: "2026-11-17" });
+    assert.deepEqual(worker.Props.routes, [{ pattern: "shop.example.com/*" }]);
   });
 });
