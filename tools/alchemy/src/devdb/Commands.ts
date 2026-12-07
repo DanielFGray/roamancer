@@ -39,7 +39,7 @@ import {
   dropDevValkeyLogin,
   ensureDevValkey,
   ensureDevValkeyLogin,
-  devValkeyName,
+  devValkeySettings,
 } from "./DevValkey.ts";
 import { ensurePasswords, type PasswordStore } from "./Passwords.ts";
 import { scramVerifier } from "./Scram.ts";
@@ -184,7 +184,7 @@ const drop = Command.make(
     const what = databases.length === 0 ? `every dev database of ${app}` : databases.join(", ");
     yield* confirm(`Drop ${what}, with the data?`, yes);
     yield* runClusterAction({ _tag: "Drop", app, databases });
-    if (databases.length === 0) yield* dropDevValkeyLogin(devValkeyName, app);
+    if (databases.length === 0) yield* dropDevValkeyLogin(devValkeySettings.name, app);
   }),
 ).pipe(
   Command.withDescription(
@@ -248,10 +248,10 @@ const runAction = Effect.fn("devdb.runAction")(function* (action: DevDbAction) {
     onNone: () => Effect.succeed({}),
     onSome: (login) =>
       Effect.gen(function* () {
-        const port = yield* ensureDevValkey();
+        yield* ensureDevValkey();
         const password = passwords.forRole(login.passwordRole);
-        yield* ensureDevValkeyLogin(devValkeyName, login, password);
-        return devValkeyEnvironment(login, password, port);
+        yield* ensureDevValkeyLogin(devValkeySettings.name, login, password);
+        return devValkeyEnvironment(login, password);
       }),
   });
   yield* writeEnv({
