@@ -15,13 +15,13 @@
     "build:web": "vite build web"
   },
   "dependencies": {
-    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",
     "@effect/sql-sqlite-node": "4.2.1",
     "@redis/client": "^5.12.1",
-    "alchemy": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.88",
     "effect": "4.2.1",
     "modern-tar": "0.8.6",
     "pg": "8.23.1"
