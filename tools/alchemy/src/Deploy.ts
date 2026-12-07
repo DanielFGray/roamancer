@@ -313,6 +313,32 @@ export const runAlchemy = Effect.fn("cli.runAlchemy")(function* (
   if (code !== 0) return yield* new AlchemyFailed({ code });
 });
 
+/**
+ * Alchemy's exit code for a drift check that found no drift but could not check every resource:
+ * an interrupted deploy left one mid-flight, and a plan or deploy finishes it.
+ */
+export const driftUncheckedCode = 3;
+
+/**
+ * Check `stage` for drift. Exit code 3 is an outcome of the check, not a crash: Alchemy found no
+ * drift and could not check a resource that an interrupted deploy left mid-flight. Print that and
+ * succeed, so the job reads as a report and the operator knows the next deploy recovers it.
+ */
+export const checkDrift = Effect.fn("cli.checkDrift")(function* (
+  stage: string,
+  env: Record<string, string>,
+) {
+  yield* runAlchemy(stageArgv("drift", stage), env).pipe(
+    Effect.catchTag("AlchemyFailed", (error) =>
+      error.code === driftUncheckedCode
+        ? Console.log(
+            `drift ${stage}: no drift found, but an interrupted deploy left a resource unchecked; the next deploy recovers it.`,
+          )
+        : Effect.fail(error),
+    ),
+  );
+});
+
 /** `ops state list [path]` and `ops state read <path>`: Alchemy's state store. */
 export const State = Operation.job("state", {
   summary: "List or read Alchemy's state store",

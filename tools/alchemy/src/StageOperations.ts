@@ -6,7 +6,7 @@
  */
 import { Effect, FileSystem, Option, Schema as S } from "effect";
 import { CliError } from "./CliError.ts";
-import { planOrDeploy, runAlchemy, stageArgv } from "./Deploy.ts";
+import { planOrDeploy, runAlchemy, stageArgv, checkDrift } from "./Deploy.ts";
 import * as Deployments from "./Deployments.ts";
 import * as Operation from "./Operation.ts";
 import { PlanStale } from "./queue/Errors.ts";
@@ -101,8 +101,7 @@ export const Drift = Operation.job(kinds.drift, {
   payload: StageRequest,
   subject: ({ stage }) => stage,
   recovery: ({ stage }) => planAgain(stage),
-  run: (request, job) =>
-    withSent(request, job.env, (env) => runAlchemy(stageArgv("drift", request.stage), env)),
+  run: (request, job) => withSent(request, job.env, (env) => checkDrift(request.stage, env)),
 });
 
 /** Deploy a recorded deployment again: its cartridge, origin and commit, images and all. */
