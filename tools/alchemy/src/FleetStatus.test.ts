@@ -116,15 +116,15 @@ describe("snapshot", () => {
     removeMirror: unused("Store", "removeMirror"),
     finishedSince: unused("Store", "finishedSince"),
   });
-  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, or the
-  // spawn fails (NotFound, as when the binary is missing from the unit's PATH) when the name is
-  // null, so a snapshot that cannot read it still shows jobs.
-  const tailscale = (dnsName: string | null) =>
+  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, exits 1
+  // (a host that is not logged in), or cannot be spawned (NotFound, as when the program is
+  // missing from the unit's PATH).
+  const tailscale = (dnsName: string | "exits 1" | "missing") =>
     Spawner.make((spawned) => {
       if (!ChildProcess.isStandardCommand(spawned) || spawned.command !== "tailscale") {
         return Effect.die("unexpected spawn in the fleet snapshot test");
       }
-      if (dnsName === null) {
+      if (dnsName === "missing") {
         return Effect.fail(
           PlatformError.systemError({
             _tag: "NotFound",
@@ -137,17 +137,19 @@ describe("snapshot", () => {
       return Effect.succeed(
         Spawner.makeHandle({
           pid: Spawner.ProcessId(1),
-          exitCode: Effect.succeed(Spawner.ExitCode(0)),
+          exitCode: Effect.succeed(Spawner.ExitCode(dnsName === "exits 1" ? 1 : 0)),
           exitStatus: Effect.succeed({
             _tag: "Exited",
-            code: Spawner.ExitCode(0),
+            code: Spawner.ExitCode(dnsName === "exits 1" ? 1 : 0),
           }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           stdin: Sink.drain,
           stdout: Stream.make(
             new TextEncoder().encode(
-              JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
+              dnsName === "exits 1"
+                ? ""
+                : JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
             ),
           ),
           stderr: Stream.empty,
@@ -191,17 +193,19 @@ describe("snapshot", () => {
     assert.doesNotMatch(render(taken), /waiting:/);
   });
 
-  it("keeps job health and counts, and links nothing, when tailscale cannot be spawned", async () => {
-    const taken = await read(tailscale(null));
-    assert.equal(taken.jobs._tag, "Available");
-    if (taken.jobs._tag !== "Available") return;
-    const shown = taken.jobs.items[0]!;
-    assert.equal(shown.health, "down");
-    assert.equal(shown.queued, 1);
-    assert.equal(shown.nomadUiUrl, null);
-    assert.equal(taken.nodes._tag, "Available");
-    assert.equal(taken.endpoints._tag, "Available");
-  });
+  for (const failure of ["exits 1", "missing"] as const) {
+    it(`keeps job health and counts, and links nothing, when tailscale ${failure === "missing" ? "cannot be spawned" : failure}`, async () => {
+      const taken = await read(tailscale(failure));
+      assert.equal(taken.jobs._tag, "Available");
+      if (taken.jobs._tag !== "Available") return;
+      const shown = taken.jobs.items[0]!;
+      assert.equal(shown.health, "down");
+      assert.equal(shown.queued, 1);
+      assert.equal(shown.nomadUiUrl, null);
+      assert.equal(taken.nodes._tag, "Available");
+      assert.equal(taken.endpoints._tag, "Available");
+    });
+  }
 });
 
 // Trimmed from the responses of a Nomad 2.0.7 dev agent.
