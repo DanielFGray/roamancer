@@ -249,8 +249,9 @@ const readJobs = Effect.fn("FleetStatus.readJobs")(function* (
   );
   const placed = yield* allocations;
   const uiBase = yield* nomadUiUrl;
-  // One instant for every job, so no two jobs' hours differ.
-  const now = Date.now();
+  // One instant for every job, so no two jobs' hours differ. Read from the clock service,
+  // so a test that provides the test clock sets the window.
+  const now = yield* Effect.clockWith((clock) => Effect.succeed(clock.currentTimeMillisUnsafe()));
   return yield* Effect.forEach(
     jobs,
     (job) => readJob(nomad, job, placed, Option.getOrNull(uiBase), now),
@@ -265,8 +266,9 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
   nomadUiUrl: string | null,
   now: number,
 ) {
-  const mine = allocations.filter((allocation) => allocation.JobID === job.ID);
-  const running = mine.filter((allocation) => allocation.ClientStatus === "running");
+  const running = allocations.filter(
+    (allocation) => allocation.JobID === job.ID && allocation.ClientStatus === "running",
+  );
   const [found, spec] = yield* Effect.all([
     Effect.forEach(running, (allocation) => nomad.allocationChecks(allocation.ID)),
     nomad.job(job.ID),
@@ -290,7 +292,7 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
     images: Option.match(spec, { onNone: () => [], onSome: images }),
     health: health({ status: job.Status, type: job.Type, checks, ...counts }),
     ...counts,
-    restartsLastHour: recentRestarts(mine, now),
+    restartsLastHour: recentRestarts(running, now),
     checks,
     dependencies: [],
     nomadUiUrl: nomadUiUrl === null ? null : nomadJobUrl(nomadUiUrl, job.ID),
@@ -301,19 +303,29 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
 const restartWindow = 60 * 60 * 1000;
 
 /**
- * Task restarts across a job's running allocations in the hour before `now` (epoch ms),
- * from each task's `Restarting` events. The `Restarts` counter counts without saying when,
- * so it cannot tell which fall inside the hour. An allocation Nomad has replaced takes its
- * own restarts out of the count, so a crash loop shows the restarts of the allocation
- * running now: enough to spot the loop, less than its total since the hour began.
+ * Task restarts in the hour before `now` (epoch ms) across `running`, the job's running
+ * allocations, from each task's `Restarting` events. An event stamped after `now`, as a
+ * client clock set ahead of this host's writes it, is not a restart that has happened, so
+ * the window ends at `now` too.
+ *
+ * Nomad keeps only the latest ten events per task. Four restarts, each leaving a
+ * Terminated, a Restarting and a Started event, already fill more than ten, so the retained
+ * history shows about three and the count stops rising: above zero it proves the task
+ * restarted in the last hour, and it cannot tell a job that restarted four times from one
+ * that restarted forty. Nomad's own `Restarts` counter holds the total but no time. An
+ * allocation Nomad has replaced takes its restarts with it, so a crash loop shows the
+ * restarts of the allocations running now.
  */
-export const recentRestarts = (allocations: ReadonlyArray<PlacedAllocation>, now: number): number =>
+const recentRestarts = (allocations: ReadonlyArray<PlacedAllocation>, now: number): number =>
   allocations
-    .filter((allocation) => allocation.ClientStatus === "running")
     .flatMap((allocation) => Object.values(allocation.TaskStates ?? {}))
     .flatMap((task) => task.Events ?? [])
-    .filter((event) => event.Type === "Restarting" && event.Time / 1e6 >= now - restartWindow)
-    .length;
+    .filter(
+      (event) =>
+        event.Type === "Restarting" &&
+        event.Time / 1e6 >= now - restartWindow &&
+        event.Time / 1e6 <= now,
+    ).length;
 
 const readNodes = Effect.fn("FleetStatus.readNodes")(function* (
   nomad: typeof Nomad.Service,

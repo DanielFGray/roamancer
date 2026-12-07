@@ -24,8 +24,10 @@ export const JobStatus = S.Struct({
   starting: S.Number,
   queued: S.Number,
   // Task restarts in the last hour, across the job's running allocations: the signal a
-  // crash loop gives while health still reads clean between restarts. A runner older than
-  // this field sends none, so decoding defaults it to zero.
+  // crash loop gives while health still reads clean between restarts. Nomad keeps only the
+  // latest ten events per task, so a count above zero proves a recent restart, and a task
+  // that restarted many times shows about three, not the total. A runner older than this
+  // field sends none, so decoding defaults it to zero.
   restartsLastHour: S.Number.pipe(S.withDecodingDefaultKey(Effect.succeed(0))),
   checks: S.Array(S.Struct({ service: S.String, status: S.String })),
   // The jobs it connects to that are down or stopped. A job whose own state is healthy
