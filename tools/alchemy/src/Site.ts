@@ -1,7 +1,6 @@
 /**
- * The installation's facts, as `ops` needs them: the site folder that OPS_SITE names and the
- * control host in its site.toml. The nixos flakes read the whole file when Nix builds a host;
- * this reads only what the workstation commands use.
+ * The site folder that OPS_SITE names and the settings that `ops` and the runner read from
+ * its site.toml. The NixOS flakes read the full file when Nix builds a host.
  */
 import * as nodePath from "node:path";
 import { Config, Context, Effect, FileSystem, Layer, Option, Path, Schema as S } from "effect";
