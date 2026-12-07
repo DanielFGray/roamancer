@@ -1,16 +1,17 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcess } from "effect/process";
+import * as Spawner from "effect/process/ChildProcessSpawner";
 import { inMemoryState } from "alchemy/State";
 import * as S from "effect/Schema";
 import { Nomad, NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import { Deployments } from "./Deployments.ts";
-import { OpsError } from "./Exec.ts";
 import { Store } from "./queue/Store.ts";
-import { Site } from "./Site.ts";
 import {
   health,
   nodeStatus,
@@ -114,14 +115,41 @@ describe("snapshot", () => {
     removeMirror: unused("Store", "removeMirror"),
     finishedSince: unused("Store", "finishedSince"),
   });
-  const site = {
-    folder: Effect.succeed("/site"),
-    host: Effect.succeed("control"),
-    registry: Effect.succeed("registry.cluster:5000"),
-    nomadUiUrl: Effect.succeed(base),
-  } satisfies Context.Service.Shape<typeof Site>;
+  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, or
+  // exits 1 when the name is null, so a snapshot that cannot read it still shows jobs.
+  const tailscale = (dnsName: string | null) =>
+    Spawner.make((spawned) => {
+      if (!ChildProcess.isStandardCommand(spawned) || spawned.command !== "tailscale") {
+        return Effect.die("unexpected spawn in the fleet snapshot test");
+      }
+      return Effect.succeed(
+        Spawner.makeHandle({
+          pid: Spawner.ProcessId(1),
+          exitCode: Effect.succeed(Spawner.ExitCode(dnsName === null ? 1 : 0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: Spawner.ExitCode(dnsName === null ? 1 : 0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            new TextEncoder().encode(
+              dnsName === null
+                ? ""
+                : JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
 
-  const read = (withSite: Context.Service.Shape<typeof Site> = site) =>
+  const read = (spawner: Spawner.ChildProcessSpawner["Service"]) =>
     Effect.runPromise(
       snapshot().pipe(
         Effect.provide(
@@ -129,22 +157,22 @@ describe("snapshot", () => {
             Layer.succeed(Nomad, nomad),
             Layer.succeed(Deployments, deployments),
             Layer.succeed(Store, store),
-            Layer.succeed(Site, withSite),
+            Layer.succeed(Spawner.ChildProcessSpawner, spawner),
             inMemoryState(),
           ),
         ),
       ),
     );
 
-  it("links each job to its page in Nomad's UI, from the site's base", async () => {
-    const taken = await read();
+  it("links each job to its page in Nomad's UI, from the host's MagicDNS name", async () => {
+    const taken = await read(tailscale("control.tail.example."));
     assert.equal(taken.jobs._tag, "Available");
     if (taken.jobs._tag !== "Available") return;
     assert.equal(taken.jobs.items[0]?.nomadUiUrl, `${base}/ui/jobs/giglist-api`);
   });
 
   it("carries no allocation or placement detail, and renders no waiting lines", async () => {
-    const taken = await read();
+    const taken = await read(tailscale("control.tail.example."));
     assert.equal(taken.jobs._tag, "Available");
     if (taken.jobs._tag !== "Available") return;
     const shown = taken.jobs.items[0]!;
@@ -153,19 +181,14 @@ describe("snapshot", () => {
     assert.doesNotMatch(render(taken), /waiting:/);
   });
 
-  it("reports a Nomad UI base it cannot use on the Jobs section only", async () => {
-    const taken = await read({
-      ...site,
-      nomadUiUrl: Effect.fail(
-        new OpsError({
-          message: "site.toml cluster.nomadUiUrl must be an absolute http or https URL",
-        }),
-      ),
-    });
-    assert.equal(taken.jobs._tag, "Unavailable");
-    if (taken.jobs._tag === "Unavailable") {
-      assert.match(taken.jobs.reason, /cluster\.nomadUiUrl/);
-    }
+  it("keeps job health and counts, and links nothing, when tailscale status cannot be read", async () => {
+    const taken = await read(tailscale(null));
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    const shown = taken.jobs.items[0]!;
+    assert.equal(shown.health, "down");
+    assert.equal(shown.queued, 1);
+    assert.equal(shown.nomadUiUrl, null);
     assert.equal(taken.nodes._tag, "Available");
     assert.equal(taken.endpoints._tag, "Available");
   });
