@@ -75,29 +75,26 @@ export const Tui = OpenTui.component(Fleet, {
       (section) => section.key === model.tab,
     );
     const rows = selected?.rows ?? [];
-    return h.box
-      .style({ flexDirection: "column", border: true, height: "100%" })
-      .title("Fleet")
-      .children(
-        // Four labels a line, so all eight and the selection fit an 80-column terminal.
-        tabBar(h, model.tab, 0),
-        tabBar(h, model.tab, 4),
-        statusLine(h, model),
-        ...(model.failure === null ? [] : [failureLine(h, model.failure)]),
-        h.scrollbox
-          // flexBasis 0 makes the section take the room the header leaves, however tall it is.
-          .style({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0, border: true })
-          .title(selected?.key ?? model.tab)
-          // Arrow, PageUp/PageDown, Home and End keys scroll the section while it is focused.
-          .focused(true)
-          .children(
-            ...(snapshot === null
-              ? [h.text.style({ fg: "gray" }).children("waiting for the first snapshot")]
-              : rows.length === 0
-                ? [h.text.style({ fg: "gray" }).children("none")]
-                : rows.map((row) => rowLine(h, row))),
-          ),
-      );
+    return h.box.style({ flexDirection: "column", height: "100%" }).children(
+      // Four labels a line, so all eight and the selection fit an 80-column terminal.
+      tabBar(h, model.tab, 0),
+      tabBar(h, model.tab, 4),
+      statusLine(h, model),
+      ...(model.failure === null ? [] : [failureLine(h, model.failure)]),
+      h.scrollbox
+        // flexBasis 0 makes the section take the room the header leaves, however tall it is.
+        .style({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0, border: true })
+        .title(selected?.key ?? model.tab)
+        // Arrow, PageUp/PageDown, Home and End keys scroll the section while it is focused.
+        .focused(true)
+        .children(
+          ...(snapshot === null
+            ? [h.text.style({ fg: "gray" }).children("waiting for the first snapshot")]
+            : rows.length === 0
+              ? [h.text.style({ fg: "gray" }).children("none")]
+              : rows.map((row) => rowLine(h, row))),
+        ),
+    );
   },
 });
 
