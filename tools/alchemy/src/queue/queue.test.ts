@@ -2008,16 +2008,8 @@ describe("branch stages", () => {
             status: "staged",
             detail: "staged",
           });
-          yield* store.saveMirror({
-            stage: "shop--feat-rocks",
-            pushedCommit: "a",
-            status: "pushed",
-            detail: "pushed",
-          });
-
           assert.equal(yield* store.forgetBranchStage("shop--feat-rocks"), true);
           assert.equal(Option.isNone(yield* store.getReconcile("shop--feat-rocks")), true);
-          assert.equal(Option.isNone(yield* store.getMirror("shop--feat-rocks")), true);
           assert.equal(yield* store.forgetBranchStage("shop--feat-rocks"), false);
           assert.deepEqual(yield* store.listBranchStages(), []);
         }),

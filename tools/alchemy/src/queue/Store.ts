@@ -655,10 +655,15 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       });
     });
 
+    /** Forget what reconcile last recorded for `stage`, as a stage that no target names does. */
+    const removeReconcile = Effect.fn("Store.removeReconcile")(function* (stage: string) {
+      yield* sql`DELETE FROM reconciles WHERE stage = ${stage}`;
+    });
+
     /**
-     * Forget the recorded branch stage `stage`, with what reconcile and the mirror recorded for
-     * it, in one transaction; whether a branch held it. A retire and `ops discard` both make the
-     * stage disappear from every target list, so no later run deploys or destroys it again.
+     * Forget the recorded branch stage `stage`, with its reconcile row, in one transaction;
+     * whether a branch held it. A retire and `ops discard` both make the stage disappear from
+     * every target list, so no later run deploys or destroys it again.
      */
     const forgetBranchStage = Effect.fn("Store.forgetBranchStage")(function* (stage: string) {
       return yield* sql.withTransaction(
@@ -667,8 +672,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
             DELETE FROM branch_stages WHERE stage = ${stage} RETURNING stage
           `;
           if (rows.length === 0) return false;
-          yield* sql`DELETE FROM reconciles WHERE stage = ${stage}`;
-          yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
+          yield* removeReconcile(stage);
           return true;
         }),
       );
@@ -746,6 +750,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       listBranchStages,
       recordBranchStage,
       forgetBranchStage,
+      removeReconcile,
       finishedSince,
     } as const;
   }),

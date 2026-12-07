@@ -119,6 +119,7 @@ describe("snapshot", () => {
     listBranchStages: () => Effect.succeed([]),
     recordBranchStage: unused("Store", "recordBranchStage"),
     forgetBranchStage: unused("Store", "forgetBranchStage"),
+    removeReconcile: unused("Store", "removeReconcile"),
     finishedSince: unused("Store", "finishedSince"),
   });
   // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, exits 1

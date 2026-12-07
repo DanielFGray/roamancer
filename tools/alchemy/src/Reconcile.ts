@@ -232,22 +232,54 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
       onFailure: (error) => note(before, "unreachable", describeFailure(error)),
       onSuccess: (seen) => actOn(app, target, seen, before, deps),
     }),
+    // A branch stage can be discarded or retired while this job runs: the job read the record
+    // before it went, so it would save a row for a stage no target names. The row goes with it,
+    // also when the run failed after saving one.
+    Effect.ensuring(dropRowIfUntracked(app, target)),
   );
   yield* mirrorDeployed(app, target, deps);
 });
+
+/**
+ * Delete the reconcile row of a branch stage that no record names any more. The live stage and
+ * the develop copy are always targets, so only a branch target can become untracked mid-run. A
+ * finalizer must not fail the job whose outcome is already recorded, so a store error is logged.
+ */
+const dropRowIfUntracked = (app: string, target: Target) => {
+  if (target.branch === null) return Effect.void;
+  const stage = deriveIn(target.copy, app);
+  return Effect.flatMap(StoreService, (store) =>
+    store.getBranchStage(stage).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => store.removeReconcile(stage),
+          onSome: () => Effect.void,
+        }),
+      ),
+    ),
+  ).pipe(
+    Effect.matchCauseEffect({
+      onFailure: (cause) =>
+        Console.error(`${stage}: could not drop its reconcile row: ${Cause.pretty(cause)}`),
+      onSuccess: () => Effect.void,
+    }),
+  );
+};
 
 /**
  * Push the stage's last deployed commit to GitHub when the app has a mirror target and GitHub
  * does not hold that commit yet (docs/design/github-mirror.md). It runs after every reconcile
  * run, so a failed push is tried again a minute later, and an app that gets its target after a
  * deploy catches up with no new deploy. A failure, also a failed read of the target, is a
- * status on show in `ops dash`, not a failed job, as an unreachable repository is.
+ * status on show in `ops dash`, not a failed job, as an unreachable repository is. Only the live
+ * release and the develop copy are mirrored; a branch stage's branch never reaches GitHub.
  */
 const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   app: string,
   target: Target,
   deps: ReconcileDeps,
 ) {
+  if (target.branch !== null) return;
   const store = yield* StoreService;
   const stage = deriveIn(target.copy, app);
   const deployed = Option.flatMap(yield* store.getReconcile(stage), (state) =>
@@ -540,9 +572,8 @@ const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
 
 /**
  * Destroy a branch stage once and forget it: its jobs, its staged databases and its tailnet
- * Service, then its record, its reconcile row and its mirror row. No target names it
- * afterwards, so no later run destroys it again. A failed destroy keeps the record, so the next
- * run destroys again.
+ * Service, then its record and its reconcile row. No target names it afterwards, so no later
+ * run destroys it again. A failed destroy keeps the record, so the next run destroys again.
  */
 const retireBranch = Effect.fn("Reconcile.retireBranch")(function* (
   app: string,

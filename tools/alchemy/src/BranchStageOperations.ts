@@ -53,8 +53,8 @@ export const RecordBranchStage = Operation.direct(
 );
 
 /**
- * Forget a recorded branch stage, with what reconcile and the mirror last recorded for it;
- * whether a stage was recorded. A stage that still runs is destroyed before it is forgotten.
+ * Forget a recorded branch stage with its reconcile row; whether a stage was recorded. A stage
+ * that still runs is destroyed before it is forgotten.
  */
 export const ForgetBranchStage = Operation.direct(
   Rpc.make("forget-branch-stage", {
@@ -63,7 +63,7 @@ export const ForgetBranchStage = Operation.direct(
     error: Operation.Refused,
   }),
   {
-    summary: "Forget a recorded branch stage and its reconcile and mirror records",
+    summary: "Forget a recorded branch stage and its reconcile row",
     serve: (group) =>
       group.toLayerHandler("forget-branch-stage", ({ stage }) =>
         Effect.flatMap(Store, (store) => store.forgetBranchStage(stage)).pipe(

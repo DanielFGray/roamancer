@@ -319,6 +319,9 @@ const harness = () => {
   /** Record a branch stage of the app `shop`, as `ops stage` does through the front end. */
   const recordBranchStage = (branch: string, stage: string) =>
     run(Effect.flatMap(Store, (store) => store.recordBranchStage({ app: "shop", branch, stage })));
+  /** Forget a branch stage, as `ops discard` and a retire do. */
+  const forgetBranchStage = (stage: string) =>
+    run(Effect.flatMap(Store, (store) => store.forgetBranchStage(stage)));
   /** The stage's reconcile row, none after a retire forgot it. */
   const reconcileRow = (stage: string) =>
     run(Effect.flatMap(Store, (store) => store.getReconcile(stage)));
@@ -335,6 +338,7 @@ const harness = () => {
     deps,
     run,
     recordBranchStage,
+    forgetBranchStage,
     reconcileRow,
     branchStageRow,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -981,6 +985,39 @@ describe("branch stages", () => {
     }
   });
 
+  it("drops the reconcile row of a branch stage discarded while its reconcile runs", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      await stageBranch(h, "feat/rocks");
+      const second = h.repo.push("second", { "b.txt": "2" }, "feat/rocks");
+      await h.signOff(second.tree, second.commit);
+      // `ops discard`'s forget is a direct operation: it can arrive while a queued reconcile
+      // runs, after that job read the record and before it saves its outcome.
+      const base = h.deps();
+      const outcome = await h.reconcile(
+        {
+          stage: (command, stage, env) =>
+            command === "deploy"
+              ? Effect.promise(() => h.forgetBranchStage(stage)).pipe(
+                  Effect.andThen(base.stage(command, stage, env)),
+                )
+              : base.stage(command, stage, env),
+        },
+        "shop--feat-rocks",
+      );
+      assert.equal(outcome._tag, "Success");
+      assert.equal(h.calls.deployed.at(-1)!.stage, "shop--feat-rocks", "the run deployed");
+      assert.equal(
+        Option.isNone(await h.reconcileRow("shop--feat-rocks")),
+        true,
+        "no row survives for a stage nothing records",
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("keeps a branch stage whose destroy failed, so the next run destroys it again", async () => {
     const h = harness();
     try {
@@ -1264,6 +1301,23 @@ describe("GitHub mirror", () => {
       h.knobs.mirrorTarget = Option.none();
       assert.equal((await h.reconcile())._tag, "Success");
       assert.equal(await h.mirror(), null);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("pushes no branch stage to GitHub, and records no mirror row for it", async () => {
+    const h = harness();
+    const remote = github(h);
+    try {
+      h.repo.git("checkout", "--quiet", "-b", "feat/rocks");
+      await shipped(h, "on the branch", "feat/rocks");
+      await h.recordBranchStage("feat/rocks", "shop--feat-rocks");
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.equal((await h.status("shop--feat-rocks")).status, "staged");
+      assert.equal(remote.head("feat/rocks"), "", "the branch stage stays off GitHub");
+      assert.equal(remote.head("main"), "", "and main is not pushed in its place");
+      assert.equal(await h.mirror("shop--feat-rocks"), null, "no mirror row names the stage");
     } finally {
       h.cleanup();
     }
