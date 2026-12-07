@@ -15,6 +15,7 @@ import {
   JobNotFound,
   JobNotStarting,
   NewerDatabase,
+  StageTaken,
   UnknownOperation,
 } from "./Errors.ts";
 import { JobState, MirrorStatus, ReconcileStatus, type JobState as JobStateT } from "./Kinds.ts";
@@ -197,6 +198,28 @@ const readers = (registry: ReadonlyArray<Registered>) => {
 
   return { operationOf, toJob, toRunnableJob };
 };
+
+const BranchStageRow = S.Struct({
+  stage: S.String,
+  app: S.String,
+  branch: S.String,
+  created_at: S.String,
+});
+
+/** A branch stage: the one stage an app gives one branch of its repository, `<app>--<slug>`. */
+export type BranchStage = {
+  readonly stage: string;
+  readonly app: string;
+  readonly branch: string;
+  readonly createdAt: string;
+};
+
+const toBranchStage = (row: typeof BranchStageRow.Type): BranchStage => ({
+  stage: row.stage,
+  app: row.app,
+  branch: row.branch,
+  createdAt: row.created_at,
+});
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
@@ -587,6 +610,70 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
     const removeMirror = Effect.fn("Store.removeMirror")(function* (stage: string) {
       yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
     });
+
+    /** The recorded branch stage `stage`, none when no branch holds it. */
+    const getBranchStage = Effect.fn("Store.getBranchStage")(function* (stage: string) {
+      const rows = yield* sql<typeof BranchStageRow.Type>`
+        SELECT * FROM branch_stages WHERE stage = ${stage}
+      `;
+      return Option.fromNullishOr(rows[0]).pipe(Option.map(toBranchStage));
+    });
+
+    /** Every recorded branch stage, by app and stage. */
+    const listBranchStages = Effect.fn("Store.listBranchStages")(function* () {
+      const rows = yield* sql<typeof BranchStageRow.Type>`
+        SELECT * FROM branch_stages ORDER BY app, stage
+      `;
+      return rows.map(toBranchStage);
+    });
+
+    /**
+     * Record that `branch` of `app` has the stage `stage`. Recording the same pair again keeps
+     * its row, so a second `ops stage` on a branch changes nothing. Fails when another branch
+     * already holds that stage name, which two branch names can slug to.
+     */
+    const recordBranchStage = Effect.fn("Store.recordBranchStage")(function* (input: {
+      readonly app: string;
+      readonly branch: string;
+      readonly stage: string;
+    }) {
+      const rows = yield* sql<typeof BranchStageRow.Type>`
+        INSERT INTO branch_stages (stage, app, branch, created_at)
+        VALUES (${input.stage}, ${input.app}, ${input.branch}, ${sql.literal(nowSql)})
+        ON CONFLICT (stage) DO UPDATE SET app = excluded.app, branch = excluded.branch
+          WHERE branch_stages.app = excluded.app AND branch_stages.branch = excluded.branch
+        RETURNING *
+      `;
+      const row = rows[0];
+      if (row !== undefined) return toBranchStage(row);
+      // The insert changed nothing, so the stage already names another branch.
+      const held = yield* getBranchStage(input.stage);
+      return yield* new StageTaken({
+        stage: input.stage,
+        branch: input.branch,
+        heldBy: Option.match(held, { onNone: () => "", onSome: (row) => row.branch }),
+      });
+    });
+
+    /**
+     * Forget the recorded branch stage `stage`, with what reconcile and the mirror recorded for
+     * it, in one transaction; whether a branch held it. A retire and `ops discard` both make the
+     * stage disappear from every target list, so no later run deploys or destroys it again.
+     */
+    const forgetBranchStage = Effect.fn("Store.forgetBranchStage")(function* (stage: string) {
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<{ stage: string }>`
+            DELETE FROM branch_stages WHERE stage = ${stage} RETURNING stage
+          `;
+          if (rows.length === 0) return false;
+          yield* sql`DELETE FROM reconciles WHERE stage = ${stage}`;
+          yield* sql`DELETE FROM mirrors WHERE stage = ${stage}`;
+          return true;
+        }),
+      );
+    });
+
     /** The first job of one of `kinds` that finished after `job` did; none when there is none. */
     const finishedSince = Effect.fn("Store.finishedSince")(function* (
       job: { readonly id: number; readonly finishedAt: string },
@@ -655,6 +742,10 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       listMirrors,
       saveMirror,
       removeMirror,
+      getBranchStage,
+      listBranchStages,
+      recordBranchStage,
+      forgetBranchStage,
       finishedSince,
     } as const;
   }),
@@ -679,6 +770,7 @@ export type StoreError =
   | JobNotStarting
   | JobNotActive
   | CancelRefused
+  | StageTaken
   | UnknownOperation;
 
 /**
@@ -832,4 +924,16 @@ const migrations: ReadonlyArray<
         )
       `;
     }),
+
+  // Branch stages (docs/design/staged-releases.md "Stage lifecycle"): each branch of an app
+  // that `ops stage` recorded, which reconcile deploys and retires. The stage name is the key,
+  // so a name names one branch; the branch is kept whole, as its ref and the mirror use it.
+  (sql) => sql`
+    CREATE TABLE branch_stages (
+      stage TEXT PRIMARY KEY NOT NULL,
+      app TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `,
 ];

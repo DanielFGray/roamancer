@@ -64,6 +64,17 @@ export class UnknownOperation extends S.TaggedError<UnknownOperation>()("Unknown
   }
 }
 
+/** Two branches whose names slug to one stage: the second cannot take the first's stage name. */
+export class StageTaken extends S.TaggedError<StageTaken>()("StageTaken", {
+  stage: S.String,
+  branch: S.String,
+  heldBy: S.String,
+}) {
+  override get message() {
+    return `${this.stage} is already the stage of branch ${this.heldBy}; branch ${this.branch} would share its name. Rename one branch, or run \`ops discard ${this.stage}\``;
+  }
+}
+
 export class UnitsError extends S.TaggedError<UnitsError>()("UnitsError", {
   message: S.String,
 }) {}
