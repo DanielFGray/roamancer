@@ -339,7 +339,11 @@ export const checkDrift = Effect.fn("cli.checkDrift")(function* (
   );
 });
 
-/** `ops state list [path]` and `ops state read <path>`: Alchemy's state store. */
+/**
+ * `ops state list [path]` and `ops state read <path>`: Alchemy's state store. From beta.88 a read
+ * prints a marker in place of a stored secret; only the operator reads that output, and no code
+ * here parses it.
+ */
 export const State = Operation.job("state", {
   summary: "List or read Alchemy's state store",
   payload: S.Struct({
