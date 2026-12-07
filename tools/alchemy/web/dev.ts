@@ -6,10 +6,9 @@
  *   ssh -L 8780:127.0.0.1:8780 <control host>
  *   bun run dev:web
  */
-// A module, so the HTML import can be awaited at the top level.
-export {};
+import { port } from "../src/fleet/Api.ts";
 
-const fleet = new URL("http://127.0.0.1:8780");
+const fleet = new URL(`http://127.0.0.1:${port}`);
 const page = (await import("./index.html")).default;
 
 const server = Bun.serve({
