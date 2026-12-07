@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import { PlatformError } from "effect";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { inMemoryState } from "alchemy/State";
@@ -115,29 +116,38 @@ describe("snapshot", () => {
     removeMirror: unused("Store", "removeMirror"),
     finishedSince: unused("Store", "finishedSince"),
   });
-  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, or
-  // exits 1 when the name is null, so a snapshot that cannot read it still shows jobs.
+  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, or the
+  // spawn fails (NotFound, as when the binary is missing from the unit's PATH) when the name is
+  // null, so a snapshot that cannot read it still shows jobs.
   const tailscale = (dnsName: string | null) =>
     Spawner.make((spawned) => {
       if (!ChildProcess.isStandardCommand(spawned) || spawned.command !== "tailscale") {
         return Effect.die("unexpected spawn in the fleet snapshot test");
       }
+      if (dnsName === null) {
+        return Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "ChildProcessSpawner",
+            method: "spawn",
+            pathOrDescriptor: "tailscale",
+          }),
+        );
+      }
       return Effect.succeed(
         Spawner.makeHandle({
           pid: Spawner.ProcessId(1),
-          exitCode: Effect.succeed(Spawner.ExitCode(dnsName === null ? 1 : 0)),
+          exitCode: Effect.succeed(Spawner.ExitCode(0)),
           exitStatus: Effect.succeed({
             _tag: "Exited",
-            code: Spawner.ExitCode(dnsName === null ? 1 : 0),
+            code: Spawner.ExitCode(0),
           }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           stdin: Sink.drain,
           stdout: Stream.make(
             new TextEncoder().encode(
-              dnsName === null
-                ? ""
-                : JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
+              JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
             ),
           ),
           stderr: Stream.empty,
@@ -181,7 +191,7 @@ describe("snapshot", () => {
     assert.doesNotMatch(render(taken), /waiting:/);
   });
 
-  it("keeps job health and counts, and links nothing, when tailscale status cannot be read", async () => {
+  it("keeps job health and counts, and links nothing, when tailscale cannot be spawned", async () => {
     const taken = await read(tailscale(null));
     assert.equal(taken.jobs._tag, "Available");
     if (taken.jobs._tag !== "Available") return;
