@@ -27,9 +27,26 @@ import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
 import * as Stage from "./StageOperations.ts";
 import { Remote } from "./Remote.ts";
+import type { Snapshot } from "./fleet/Snapshot.ts";
 import { type FakeHost, fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 import { secret } from "./secrets.ts";
 import { Site } from "./Site.ts";
+
+/** A fleet snapshot with every section answered and empty. */
+const fleetSnapshot = (takenAt: string): Snapshot => {
+  const empty = { _tag: "Available", items: [] } as const;
+  return {
+    takenAt,
+    jobs: empty,
+    nodes: empty,
+    apps: empty,
+    runner: empty,
+    reconciles: empty,
+    mirrors: empty,
+    dashboards: empty,
+    endpoints: empty,
+  };
+};
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 describe("flakeHosts", () => {
@@ -213,6 +230,32 @@ describe("Remote", () => {
     const { error } = await execute(
       Effect.flatMap(Remote, (remote) => remote.dash()),
       { olderRunner: true, output: () => "Usage: alchemy-runner\n" },
+    );
+    assert.match(String(error), /run ops switch/);
+  });
+
+  it("streams the decoded fleet snapshots the runner offers", async () => {
+    const taken = [
+      fleetSnapshot("2026-12-07T09:00:00.000Z"),
+      fleetSnapshot("2026-12-07T09:00:05.000Z"),
+    ];
+    const seen: Array<Snapshot> = [];
+    const { error } = await execute(
+      Effect.flatMap(Remote, (remote) =>
+        Stream.runForEach(remote.snapshots, (snapshot) =>
+          Effect.sync(() => void seen.push(snapshot)),
+        ),
+      ),
+      { host: { snapshots: taken } },
+    );
+    assert.equal(error, undefined);
+    assert.deepEqual(seen, taken);
+  });
+
+  it("stops the snapshot stream with run ops switch when the runner lacks it", async () => {
+    const { error } = await execute(
+      Effect.flatMap(Remote, (remote) => Stream.runDrain(remote.snapshots)),
+      { host: { withoutSnapshotsOperation: true } },
     );
     assert.match(String(error), /run ops switch/);
   });

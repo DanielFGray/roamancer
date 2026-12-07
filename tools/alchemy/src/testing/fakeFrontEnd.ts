@@ -7,6 +7,7 @@ import { type Cause, Effect, Layer, Queue, Redacted, Sink, Stdio, Stream } from 
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { RpcGroup, RpcServer } from "effect/rpc";
 import { serialization } from "../gate/HandOff.ts";
+import type { Snapshot } from "../fleet/Snapshot.ts";
 import * as Follow from "../FollowOperation.ts";
 import * as Host from "../HostOperations.ts";
 import { Listing, listingLayer, type Operation, type Registered, Refused } from "../Operation.ts";
@@ -38,8 +39,12 @@ export interface FakeHost {
   readonly revision?: string;
   /** A runner from before `site-revision`: it neither lists nor serves it. */
   readonly withoutSiteOperation?: boolean;
+  /** A runner from before `snapshots`: it neither lists nor serves it. */
+  readonly withoutSnapshotsOperation?: boolean;
   /** The site folder's commit the runner was built with; none when its wrapper records none. */
   readonly siteRevision?: string;
+  /** The fleet snapshots a live `snapshots` call streams, in order. */
+  readonly snapshots?: ReadonlyArray<Snapshot>;
   /** What each queued job writes, and its exit code; without `exit` it never ends. */
   readonly job?: { readonly output: ReadonlyArray<string>; readonly exit?: number };
   /** The lines a Nomad job's logs hold. */
@@ -116,7 +121,14 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
-const operatorServed = [Host.Version, Host.SiteRevision, Host.Dash, Host.Logs, Follow.FollowJob];
+const operatorServed = [
+  Host.Version,
+  Host.SiteRevision,
+  Host.Dash,
+  Host.Snapshots,
+  Host.Logs,
+  Follow.FollowJob,
+];
 
 /**
  * The operator executor as `ssh ctl alchemy-runner operator` reaches it. It records each logs
@@ -128,10 +140,11 @@ export const fakeOperator = Effect.fnUntraced(function* (
 ) {
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
-  const served =
-    host.withoutSiteOperation === true
-      ? operatorServed.filter((operation) => operation !== Host.SiteRevision)
-      : operatorServed;
+  const served = operatorServed.filter(
+    (operation) =>
+      !(host.withoutSiteOperation === true && operation === Host.SiteRevision) &&
+      !(host.withoutSnapshotsOperation === true && operation === Host.Snapshots),
+  );
   const handlers = Layer.mergeAll(
     listingLayer(served),
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
@@ -145,6 +158,9 @@ export const fakeOperator = Effect.fnUntraced(function* (
         : Effect.succeed(host.siteRevision),
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
+    RpcGroup.make(Host.Snapshots.rpc).toLayerHandler("snapshots", () =>
+      Stream.fromIterable(host.snapshots ?? []),
+    ),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
       const { output, exit } = host.job ?? { output: [], exit: 0 };
       return Stream.concat(

@@ -133,6 +133,18 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     });
 
     /**
+     * The fleet service's snapshots on the host: the current one, then a new one every five
+     * seconds until interrupted. Interrupting drops the connection, which ends the host's read.
+     */
+    const snapshots = Stream.unwrap(
+      site.host.pipe(
+        Effect.map((host) =>
+          askStream(host, Host.Snapshots, {}, (client, sent) => client("snapshots", sent)),
+        ),
+      ),
+    );
+
+    /**
      * Store `value` at the KV v2 `path` with the `ops login` token the host holds. The value
      * travels in the rpc payload over ssh, never on a command line.
      */
@@ -267,6 +279,7 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       createRepository,
       deleteRepository,
       dash,
+      snapshots,
       logs,
       setSecret,
       secretKeys,
@@ -534,6 +547,43 @@ const ask = <
     yield* check(operation.name, Object.keys(payload));
     return yield* use(client, payload);
   }).pipe(Effect.scoped, fromRunner(operation.name), Effect.withSpan(`Remote.${operation.name}`));
+
+/**
+ * Like `ask`, for an operation that answers with a stream: keep the connection open for as long
+ * as the stream `use` builds runs, and stop the call unless the runner lists the operation.
+ * Interrupting the stream drops the connection, which ends the host's read.
+ */
+const askStream = <
+  R extends Rpc.Any,
+  P extends Rpc.PayloadConstructor<R> & object,
+  A,
+  E extends { readonly message: string },
+  Requires,
+>(
+  host: string,
+  operation: { readonly executor: "direct" | "operator"; readonly name: string; readonly rpc: R },
+  payload: P,
+  use: (
+    client: RpcClient.RpcClient.Flat<R, RpcClientError.RpcClientError>,
+    payload: P,
+  ) => Stream.Stream<A, E, Requires>,
+) =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const { client, check } = yield* runnerClient(
+        RpcGroup.make(operation.rpc),
+        operation.executor === "operator" ? operatorSocket(host) : frontEndSocket(host),
+      );
+      yield* check(operation.name, Object.keys(payload));
+      return use(client, payload);
+    }).pipe(fromRunner(operation.name), Effect.withSpan(`Remote.${operation.name}`)),
+  ).pipe(
+    Stream.mapError((error) =>
+      error instanceof Exec.OpsError
+        ? error
+        : new Exec.OpsError({ message: `${operation.name}: ${error.message}` }),
+    ),
+  );
 
 /**
  * The front end that `connection` reaches: a client of `group`, and the ops check against the
