@@ -269,6 +269,26 @@ in
       };
     };
 
+    # The Nomad UI and API on the tailnet, the way the fleet page above is published.
+    # Nomad keeps its HTTP listener on loopback (nixos/cynic/nomad.nix), so this is a proxy,
+    # not a second listener: HTTPS 4646 on this host's MagicDNS name, the same number as
+    # Nomad's own port, with Nomad's ACLs still on. "-": a host that is not logged in to
+    # Tailscale (the testground) still serves Nomad on loopback, and the failed serve does
+    # not fail the boot.
+    systemd.services.nomad-tailnet-serve = {
+      description = "Publish Nomad's UI and API on the tailnet";
+      after = [ "network-online.target" "nomad.service" "tailscaled.service" ];
+      wants = [ "network-online.target" ];
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "alchemy";
+        Group = "alchemy";
+        ExecStart = "-${config.services.tailscale.package}/bin/tailscale serve --bg --https=4646 http://127.0.0.1:4646";
+      };
+    };
+
     # Jobs run TailscaleServe's `tailscale serve`, which needs root or the Tailscale
     # operator. Tailscale has one operator, so it is the account that deploys.
     services.tailscale.extraSetFlags = [ "--operator=alchemy" ];

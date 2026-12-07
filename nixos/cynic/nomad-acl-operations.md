@@ -2,10 +2,11 @@
 
 ## What this covers
 
-The Nomad listeners on cynic are bound to loopback. Loopback is not an identity:
-any local process that can reach the host loopback can call the Nomad API, and
-the Nomad API can schedule jobs and bind host volumes. This document covers the
-ACL configuration that turns loopback access into an authenticated action, and
+The Nomad listeners on cynic are bound to loopback. Tailscale Serve publishes the HTTP
+listener on the tailnet as HTTPS 4646 (`nomad-tailnet-serve` in
+`nixos/modules/alchemy-runner.nix`), so the Nomad UI and API are reachable from the tailnet
+too. The API can schedule jobs and bind host volumes. This document covers the ACL
+configuration that turns both loopback and tailnet access into an authenticated action, and
 the operator steps that create and recover the credentials.
 
 The ACL system is not bootstrapped automatically. A bootstrap that runs by
@@ -152,6 +153,20 @@ The credential directory is mode 0711 so the operator can open those named
 files without listing the directory or reading `controller.env`. Rotate the
 same way as the controller token: list accessors, run
 `sudo nomad-acl-issue-operator`, then `nomad acl token delete <old-accessor-id>`.
+
+## The Nomad UI on the tailnet
+
+`nomad-tailnet-serve` (`nixos/modules/alchemy-runner.nix`) serves the HTTP listener at
+`https://<control host>.<tailnet>.ts.net:4646`. It forwards to `127.0.0.1:4646`, so the
+listener stays on loopback and the ACL still applies. The unit exists after the `ops rebuild`
+that adds it, which needs the operator's password; `tailscale serve status` lists the port
+afterwards. Open the address in a browser and paste the read-only operator token into
+Nomad's UI once; the browser keeps it. `/v1/` on the same origin is the API, and it asks for
+the token the same way.
+
+The tailnet policy must admit the port. When the policy lists `grants`, add `tcp:4646` from
+the members to the control host. The policy lives in the Tailscale admin console, not in
+this repository.
 
 ## The fleet service token
 
