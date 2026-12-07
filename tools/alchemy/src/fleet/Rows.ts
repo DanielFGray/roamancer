@@ -3,19 +3,20 @@
  * and the tone a colour terminal gives it. `ops dash` prints the text, and `ops tui` shows one
  * section per tab with the same words, so the two views never describe a row differently.
  *
- * This module imports only the snapshot's types, so a view that runs on a workstation, such as
- * the terminal view, reads it without the runner's Nomad, queue or Alchemy services.
+ * This module imports only the snapshot's vocabulary, so a view that runs on a workstation,
+ * such as the terminal view, reads it without the runner's Nomad, queue or Alchemy services.
  */
-import type {
-  AppRelease,
-  DashboardLink,
-  Endpoint,
-  JobStatus,
-  MirrorOutcome,
-  NodeStatus,
-  ReconcileOutcome,
-  RunnerJob,
-  Snapshot,
+import {
+  type AppRelease,
+  type DashboardLink,
+  type Endpoint,
+  jobCounts,
+  type JobStatus,
+  type MirrorOutcome,
+  type NodeStatus,
+  type ReconcileOutcome,
+  type RunnerJob,
+  type Snapshot,
 } from "./Snapshot.ts";
 
 /** What a colour terminal does with a row, from its subject's state. */
@@ -123,15 +124,10 @@ const healthTone: Record<JobStatus["health"], Tone> = {
 };
 
 const jobRows = (job: JobStatus): ReadonlyArray<Row> => {
-  const counts = [
-    `${job.running} running`,
-    ...(job.starting > 0 ? [`${job.starting} starting`] : []),
-    ...(job.queued > 0 ? [`${job.queued} queued`] : []),
-  ].join(", ");
   const version = job.version === null ? "" : `  v${job.version}`;
   return [
     {
-      text: `  ${job.health.padEnd(8)} ${job.name.padEnd(24)} ${job.type.padEnd(7)} ${counts}${version}  ${job.images.join(" ")}`,
+      text: `  ${job.health.padEnd(8)} ${job.name.padEnd(24)} ${job.type.padEnd(7)} ${jobCounts(job)}${version}  ${job.images.join(" ")}`,
       tone: healthTone[job.health],
     },
     ...job.checks

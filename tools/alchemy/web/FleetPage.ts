@@ -15,6 +15,7 @@ import {
   appRows,
   type DashboardLink,
   type Endpoint,
+  jobCounts,
   jobDashboardUrl,
   type JobStatus,
   type NodeStatus,
@@ -226,7 +227,7 @@ const JobRow = (
         h.span.class("dot", healthTone[job.health]).attr("title", job.health),
         h.strong.class("name").children(job.name),
         h.span.class("pill", "quiet").children(job.type),
-        h.span.class("muted").children(counts(job)),
+        h.span.class("muted").children(jobCounts(job)),
         job.version !== null && h.span.class("muted").children(`v${job.version}`),
         h.span.class("actions").children(
           Links(
@@ -425,13 +426,6 @@ const finished = new Set<RunnerJob["state"]>(["succeeded", "failed", "interrupte
 // Bars turn amber at 75% and red at 90%.
 const level = (percent: number | null) =>
   percent === null ? "quiet" : percent >= 90 ? "bad" : percent >= 75 ? "warn" : "good";
-
-const counts = (job: JobStatus) =>
-  [
-    `${job.running} running`,
-    ...(job.starting > 0 ? [`${job.starting} starting`] : []),
-    ...(job.queued > 0 ? [`${job.queued} queued`] : []),
-  ].join(", ");
 
 // "registry.cluster:5000/giglist@sha256:669d73ef…" -> "giglist@669d73ef".
 const shortImage = (image: string) => {
