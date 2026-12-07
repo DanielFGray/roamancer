@@ -55,7 +55,8 @@ const stack = Alchemy.Stack(
           // cartridge has no services and needs none.
           const image = yield* Config.option(Config.String("STAGED_IMAGE"));
           const { cartridge } = yield* Cartridge.resolve(Package.root, copy.app);
-          // The candidate's commit, which ops stage sends; the record's commit is the live one.
+          // The candidate's commit, which the staged deploy's reconcile sends; the record's commit is
+          // the live one.
           const revision = yield* Config.option(Config.String("REVISION"));
           const deployments = yield* Deployments.Deployments;
           const released = Option.isSome(yield* deployments.latest(copy.app));

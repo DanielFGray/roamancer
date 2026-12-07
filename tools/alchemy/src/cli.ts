@@ -245,7 +245,9 @@ const reconcileEnqueue = Command.make("enqueue", {}, () =>
     );
   }).pipe(Effect.provide(queueStoreLayer(QueuePaths.production.database))),
 ).pipe(
-  Command.withDescription("Queue one reconcile job for each app with a repository on this host"),
+  Command.withDescription(
+    "Queue one reconcile job for each stage of each app with a repository on this host",
+  ),
 );
 
 const reconcile = Command.make("reconcile").pipe(
