@@ -87,10 +87,8 @@ export const props = (app: string, site: SiteEntry, directory: string) =>
 const compatibilityDate = "2026-11-17";
 
 /**
- * The Worker and its route. Cloudflare finds the route's zone from the pattern's host. The
- * compatibility date is pinned so a future Alchemy default cannot move a live site; 2026-11-17
- * is beta.88's default, so the first plan after the upgrade shows one expected update per site
- * Worker and no later one.
+ * The Worker and its route, on the pinned compatibility date. Cloudflare finds the route's zone
+ * from the pattern's host.
  */
 export const declareSiteWorker = (id: string, site: SiteWorkerProps) =>
   Cloudflare.Worker(id, {
