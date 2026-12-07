@@ -35,6 +35,7 @@ import { Remote } from "./Remote.ts";
 import { type FakeHost, fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 import {
   commands as signoffCommands,
+  branchPushes,
   deployPushes,
   ExportFloor,
   requireFreeSpace,
@@ -120,6 +121,48 @@ describe("deployPushes", () => {
   for (const { name, stdin, want } of cases) {
     it(name, () => {
       assert.deepEqual(deployPushes(stdin), want);
+    });
+  }
+});
+
+describe("branchPushes", () => {
+  const zero = "0".repeat(40);
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  const cases: Array<{
+    name: string;
+    stdin: string;
+    want: ReadonlyArray<{ commit: string; branch: string }>;
+  }> = [
+    {
+      name: "a branch other than main or develop",
+      stdin: `refs/heads/feat/rocks ${a} refs/heads/feat/rocks ${zero}\n`,
+      want: [{ commit: a, branch: "feat/rocks" }],
+    },
+    {
+      name: "main and develop, which have their own rule",
+      stdin: `refs/heads/main ${a} refs/heads/main ${zero}\nrefs/heads/develop ${b} refs/heads/develop ${zero}\n`,
+      want: [],
+    },
+    {
+      name: "a local branch pushed under another name",
+      stdin: `refs/heads/work ${a} refs/heads/feat/rocks ${b}\n`,
+      want: [{ commit: a, branch: "feat/rocks" }],
+    },
+    {
+      name: "a deletion and a tag",
+      stdin: `(delete) ${zero} refs/heads/feat/rocks ${b}\nrefs/tags/v1 ${a} refs/tags/v1 ${zero}\n`,
+      want: [],
+    },
+    {
+      name: "the same branch pushed twice",
+      stdin: `refs/heads/feat/rocks ${a} refs/heads/feat/rocks ${zero}\nrefs/heads/feat/rocks ${a} refs/heads/feat/rocks ${zero}\n`,
+      want: [{ commit: a, branch: "feat/rocks" }],
+    },
+  ];
+  for (const { name, stdin, want } of cases) {
+    it(name, () => {
+      assert.deepEqual(branchPushes(stdin), want);
     });
   }
 });
@@ -501,6 +544,37 @@ describe("ops signoff", () => {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
     });
+
+    it("signs off a pushed branch that has a recorded stage, and leaves a branch without one alone", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      const branchPush = (branch: string) => {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        return execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/${branch} ${commit} refs/heads/${branch} ${zero}\n`,
+          signoffs: [],
+          branchStages: [
+            { app: "signoff-probe", branch: "feat/rocks", stage: "signoff-probe--feat-rocks" },
+          ],
+        });
+      };
+      try {
+        const plain = await branchPush("chore/docs");
+        assert.equal(plain.error, undefined);
+        assert.ok(!sent(plain.inputs), "a branch with no stage is not signed off");
+
+        const staged = await branchPush("feat/rocks");
+        assert.equal(staged.error, undefined);
+        assert.ok(sent(staged.inputs), "a branch with a stage is verified and signed off");
+        assert.equal(
+          JSON.parse(staged.inputs.find((input) => input.startsWith('{"operation":"signoff"'))!)
+            .payload.commit,
+          git(repo, "rev-parse", "HEAD").trim(),
+        );
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
   });
 
   it("install writes its hook, and refuses to replace another", async () => {
@@ -724,6 +798,7 @@ const git = (cwd: string, ...args: Array<string>) => {
 type ExecuteOptions = {
   readonly stdin?: string;
   readonly signoffs?: FakeHost["signoffs"];
+  readonly branchStages?: FakeHost["branchStages"];
   /** No option: the image exists. "build": none exists, and the fake builds from the archive. */
   readonly imageBuild?: "fail" | "build";
 };
@@ -740,7 +815,10 @@ const execute = <A, E, R>(program: Effect.Effect<A, E, R>, options: ExecuteOptio
     const inputs: Array<string> = [];
     const fakeBuilder = builderFixture(options.imageBuild);
     const environment = Layer.mergeAll(
-      recordingSpawner(log, inputs, options.signoffs),
+      recordingSpawner(log, inputs, {
+        ...(options.signoffs === undefined ? {} : { signoffs: options.signoffs }),
+        ...(options.branchStages === undefined ? {} : { branchStages: options.branchStages }),
+      }),
       Stdio.layerTest({
         stdinIsTerminal: Effect.succeed(false),
         stdin: Stream.make(new TextEncoder().encode(options.stdin ?? "")),
@@ -821,11 +899,7 @@ const handle = (code: number, stdout: string, all = stdout) =>
     unref: Effect.succeed(Effect.void),
   });
 
-const recordingSpawner = (
-  log: Array<string>,
-  inputs: Array<string>,
-  signoffs: FakeHost["signoffs"],
-) =>
+const recordingSpawner = (log: Array<string>, inputs: Array<string>, host: FakeHost) =>
   Layer.succeed(
     Spawner.ChildProcessSpawner,
     Spawner.make(
@@ -845,7 +919,7 @@ const recordingSpawner = (
           return yield* fakeOperator(inputs, { revision: "abc123" });
         }
         if (line.endsWith("alchemy-runner connect")) {
-          return yield* fakeFrontEnd(inputs, signoffs === undefined ? {} : { signoffs });
+          return yield* fakeFrontEnd(inputs, host);
         }
         if (command.command === "docker" && line.includes("aquasec/trivy")) {
           const volume = args[args.indexOf("--volume") + 1]!;

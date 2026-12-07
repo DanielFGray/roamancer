@@ -82,7 +82,7 @@ const signoff = Command.make(
       }),
     ).pipe(
       Command.withDescription(
-        "Write a pre-push hook in this repository that verifies and signs off each pushed main or develop tree",
+        "Write a pre-push hook in this repository that verifies and signs off each pushed main, develop and recorded branch-stage tree",
       ),
     ),
     Command.make(
@@ -108,10 +108,13 @@ const signoff = Command.make(
         // Check every main destination before looking up a reusable develop signoff.
         for (const commit of mainPushes(lines)) yield* checkProduction(folder, commit);
         for (const commit of deployPushes(lines)) yield* ensureSignoff(folder, commit);
+        for (const push of branchPushes(lines)) {
+          yield* ensureBranchStageSignoff(folder, push.commit, push.branch);
+        }
       }),
     ).pipe(
       Command.withDescription(
-        "Refuse current SQL on main; verify and sign off pushed main or develop trees with no signoff",
+        "Refuse current SQL on main; verify and sign off pushed main, develop and branch-stage trees with no signoff",
       ),
     ),
   ]),
@@ -183,6 +186,40 @@ export const deployPushes = (stdin: string): ReadonlyArray<string> => {
     )
     .map(([, local]) => local!);
   return [...new Set(commits)];
+};
+
+/** One branch a push sends, other than `main` and `develop`. */
+export interface BranchPush {
+  readonly commit: string;
+  readonly branch: string;
+}
+
+/**
+ * The branches a push sends, other than `main` and `develop`, from git's pre-push stdin. A
+ * branch is named whole, such as `feat/rocks`, because the stage it may have names only its slug.
+ * A deletion and a tag send no branch.
+ */
+export const branchPushes = (stdin: string): ReadonlyArray<BranchPush> => {
+  const pushes = stdin
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([, local, remote]) =>
+        remote !== undefined &&
+        remote.startsWith("refs/heads/") &&
+        !deployRefs.includes(remote) &&
+        local !== undefined &&
+        !/^0+$/.test(local),
+    )
+    .map(([, local, remote]) => ({
+      commit: local!,
+      branch: remote!.slice("refs/heads/".length),
+    }));
+  return pushes.filter(
+    (push, index) =>
+      pushes.findIndex((other) => other.commit === push.commit && other.branch === push.branch) ===
+      index,
+  );
 };
 
 /** Last 20 lines of `text`, ANSI removed, at most 4096 bytes (the end of that slice when longer). */
@@ -437,14 +474,44 @@ const ensureSignoff = Effect.fn("Signoff.ensureSignoff")(function* (
   yield* signOff(folder, commit);
 });
 
+/**
+ * Sign off a pushed branch that has a recorded branch stage, so the reconcile that follows the
+ * branch deploys this commit. A branch with no recorded stage is left alone: it may be an
+ * ordinary push, and nothing would deploy it.
+ */
+const ensureBranchStageSignoff = Effect.fn("Signoff.ensureBranchStageSignoff")(function* (
+  folder: string,
+  commit: string,
+  branch: string,
+) {
+  const text = yield* output("git", ["-C", folder, "show", `${commit}:cartridge.json`]).pipe(
+    Effect.option,
+  );
+  if (Option.isNone(text)) return;
+  const cartridge = yield* Cartridge.decodeText(text.value, Cartridge.AppCartridge).pipe(
+    Effect.option,
+  );
+  if (Option.isNone(cartridge)) return;
+  const stages = yield* (yield* Remote).branchStages(cartridge.value.name).pipe(
+    Effect.map(Option.some),
+    Effect.catchTag("OpsError", (error) =>
+      Console.error(
+        `ops signoff: ${error.message}\nThe push continues: the control host did not answer, so branch ${branch} was not checked for a stage.`,
+      ).pipe(Effect.as(Option.none<ReadonlyArray<{ readonly branch: string }>>())),
+    ),
+  );
+  if (Option.isNone(stages) || !stages.value.some((row) => row.branch === branch)) return;
+  yield* ensureSignoff(folder, commit);
+});
+
 /** The hook `install` writes; the marker line lets `install` replace its own hook only. */
 const hookMarker = "# Written by `ops signoff install`.";
 const hook = `#!/bin/sh
-${hookMarker} Before a push of main or develop, it runs
-# scripts/verify on each pushed tree with no signoff on the control host, builds or finds its
-# image, and records the signoff, so a failing verify or build refuses the push. It passes git's arguments (remote name and
-# URL) on unchanged, so the check can change without a new hook. \`git push --no-verify\`
-# skips it, and reconcile still waits for a signoff.
+${hookMarker} Before a push of main, develop, or a branch with a recorded
+# stage, it runs scripts/verify on each pushed tree with no signoff on the control host, builds
+# or finds its image, and records the signoff, so a failing verify or build refuses the push. It
+# passes git's arguments (remote name and URL) on unchanged, so the check can change without a
+# new hook. \`git push --no-verify\` skips it, and reconcile still waits for a signoff.
 exec ops signoff pre-push "$@"
 `;
 
