@@ -7,6 +7,7 @@ import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { Rpc } from "effect/rpc";
 import * as FleetApi from "./fleet/Api.ts";
+import { fleetUrl } from "./fleet/Endpoint.ts";
 import { Snapshot } from "./fleet/Snapshot.ts";
 import * as FleetStatus from "./FleetStatus.ts";
 import { Nomad } from "./Nomad.ts";
@@ -69,12 +70,6 @@ const wrapperSetting = (name: string) =>
     Effect.map(Option.filter((value) => value !== "")),
   );
 
-/** The fleet service's URL. A test names a fake service; otherwise it listens on the host loopback. */
-const fleetUrl = Config.String("ALCHEMY_FLEET_URL").pipe(
-  Config.withDefault(`http://127.0.0.1:${FleetApi.port}`),
-  Effect.mapError(Operation.refuse),
-);
-
 /** A fleet service failure as the operator reads it, naming the service to inspect. */
 const fleetUnavailable = (baseUrl: string, error: { readonly message: string }) =>
   new Operation.Refused({
@@ -88,13 +83,11 @@ export const Dash = Operation.operator(
     summary: "Answer the fleet service's snapshot as text",
     serve: (group) =>
       group.toLayerHandler("dash", () =>
-        fleetUrl.pipe(
-          Effect.flatMap((url) =>
-            Effect.gen(function* () {
-              const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: url });
-              return FleetStatus.render(yield* client.fleet.snapshot());
-            }).pipe(Effect.mapError((error) => fleetUnavailable(url, error))),
-          ),
+        Effect.gen(function* () {
+          const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: fleetUrl });
+          return FleetStatus.render(yield* client.fleet.snapshot());
+        }).pipe(
+          Effect.mapError((error) => fleetUnavailable(fleetUrl, error)),
           Effect.provide(FetchHttpClient.layer),
         ),
       ),
@@ -130,10 +123,7 @@ export const Snapshots = Operation.operator(
   }),
   {
     summary: "Stream the fleet service's snapshot at its cache interval",
-    serve: (group) =>
-      group.toLayerHandler("snapshots", () =>
-        Stream.unwrap(fleetUrl.pipe(Effect.map((url) => fleetSnapshots(url)))),
-      ),
+    serve: (group) => group.toLayerHandler("snapshots", () => fleetSnapshots(fleetUrl)),
   },
 );
 

@@ -39,8 +39,8 @@ export interface FakeHost {
   readonly revision?: string;
   /** A runner from before `site-revision`: it neither lists nor serves it. */
   readonly withoutSiteOperation?: boolean;
-  /** A runner from before `snapshots`: it neither lists nor serves it. */
-  readonly withoutSnapshotsOperation?: boolean;
+  /** A runner that serves `snapshots` but omits it from its operation list. */
+  readonly withoutSnapshotsListing?: boolean;
   /** The site folder's commit the runner was built with; none when its wrapper records none. */
   readonly siteRevision?: string;
   /** The fleet snapshots a live `snapshots` call streams, in order. */
@@ -72,7 +72,6 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
   const has = (app: string) => (host.repositories ?? []).includes(app);
   const url = (app: string) => `ssh://git@forge.test:2222/apps/${app}.git`;
   const handlers = Layer.mergeAll(
-    listingLayer(served),
     RpcGroup.make(Repository.CreateRepository.rpc).toLayerHandler("create-repository", (payload) =>
       Effect.as(record("create-repository", payload), {
         created: !has(payload.app),
@@ -117,7 +116,7 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return yield* stdioServer(servedBy(served, handlers));
+  return yield* stdioServer(servedBy(served, served, handlers));
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
@@ -141,12 +140,13 @@ export const fakeOperator = Effect.fnUntraced(function* (
   const record = (operation: string, payload: object) =>
     Effect.sync(() => void inputs.push(JSON.stringify({ operation, payload })));
   const served = operatorServed.filter(
-    (operation) =>
-      !(host.withoutSiteOperation === true && operation === Host.SiteRevision) &&
-      !(host.withoutSnapshotsOperation === true && operation === Host.Snapshots),
+    (operation) => !(host.withoutSiteOperation === true && operation === Host.SiteRevision),
+  );
+  // Serving an operation without listing it shows whether ops refused before sending.
+  const listed = served.filter(
+    (operation) => !(host.withoutSnapshotsListing === true && operation === Host.Snapshots),
   );
   const handlers = Layer.mergeAll(
-    listingLayer(served),
     RpcGroup.make(Host.Version.rpc).toLayerHandler("version", () =>
       host.revision === undefined
         ? Effect.fail(new Refused({ message: "this runner has no revision" }))
@@ -159,7 +159,7 @@ export const fakeOperator = Effect.fnUntraced(function* (
     ),
     RpcGroup.make(Host.Dash.rpc).toLayerHandler("dash", () => Effect.succeed("the fleet")),
     RpcGroup.make(Host.Snapshots.rpc).toLayerHandler("snapshots", () =>
-      Stream.fromIterable(host.snapshots ?? []),
+      Stream.unwrap(Effect.as(record("snapshots", {}), Stream.fromIterable(host.snapshots ?? []))),
     ),
     RpcGroup.make(Follow.FollowJob.rpc).toLayerHandler("follow-job", () => {
       const { output, exit } = host.job ?? { output: [], exit: 0 };
@@ -172,13 +172,17 @@ export const fakeOperator = Effect.fnUntraced(function* (
       Stream.unwrap(Effect.as(record("logs", payload), Stream.fromIterable(host.logs ?? []))),
     ),
   );
-  return yield* stdioServer(servedBy(served, handlers));
+  return yield* stdioServer(servedBy(served, listed, handlers));
 });
 
-/** An rpc server of `served`'s rpcs and the `operations` list, with `handlers`. */
-const servedBy = <H>(served: ReadonlyArray<Pick<Registered, "rpc">>, handlers: Layer.Layer<H>) =>
+/** An rpc server of `served`'s rpcs and the `listed` operations, with `handlers`. */
+const servedBy = <H>(
+  served: ReadonlyArray<Pick<Registered, "rpc">>,
+  listed: ReadonlyArray<Pick<Registered, "name" | "keys">>,
+  handlers: Layer.Layer<H>,
+) =>
   RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
-    Layer.provide(handlers),
+    Layer.provide(Layer.mergeAll(listingLayer(listed), handlers)),
   );
 
 /** A child handle whose stdin and stdout are `server`'s. The server lives in the spawn's scope. */

@@ -252,12 +252,14 @@ describe("Remote", () => {
     assert.deepEqual(seen, taken);
   });
 
-  it("stops the snapshot stream with run ops switch when the runner lacks it", async () => {
-    const { error } = await execute(
+  it("refuses the snapshot stream before sending when the runner's list lacks it", async () => {
+    const { error, inputs } = await execute(
       Effect.flatMap(Remote, (remote) => Stream.runDrain(remote.snapshots)),
-      { host: { withoutSnapshotsOperation: true } },
+      { host: { withoutSnapshotsListing: true } },
     );
     assert.match(String(error), /run ops switch/);
+    // The fake serves snapshots but does not list them: a recorded call means the check was skipped.
+    assert.deepEqual(inputs, []);
   });
 
   it("prints a job's output and fails with its exit code", async () => {

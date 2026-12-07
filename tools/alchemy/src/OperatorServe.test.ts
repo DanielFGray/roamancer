@@ -15,6 +15,7 @@ import { stdioSocket } from "./Remote.ts";
 import { protocolOver } from "./RpcConnection.ts";
 
 const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+const fakeFleetEndpoint = fileURLToPath(new URL("./testing/fakeFleetEndpoint.ts", import.meta.url));
 
 /** `alchemy-runner operator` as a child process, as ssh starts it, with this revision. */
 const operator = stdioSocket("env", [
@@ -100,8 +101,10 @@ describe("alchemy-runner operator", () => {
       try {
         const { snapshots, ended } = await Effect.gen(function* () {
           const socket = yield* stdioSocket("env", [
-            `ALCHEMY_FLEET_URL=${fleet.url}`,
+            `ALCHEMY_TEST_FLEET_URL=${fleet.url}`,
             "bun",
+            "--preload",
+            fakeFleetEndpoint,
             cli,
             "operator",
           ]);
