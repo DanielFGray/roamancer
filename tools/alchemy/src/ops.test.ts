@@ -315,7 +315,7 @@ describe("Remote", () => {
 describe("retireApp", () => {
   const host = { repositories: ["shop"] };
 
-  it("deletes the repository first, destroys both stages, then runs the retire job", async () => {
+  it("deletes the repository first, destroys the live and develop stages, then runs the retire job", async () => {
     const { inputs, error } = await execute(retireApp("shop", true), { host });
     assert.equal(error, undefined);
     assert.deepEqual(

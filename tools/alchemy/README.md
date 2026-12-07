@@ -35,7 +35,7 @@ ops repo token                         # store the operator's Forgejo token, whi
 ops repo create                        # in an app repository: make its repository in Forgejo, add the remote, install the hook
 ops repo delete shop                   # delete an app's repository in Forgejo, so reconcile stops releasing it
 ops repo mirror shop owner/shop        # force-push shop's deployed main and develop to GitHub after each deploy, with a new deploy key
-ops retire run shop                    # delete its repository, destroy both stages, empty its data volumes, forget its records (docs/design/app-retirement.md)
+ops retire run shop                    # delete its repository, destroy its stages, empty its data volumes, forget its records (docs/design/app-retirement.md)
 ops retire check shop                  # list the lines of this repository that still name a retired app
 git push cynic main                    # release a signed-off main; the minute timer reconciles every app with a repository
 git push cynic develop                 # deploy a signed-off develop to the app's staged copy (<app>-staged)

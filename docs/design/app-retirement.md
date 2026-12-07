@@ -7,7 +7,7 @@
 1. `ops switch <commit>`: the runner needs the `retire` job, `repository --delete`, and the branch stage operations.
 2. `ops retire run <app>`, which asks once (`--yes` skips it):
    1. Delete the app's repository on the control host. Reconcile lists that folder every minute, so nothing releases the app again.
-   2. Destroy the stage `<app>`, the stage `<app>-staged`, and each recorded branch stage `<app>--<slug>`, forgetting each branch stage after its destroy.
+   2. Destroy the stage `<app>`, the stage `<app>-staged`, and each recorded branch stage `<app>--<slug>`; a branch stage is forgotten before it is destroyed.
    3. Run the `retire` job on the host. It empties each host volume the app mounted, then deletes the app's deployment records.
    4. Print the lines in this repository that still name the app.
 3. Remove those lines in one commit. A host volume, its tmpfiles rule, its Nomad ACL grant, a backup path, a health-check row.

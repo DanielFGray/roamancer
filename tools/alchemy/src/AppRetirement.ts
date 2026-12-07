@@ -1,8 +1,8 @@
 /**
  * Workstation `ops retire`: take an app off the hosts (docs/design/app-retirement.md). `run`
  * does what needs no password: it deletes the app's repository so reconcile stops releasing
- * it, destroys the live and staged stage, and has the runner empty the app's host volumes
- * and forget its deployment records. It then lists what the operator removes by hand, which
+ * it, destroys the live stage, the develop copy and every recorded branch stage, and has the
+ * runner empty the app's host volumes and forget its deployment records. It then lists what the operator removes by hand, which
  * needs `ops rebuild`. `check` lists the same lines again, and fails while any remain.
  *
  * A failure part-way is fixed and `run` repeated: the repository delete and the destroys
