@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { appIdentifier, instanceDatabaseName, namesInstance } from "./DerivedInstance.ts";
-import { AppName } from "./Workload.ts";
+import { AppName, StageName } from "./Workload.ts";
 
 /** The copy of an app that follows `develop`. */
 export type Develop = { readonly _tag: "Develop"; readonly app: string };
@@ -38,9 +38,9 @@ export const slugOf = (branch: string): string =>
     .replace(/^-+|-+$/g, "");
 
 /**
- * The stage of `app` for one branch, none when no slug names it: an empty or over-long branch
- * name, an app name that is not one, or a two-letter app, whose stage name would start `xx--`,
- * which IDNA reserves. A long slug is trimmed to the name's length limit.
+ * The stage of `app` for one branch, none when no slug names it: a branch name that slugifies
+ * to nothing, an app name that is not one, or a two-letter app, whose stage name's 3rd and 4th
+ * characters would be `--`, which IDNA reserves. A long slug is trimmed to the name's limit.
  */
 export const branch = (app: string, name: string): Option.Option<StagedCopy> => {
   const room = maxNameLength - app.length - 2;
@@ -48,9 +48,12 @@ export const branch = (app: string, name: string): Option.Option<StagedCopy> => 
   return branchOf(app, slugOf(name).slice(0, room).replace(/-+$/, ""));
 };
 
+/** A slug: lowercase alphanumerics, single hyphens between them. */
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /** A branch copy of `app` with `slug` as it stands; none when `slug` is not a slug. */
 const branchOf = (app: string, slug: string): Option.Option<StagedCopy> =>
-  S.is(AppName)(app) && app.length !== 2 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)
+  S.is(AppName)(app) && app.length !== 2 && slugPattern.test(slug)
     ? Option.some({ _tag: "Branch", app, slug })
     : Option.none();
 
@@ -62,7 +65,7 @@ export const name = (copy: StagedCopy): string => derive(copy, copy.app);
  * branch stage holds `--`, which an app name may not, so the two forms cannot be confused.
  */
 export const parse = (stage: string): Option.Option<StagedCopy> => {
-  if (!/^[a-z][a-z0-9-]{0,62}$/.test(stage)) return Option.none();
+  if (!S.is(StageName)(stage)) return Option.none();
   if (stage.length > maxNameLength && stage.includes("--")) return Option.none();
   const at = stage.indexOf("--");
   if (at >= 0) return branchOf(stage.slice(0, at), stage.slice(at + 2));
@@ -96,9 +99,6 @@ export const deriveIn = (copy: Option.Option<StagedCopy>, liveName: string): str
     onSome: (copy) => derive(copy, liveName),
   });
 
-/** The stage name `app` has with `copy`, or its own name for the live stage. */
-export const nameIn = (copy: Option.Option<StagedCopy>, app: string): string => deriveIn(copy, app);
-
 /**
  * Whether a database name is a staged copy's, so destroying the copy drops it. A live database
  * name holds neither the develop copy's `staged` segment nor a branch stage's `__`.
@@ -113,9 +113,10 @@ const maxDatabaseNameLength = 40;
  * The database `liveDatabase` becomes in `copy`. The copy's suffix becomes the database's
  * segment with `-` as `_`, so `<app>-staged` names `<app>_staged` as it always has and
  * `<app>--<slug>` names `<app>__<slug>`. `Cartridge.postgresNamespaceIssues` reserves the
- * double underscore in a live database name, so a branch stage never takes one. A name over the
- * schema's limit becomes the app identifier, the marker and a digest of the whole name, so two
- * databases of one stage never share it.
+ * double underscore in a live database name, so a branch stage never takes one. A branch
+ * database over the schema's limit becomes the app identifier, the marker and a digest of the
+ * whole name, so two databases of one stage never share it; the develop copy keeps the name
+ * `instanceDatabaseName` has always given it.
  */
 export const database = (copy: StagedCopy, liveDatabase: string): string => {
   if (copy._tag === "Develop") return instanceDatabaseName(copy.app, "staged", liveDatabase);

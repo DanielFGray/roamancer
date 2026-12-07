@@ -223,7 +223,9 @@ const reconcileEnqueue = Command.make(
       Effect.mapError((error) => new CliError({ message: `repositories: ${error.message}` })),
     );
     yield* Effect.forEach(
-      apps.flatMap((app) => Reconcile.targets(app).map((target) => Stage.nameIn(target.copy, app))),
+      apps.flatMap((app) =>
+        Reconcile.targets(app).map((target) => Stage.deriveIn(target.copy, app)),
+      ),
       (stage) =>
         submitOperation(
           ReconcileStage,

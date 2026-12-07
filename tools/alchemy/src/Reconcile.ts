@@ -22,7 +22,7 @@ import { Store as StoreService } from "./queue/Store.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import { releaseImages, type ReleaseImage } from "./ReleaseImage.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
-import { appOf, deriveIn, develop as developCopy, nameIn, type StagedCopy } from "./StageName.ts";
+import { appOf, deriveIn, develop as developCopy, type StagedCopy } from "./StageName.ts";
 
 /** A branch reconcile watches, and the staged copy its head deploys to. */
 export interface Target {
@@ -155,7 +155,7 @@ export const reconcileStage = Effect.fn("Reconcile.reconcileStage")(function* (
       message: `'${app}' has no repository in Forgejo; run \`ops repo create\` in its checkout`,
     });
   }
-  const target = targets(app).find((candidate) => nameIn(candidate.copy, app) === stage);
+  const target = targets(app).find((candidate) => deriveIn(candidate.copy, app) === stage);
   if (target === undefined) {
     return yield* new JobCommandError({
       message: `'${stage}' is not a stage of '${app}'; run \`ops stage\` in its checkout`,
@@ -170,7 +170,7 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
   deps: ReconcileDeps,
 ) {
   const store = yield* StoreService;
-  const stage = nameIn(target.copy, app);
+  const stage = deriveIn(target.copy, app);
   const before: Saved = Option.getOrElse(yield* store.getReconcile(stage), () => ({
     stage,
     seenCommit: null,
@@ -206,7 +206,7 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   deps: ReconcileDeps,
 ) {
   const store = yield* StoreService;
-  const stage = nameIn(target.copy, app);
+  const stage = deriveIn(target.copy, app);
   const deployed = Option.flatMap(yield* store.getReconcile(stage), (state) =>
     Option.fromNullishOr(state.deployedCommit),
   );
@@ -429,7 +429,7 @@ const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
   release: string,
   deps: ReconcileDeps,
 ) {
-  const stage = nameIn(target.copy, app);
+  const stage = deriveIn(target.copy, app);
   if (state.status !== "merged") {
     yield* deps.stage("destroy", stage, {}).pipe(
       Effect.mapError(
@@ -459,7 +459,7 @@ const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
   deps: ReconcileDeps,
 ) {
   const [, staged] = targets(app);
-  const stage = nameIn(staged.copy, app);
+  const stage = deriveIn(staged.copy, app);
   const store = yield* StoreService;
   yield* deps.stage("destroy", stage, {}).pipe(
     Effect.mapError(
@@ -514,7 +514,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   const exported = `${work}/tree`;
   yield* Git.unpack(tarFile, exported);
   const live = Option.isNone(target.copy);
-  const stage = nameIn(target.copy, app);
+  const stage = deriveIn(target.copy, app);
   if (live) yield* CurrentMigration.requireCommitted(exported);
 
   const cartridgeFile = `${exported}/cartridge.json`;

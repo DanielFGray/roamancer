@@ -12,7 +12,6 @@ import {
   isStaged,
   maxNameLength,
   name,
-  nameIn,
   parse,
   slugOf,
 } from "./StageName.ts";
@@ -95,8 +94,8 @@ describe("names derived from a copy", () => {
   it("leaves a live name alone when there is no copy", () => {
     assert.equal(deriveIn(Option.none(), "giglist-api"), "giglist-api");
     assert.equal(deriveIn(Option.some(develop("giglist")), "giglist-api"), "giglist-api-staged");
-    assert.equal(nameIn(Option.none(), "giglist"), "giglist");
-    assert.equal(nameIn(Option.some(branchOf("giglist", "rocks")), "giglist"), "giglist--rocks");
+    assert.equal(deriveIn(Option.none(), "giglist"), "giglist");
+    assert.equal(deriveIn(Option.some(branchOf("giglist", "rocks")), "giglist"), "giglist--rocks");
   });
 
   it("names a database with the suffix's own segment", () => {
