@@ -78,22 +78,54 @@ export const props = (app: string, site: SiteEntry, directory: string) =>
         },
       });
 
-/** The Worker and its route. Cloudflare finds the route's zone from the pattern's host. */
-export const declareSiteWorker = (id: string, site: SiteWorkerProps) =>
-  Cloudflare.Worker(id, workerDeclaration(site));
-
 /**
  * The Workers runtime version every site Worker declares. A Worker without one follows
  * Alchemy's default, which moves with each package version; pinning it keeps a deploy of the
  * same commit on the same runtime. 2026-11-17 is the default that arrived with beta.88, so the
  * first plan after the upgrade shows one expected update per site Worker and no later one.
  */
-export const compatibilityDate = "2026-11-17";
+const compatibilityDate = "2026-11-17";
 
-/** The Cloudflare Worker props for one site, which `declareSiteWorker` hands to the provider. */
-export const workerDeclaration = (site: SiteWorkerProps) => ({
-  name: site.name,
-  assets: { directory: site.assets.directory, notFoundHandling: site.assets.notFoundHandling },
-  routes: [{ pattern: `${site.host}/*` }],
-  compatibility: { date: compatibilityDate },
-});
+/** The props a site declaration hands to Cloudflare's Worker constructor. */
+export interface DeclaredSiteWorkerProps {
+  readonly name: string;
+  readonly assets: SiteWorkerProps["assets"];
+  readonly routes: Array<{ readonly pattern: string }>;
+  readonly compatibility: { readonly date: string };
+}
+
+/** Cloudflare's Worker constructor for the props this module declares. */
+const declareWorker = (id: string, props: DeclaredSiteWorkerProps) => Cloudflare.Worker(id, props);
+
+type DeclaredSiteWorker = ReturnType<typeof declareWorker>;
+
+/**
+ * The Worker and its route. Cloudflare finds the route's zone from the pattern's host.
+ * `declare` is Cloudflare's constructor; a test passes a recorder to see the props it is
+ * given, which must keep the compatibility date pinned.
+ *
+ * The first two signatures expose Cloudflare's own type on the production call and the
+ * recorder's type on the test call. The implementation accepts either, so its signature is
+ * necessarily wider than both.
+ */
+export function declareSiteWorker(id: string, site: SiteWorkerProps): DeclaredSiteWorker;
+export function declareSiteWorker<A, E, R>(
+  id: string,
+  site: SiteWorkerProps,
+  declare: (id: string, props: DeclaredSiteWorkerProps) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R>;
+export function declareSiteWorker(
+  id: string,
+  site: SiteWorkerProps,
+  declare: (
+    id: string,
+    props: DeclaredSiteWorkerProps,
+  ) => Effect.Effect<unknown, unknown, unknown> = declareWorker,
+): unknown {
+  return declare(id, {
+    name: site.name,
+    assets: { directory: site.assets.directory, notFoundHandling: site.assets.notFoundHandling },
+    routes: [{ pattern: `${site.host}/*` }],
+    compatibility: { date: compatibilityDate },
+  });
+}

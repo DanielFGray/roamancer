@@ -7,7 +7,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forLiveStage, workerDeclaration } from "./SiteWorker.ts";
+import { declareSiteWorker, forLiveStage, type DeclaredSiteWorkerProps } from "./SiteWorker.ts";
 import type { SiteEntry } from "./StaticSite.ts";
 
 const site = (extra: Partial<SiteEntry> = {}): SiteEntry => ({
@@ -103,14 +103,26 @@ describe("SiteWorker.forLiveStage", () => {
   });
 });
 
-describe("SiteWorker.workerDeclaration", () => {
-  it("pins a compatibility date, so an Alchemy default cannot move a live site", () => {
-    const declaration = workerDeclaration({
-      name: "shop-site",
-      host: "shop.example.com",
-      assets: { directory: "/work/site", notFoundHandling: "404-page" },
-    });
-    assert.equal(declaration.compatibility.date, "2026-11-17");
-    assert.deepEqual(declaration.routes, [{ pattern: "shop.example.com/*" }]);
+describe("SiteWorker.declareSiteWorker", () => {
+  it("declares the Worker with an explicit compatibility date", () => {
+    const declared: Array<{ id: string; props: DeclaredSiteWorkerProps }> = [];
+    Effect.runSync(
+      declareSiteWorker(
+        "site-worker-shop",
+        {
+          name: "shop-site",
+          host: "shop.example.com",
+          assets: { directory: "/work/site", notFoundHandling: "404-page" },
+        },
+        (id, props) =>
+          Effect.sync(() => {
+            declared.push({ id, props });
+          }),
+      ),
+    );
+    assert.equal(declared.length, 1);
+    assert.equal(declared[0]?.id, "site-worker-shop");
+    assert.deepEqual(declared[0]?.props.compatibility, { date: "2026-11-17" });
+    assert.deepEqual(declared[0]?.props.routes, [{ pattern: "shop.example.com/*" }]);
   });
 });
