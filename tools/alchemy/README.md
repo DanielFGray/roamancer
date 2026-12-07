@@ -80,7 +80,7 @@ ssh -L 8780:127.0.0.1:8780 cynic
 bunx vite web
 ```
 
-The page's build tools are devDependencies, so `bun.nix` is generated from the full `bun.lock`; the runner installs only `bun-production.lock`. Run `bun run nix:deps` after a dependency change.
+The page's build tools are devDependencies, so `bun.nix` is generated from the full `bun.lock`; the runner installs only `bun-production.lock`. A package that only the workstation needs, such as `@effect/ui-opentui` with `@opentui/core`, is a devDependency for the same reason: its native binary stays off the host. Run `bun run nix:deps` after a dependency change.
 
 ## Promote a branch
 
