@@ -15,6 +15,16 @@ The release system must preserve application data. It must not run two versions 
 
 For a game release, the operator creates a preview of the branch, opens its generated URL on a phone, checks for regressions, and merges the branch into `main` only after review. The usual URL continues to reach the current release until that merge deploys.
 
+## Stage lifecycle
+
+Decisions (user, 2026-12-07).
+
+- **The develop copy** `<app>-staged` follows `develop`. When a release to `main` has develop's newest commit in its history, reconcile destroys the copy: its jobs, its staged databases and its tailnet Service. Then it uses no memory while it only repeats production. The next push to `develop` deploys it again from a fresh copy of the production databases.
+- **A branch stage** comes from `ops stage` on a branch of `develop`. It is a separate stage, `<app>-<branch>`, beside the develop copy, with its own tailnet name and its own copy of the production databases, so a branch can run its own migrations. Signed-off pushes of that branch to the app's repository update it. Reconcile retires it when its branch is merged into `develop` or deleted from the repository.
+- **Merged** means the branch's newest commit is in the history of the branch it merged into (`git merge-base --is-ancestor`). A merge commit and `ops promote` both qualify. A squash merge writes new commits, so it does not, and `ops discard` removes that stage.
+- **A public stage** is a stage that `ops stage public <stage>` opened to the internet; `ops stage private <stage>` closes it. The control host stores the choice until it changes or the stage retires. The public address is `<stage>-<short commit>.<zone>` under the zone's wildcard record, so it names exactly the commit it serves: each deploy prints the new address, and the previous address stops answering. Anyone with the address can open it: no password, and the response asks search engines not to index it. A public stage serves its copy of production data, so the operator makes a stage public only when that data may be seen. The stage stays on the tailnet too.
+- **Copies cost memory.** Each stage runs its own containers, so memory grows with the stages that are open. There is no limit. `ops stage` and `ops dash` say how many copies an app runs and what they reserve together.
+
 ## Work order
 
 1. Deploy a candidate beside the live app at a generated URL. Keep the live route unchanged.

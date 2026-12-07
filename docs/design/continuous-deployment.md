@@ -4,7 +4,7 @@
 
 A push to an app's `main` branch releases that commit, and the operator runs no command after the push. The platform builds the commit and releases it only when its tests passed and were signed off. The release waits for the new container's health checks, and Nomad reverts a release that fails them.
 
-This record replaces `pr-previews.md` for apps hosted on the control host: one staged copy per app, fed by `develop`, instead of a preview per pull request. Forgejo hosts the repositories (`forge-releases.md`); its CI stays off the release path. It uses that record's terms (image key, ref, reconcile) and holds only what an unattended release adds.
+This record replaces `pr-previews.md` for apps hosted on the control host: one staged copy per app, fed by `develop`, instead of a preview per pull request. Branch stages and the retirement of stages are in `staged-releases.md` (Stage lifecycle). Forgejo hosts the repositories (`forge-releases.md`); its CI stays off the release path. It uses that record's terms (image key, ref, reconcile) and holds only what an unattended release adds.
 
 ## Decisions
 
