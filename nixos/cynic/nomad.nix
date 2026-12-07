@@ -85,9 +85,8 @@ in
     # fetch all run on this host. Tailscale Serve proxies it to the tailnet as HTTPS 4646
     # (nomad-tailnet-serve in nixos/modules/alchemy-runner.nix). RPC is how other
     # machines' Nomad clients reach this server, so it listens on the LAN behind mutual
-    # TLS (cluster-tls.nix). Serf
-    # carries only server-to-server traffic; it advertises the LAN address because
-    # Raft takes the server's peer address from it.
+    # TLS (cluster-tls.nix). Serf carries only server-to-server traffic; it advertises
+    # the LAN address because Raft takes the server's peer address from it.
     bind_addr = "127.0.0.1"
     addresses {
       rpc = "${cluster.lanAddress}"
