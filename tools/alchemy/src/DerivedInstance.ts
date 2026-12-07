@@ -16,3 +16,17 @@ export const isDerivedInstance = S.is(DerivedInstance);
  */
 export const namesInstance = (instance: DerivedInstance, database: string) =>
   database.split("_").includes(instance);
+
+/** PostgreSQL and Valkey identifiers allow "_" but not "-", so derived names use this form. */
+export const appIdentifier = (name: string) => name.replace(/-/g, "_");
+
+/**
+ * A derived instance's name for one of the app's databases: the app identifier it starts
+ * with gains the instance segment, so for giglist `giglist` becomes `giglist_dev` and
+ * `giglist_reports` becomes `giglist_dev_reports`. AppCartridge requires every database to
+ * start with the app identifier, so the prefix is always there.
+ */
+export const instanceDatabaseName = (app: string, instance: DerivedInstance, database: string) => {
+  const live = appIdentifier(app);
+  return `${live}_${instance}${database.slice(live.length)}`;
+};

@@ -18,8 +18,8 @@ import {
   type StateService,
   type UpdatedResourceState,
 } from "alchemy/State";
-import { baseName } from "./Cartridge.ts";
 import { dashboardResourcePrefix, serveResourceId } from "./Compose.ts";
+import { appOf } from "./StageName.ts";
 import { Route } from "./Job.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import * as Package from "./Package.ts";
@@ -136,7 +136,7 @@ export const endpoints = (stages: ReadonlyArray<DeployedStage>) =>
       Effect.gen(function* () {
         const job = (yield* S.decodeUnknownEffect(DeployedJob)(record)).props;
         const at = {
-          app: Option.getOrElse(baseName(stage.stage), () => stage.stage),
+          app: appOf(stage.stage),
           stage: stage.stage,
           job: job.name,
           revision: job.environment.find((entry) => entry.name === "GIT_COMMIT")?.value ?? null,

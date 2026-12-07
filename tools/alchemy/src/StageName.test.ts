@@ -1,0 +1,124 @@
+import { describe, it } from "node:test";
+import * as assert from "node:assert/strict";
+import * as Option from "effect/Option";
+import {
+  appOf,
+  branch,
+  database,
+  derive,
+  deriveIn,
+  develop,
+  isStaged,
+  maxNameLength,
+  name,
+  nameIn,
+  parse,
+  slugOf,
+} from "./StageName.ts";
+
+const branchOf = (app: string, name: string) => branch(app, name).pipe(Option.getOrThrow);
+
+describe("stage names", () => {
+  it("round trips the develop copy's name through parse", () => {
+    const copy = develop("giglist");
+    assert.equal(name(copy), "giglist-staged");
+    assert.deepEqual(parse(name(copy)), Option.some(copy));
+  });
+
+  it("round trips a branch stage's name through parse", () => {
+    const copy = branchOf("giglist", "Feat/Rocks");
+    assert.equal(name(copy), "giglist--feat-rocks");
+    assert.deepEqual(parse(name(copy)), Option.some(copy));
+    assert.deepEqual(copy, { _tag: "Branch", app: "giglist", slug: "feat-rocks" });
+  });
+
+  it("reads a live app's own name as no staged copy", () => {
+    for (const live of ["giglist", "giglist-stagedx", "staged", "-staged", "Giglist-staged"]) {
+      assert.deepEqual(parse(live), Option.none(), live);
+      assert.equal(isStaged(live), false, live);
+    }
+  });
+
+  it("reads the app a stage name belongs to, live or staged", () => {
+    assert.equal(appOf("giglist"), "giglist");
+    assert.equal(appOf("giglist-staged"), "giglist");
+    assert.equal(appOf("giglist--feat-rocks"), "giglist");
+  });
+
+  it("refuses a name no stage can have", () => {
+    for (const stage of ["giglist--Feat", "giglist---rocks", "giglist--", "giglist--a--b"]) {
+      assert.deepEqual(parse(stage), Option.none(), stage);
+    }
+  });
+});
+
+describe("branch slugs", () => {
+  it("lowercases the branch and makes each run of other characters one hyphen", () => {
+    assert.equal(slugOf("Feat/One"), "feat-one");
+    assert.equal(slugOf("a__b  c"), "a-b-c");
+    assert.equal(slugOf("-feat-"), "feat");
+    assert.equal(slugOf("fix/issue #12"), "fix-issue-12");
+  });
+
+  it("refuses a branch whose slug is empty", () => {
+    assert.deepEqual(branch("giglist", "///"), Option.none());
+    assert.deepEqual(branch("giglist", ""), Option.none());
+  });
+
+  it("trims the slug to the stage name's length limit, without a trailing hyphen", () => {
+    const long = branchOf("shop", "x".repeat(60));
+    assert.equal(name(long).length, maxNameLength);
+    assert.equal(name(long).endsWith("-"), false);
+
+    const cut = branchOf("shop", `${"a".repeat(maxNameLength - 2 - 4 - 1)}-tail`);
+    assert.equal(name(cut).endsWith("-"), false);
+    assert.equal(name(cut).length, maxNameLength - 1);
+  });
+
+  it("refuses a two-letter app, whose stage name would start with the IDNA-reserved '--'", () => {
+    assert.deepEqual(branch("ab", "rocks"), Option.none());
+    assert.deepEqual(parse("ab--rocks"), Option.none());
+  });
+
+  it("refuses an app name that holds '--'", () => {
+    assert.deepEqual(branch("a--b", "rocks"), Option.none());
+  });
+});
+
+describe("names derived from a copy", () => {
+  it("adds the copy's suffix to a job, route or service name", () => {
+    assert.equal(derive(develop("giglist"), "giglist-api"), "giglist-api-staged");
+    assert.equal(derive(branchOf("giglist", "rocks"), "giglist-api"), "giglist-api--rocks");
+  });
+
+  it("leaves a live name alone when there is no copy", () => {
+    assert.equal(deriveIn(Option.none(), "giglist-api"), "giglist-api");
+    assert.equal(deriveIn(Option.some(develop("giglist")), "giglist-api"), "giglist-api-staged");
+    assert.equal(nameIn(Option.none(), "giglist"), "giglist");
+    assert.equal(nameIn(Option.some(branchOf("giglist", "rocks")), "giglist"), "giglist--rocks");
+  });
+
+  it("names a database with the suffix's own segment", () => {
+    assert.equal(database(develop("giglist"), "giglist"), "giglist_staged");
+    assert.equal(database(develop("giglist"), "giglist_reports"), "giglist_staged_reports");
+    assert.equal(database(branchOf("giglist", "feat/rocks"), "giglist"), "giglist__feat_rocks");
+    assert.equal(
+      database(branchOf("giglist", "feat/rocks"), "giglist_reports"),
+      "giglist__feat_rocks_reports",
+    );
+  });
+
+  it("keeps every derived database name within the schema's limit", () => {
+    const app = "a".repeat(31);
+    const copy = branchOf(app, "rocks-and-rolls-and-more");
+    const live = app;
+    const long = `${app}_${"b".repeat(40 - app.length - 1)}`;
+    const first = database(copy, live);
+    const second = database(copy, long);
+    assert.ok(first.length <= 40, first);
+    assert.ok(second.length <= 40, second);
+    assert.equal(first.startsWith(`${app}__`), true);
+    assert.equal(second.startsWith(`${app}__`), true);
+    assert.notEqual(first, second);
+  });
+});

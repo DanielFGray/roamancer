@@ -7,7 +7,8 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forStage, routeFile, sameSite, stagedName, type IngressSiteProps } from "./IngressSite.ts";
+import { forStage, routeFile, sameSite, type IngressSiteProps } from "./IngressSite.ts";
+import { develop } from "./StageName.ts";
 import type { SiteEntry } from "./StaticSite.ts";
 
 const digest = "c".repeat(64);
@@ -98,8 +99,9 @@ const declared = async (
     const sites = options.backend === undefined ? {} : { shop: options.backend };
     writeFileSync(join(folder, "placement.json"), JSON.stringify({ sites, proxyCache: {} }));
     const env = { OPS_SITE: folder, SITE_ASSETS: "/work/site" };
+    const copy = options.staged ? Option.some(develop(cartridge.name)) : Option.none();
     return await Effect.runPromise(
-      forStage(cartridge, { staged: options.staged }).pipe(
+      forStage(cartridge, copy).pipe(
         Effect.provide(NodeFileSystem.layer),
         Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
       ),
@@ -144,7 +146,7 @@ describe("IngressSite.forStage", () => {
       assert.deepEqual(
         result,
         Option.some({
-          name: stagedName("shop"),
+          name: "shop-site-staged",
           digest,
           route: { access: "tailnet" },
           spaFallback: "index.html",

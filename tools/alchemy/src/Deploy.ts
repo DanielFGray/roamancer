@@ -17,6 +17,7 @@ import { OpenBao } from "./OpenBao.ts";
 import type { Registry } from "./Registry.ts";
 import * as Package from "./Package.ts";
 import * as SiteRelease from "./SiteRelease.ts";
+import { appOf, parse } from "./StageName.ts";
 import * as PostgresUpgrade from "./PostgresUpgrade.ts";
 import * as Operation from "./Operation.ts";
 import { JobCommandError } from "./queue/Run.ts";
@@ -134,10 +135,8 @@ const unpackedSite = Effect.fn("unpackedSite")(function* (
   cartridgeFile: string | undefined,
 ) {
   if (cartridgeFile === undefined) return Option.none<string>();
-  const cartridge = yield* appCartridgeAt(cartridgeFile, Cartridge.liveName(stage));
-  return yield* SiteRelease.unpackRelease(cartridge, {
-    staged: Option.isSome(Cartridge.baseName(stage)),
-  });
+  const cartridge = yield* appCartridgeAt(cartridgeFile, appOf(stage));
+  return yield* SiteRelease.unpackRelease(cartridge, parse(stage));
 });
 
 const platformDataStage = "platform-data";
@@ -170,7 +169,7 @@ const checkSecrets = Effect.fn("checkSecrets")(function* (
   name: string,
   cartridgeFile: string | undefined,
 ) {
-  const cartridgeName = Cartridge.liveName(name);
+  const cartridgeName = appOf(name);
   const cartridge =
     cartridgeFile === undefined
       ? (yield* Cartridge.resolve(Package.root, cartridgeName)).cartridge

@@ -15,13 +15,9 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import {
-  AppName,
-  DatabaseName,
-  instanceDatabaseName,
-  postgresLoginRole,
-  postgresNamespaceIssues,
-} from "../Cartridge.ts";
+import { DatabaseName, postgresLoginRole, postgresNamespaceIssues } from "../Cartridge.ts";
+import { instanceDatabaseName } from "../DerivedInstance.ts";
+import { AppName } from "../Workload.ts";
 import { ExtensionName, postgresRoles } from "../PostgresDatabase.ts";
 import type {
   PostgresDatabaseDeclaration,

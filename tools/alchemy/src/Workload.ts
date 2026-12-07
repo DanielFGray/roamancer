@@ -11,6 +11,18 @@
  */
 import * as S from "effect/Schema";
 
+/**
+ * An app's name: its cartridge's, and its live stage's. It holds no `--`, which names a branch
+ * stage, so no app name can be one.
+ */
+export const AppName = S.String.check(
+  S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
+  S.makeFilter((value) => (value === "default" ? 'must not be "default"' : undefined)),
+  S.makeFilter((value) =>
+    value.includes("--") ? "must not contain '--': it names a branch stage" : undefined,
+  ),
+);
+
 /** A stage name: an app (`<app>`), its staged copy (`<app>-staged`), or a platform stage. */
 export const StageName = S.String.check(S.isPattern(/^[a-z][a-z0-9-]{0,62}$/));
 

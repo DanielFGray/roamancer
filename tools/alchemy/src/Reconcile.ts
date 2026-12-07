@@ -22,13 +22,13 @@ import { Store as StoreService } from "./queue/Store.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import { releaseImages, type ReleaseImage } from "./ReleaseImage.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
+import { appOf, deriveIn, develop as developCopy, nameIn, type StagedCopy } from "./StageName.ts";
 
-/** A branch reconcile watches, and the stage its head deploys to. */
+/** A branch reconcile watches, and the staged copy its head deploys to. */
 export interface Target {
   readonly ref: string;
-  /** The app's own name for the live release; `<app>-staged` for the staged copy. */
-  readonly stage: string;
-  readonly live: boolean;
+  /** The copy the branch's head deploys to; none for the app's live stage. */
+  readonly copy: Option.Option<StagedCopy>;
 }
 
 /**
@@ -36,8 +36,8 @@ export interface Target {
  * order, and the queue runs jobs one at a time.
  */
 export const targets = (app: string): readonly [live: Target, staged: Target] => [
-  { ref: liveRef, stage: app, live: true },
-  { ref: stagedRef, stage: `${app}${Cartridge.stagedSuffix}`, live: false },
+  { ref: liveRef, copy: Option.none() },
+  { ref: stagedRef, copy: Option.some(developCopy(app)) },
 ];
 
 /** What reconcile does with the tree at the head of a target's branch. */
@@ -149,15 +149,19 @@ export const reconcileStage = Effect.fn("Reconcile.reconcileStage")(function* (
   stage: string,
   deps: ReconcileDeps,
 ) {
-  const base = Cartridge.baseName(stage);
-  const app = Option.getOrElse(base, () => stage);
+  const app = appOf(stage);
   if (!(yield* Repositories.has(deps.repositories, app))) {
     return yield* new JobCommandError({
       message: `'${app}' has no repository in Forgejo; run \`ops repo create\` in its checkout`,
     });
   }
-  const [live, staged] = targets(app);
-  yield* reconcileTarget(app, Option.isSome(base) ? staged : live, deps);
+  const target = targets(app).find((candidate) => nameIn(candidate.copy, app) === stage);
+  if (target === undefined) {
+    return yield* new JobCommandError({
+      message: `'${stage}' is not a stage of '${app}'; run \`ops stage\` in its checkout`,
+    });
+  }
+  yield* reconcileTarget(app, target, deps);
 });
 
 const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
@@ -166,8 +170,9 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
   deps: ReconcileDeps,
 ) {
   const store = yield* StoreService;
-  const before: Saved = Option.getOrElse(yield* store.getReconcile(target.stage), () => ({
-    stage: target.stage,
+  const stage = nameIn(target.copy, app);
+  const before: Saved = Option.getOrElse(yield* store.getReconcile(stage), () => ({
+    stage,
     seenCommit: null,
     seenTree: null,
     triedTree: null,
@@ -201,7 +206,8 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   deps: ReconcileDeps,
 ) {
   const store = yield* StoreService;
-  const deployed = Option.flatMap(yield* store.getReconcile(target.stage), (state) =>
+  const stage = nameIn(target.copy, app);
+  const deployed = Option.flatMap(yield* store.getReconcile(stage), (state) =>
     Option.fromNullishOr(state.deployedCommit),
   );
   if (Option.isNone(deployed)) return;
@@ -215,10 +221,10 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
     }),
   );
   if (Option.isNone(mirror)) {
-    yield* store.removeMirror(target.stage);
+    yield* store.removeMirror(stage);
     return;
   }
-  const before = yield* store.getMirror(target.stage);
+  const before = yield* store.getMirror(stage);
   const pushed = Option.getOrNull(
     Option.flatMap(before, (row) => Option.fromNullishOr(row.pushedCommit)),
   );
@@ -256,8 +262,8 @@ const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
       });
     },
   });
-  yield* store.saveMirror({ stage: target.stage, ...outcome });
-  yield* Console.log(`${target.stage}: mirror ${outcome.status}: ${outcome.detail}`);
+  yield* store.saveMirror({ stage, ...outcome });
+  yield* Console.log(`${stage}: mirror ${outcome.status}: ${outcome.detail}`);
 });
 
 /** What reading an app's mirror target found, when it found one or could not read it. */
@@ -294,9 +300,10 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
     yield* note(before, "no-branch", `${app}'s repository has no ${target.ref}`);
     return;
   }
+  const live = Option.isNone(target.copy);
   const seen = head.value;
   const state: Saved = { ...before, seenCommit: seen.commit, seenTree: seen.tree };
-  if (!target.live && !(yield* stagedCopyOn(app, seen.commit, deps))) {
+  if (!live && !(yield* stagedCopyOn(app, seen.commit, deps))) {
     yield* note(
       state,
       "staging-off",
@@ -304,7 +311,7 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
     );
     return;
   }
-  if (!target.live) {
+  if (!live) {
     const release = yield* releaseHolding(app, seen, deps);
     if (Option.isSome(release)) {
       yield* retireMerged(app, target, state, seen, release.value, deps);
@@ -347,10 +354,10 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
         return;
       }
       const tried = { triedTree: seen.tree, triedCommit: seen.commit, triedJob: deps.jobId };
-      const done = target.live ? "released" : "staged";
+      const done = live ? "released" : "staged";
       // The release lookup is part of the try, so a failed lookup is recorded like a failed deploy.
       const release = Effect.gen(function* () {
-        const firstRelease = target.live && !(yield* deps.released(app));
+        const firstRelease = live && !(yield* deps.released(app));
         const pinned = yield* deployTree(app, target, seen, signoff.value.id, deps);
         return { pinned, firstRelease };
       });
@@ -422,12 +429,13 @@ const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
   release: string,
   deps: ReconcileDeps,
 ) {
+  const stage = nameIn(target.copy, app);
   if (state.status !== "merged") {
-    yield* deps.stage("destroy", target.stage, {}).pipe(
+    yield* deps.stage("destroy", stage, {}).pipe(
       Effect.mapError(
         (error) =>
           new JobCommandError({
-            message: `develop's ${short(develop.commit)} is in ${app}'s release, but destroying ${target.stage} failed: ${error.message}`,
+            message: `develop's ${short(develop.commit)} is in ${app}'s release, but destroying ${stage} failed: ${error.message}`,
           }),
       ),
     );
@@ -435,7 +443,7 @@ const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
   yield* note(
     state,
     "merged",
-    `develop's ${short(develop.commit)} is in ${app}'s release ${short(release)}; ${target.stage} is down until the next push to develop`,
+    `develop's ${short(develop.commit)} is in ${app}'s release ${short(release)}; ${stage} is down until the next push to develop`,
   );
 });
 
@@ -451,22 +459,23 @@ const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
   deps: ReconcileDeps,
 ) {
   const [, staged] = targets(app);
+  const stage = nameIn(staged.copy, app);
   const store = yield* StoreService;
-  yield* deps.stage("destroy", staged.stage, {}).pipe(
+  yield* deps.stage("destroy", stage, {}).pipe(
     Effect.mapError(
       (error) =>
         new JobCommandError({
-          message: `${app} is released, but destroying ${staged.stage} failed: ${error.message}. Run \`ops discard ${app}\` so the next staged deploy copies production.`,
+          message: `${app} is released, but destroying ${stage} failed: ${error.message}. Run \`ops discard ${app}\` so the next staged deploy copies production.`,
         }),
     ),
   );
-  yield* Option.match(yield* store.getReconcile(staged.stage), {
+  yield* Option.match(yield* store.getReconcile(stage), {
     onNone: () => Effect.void,
     onSome: (saved) =>
       store.saveReconcile({ ...saved, triedTree: null, triedCommit: null, triedJob: null }),
   });
   yield* Console.log(
-    `${staged.stage}: destroyed after ${app}'s first release; the next staged deploy copies production`,
+    `${stage}: destroyed after ${app}'s first release; the next staged deploy copies production`,
   );
 });
 
@@ -504,7 +513,9 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   yield* Git.archiveOf(source, head.commit, tarFile);
   const exported = `${work}/tree`;
   yield* Git.unpack(tarFile, exported);
-  if (target.live) yield* CurrentMigration.requireCommitted(exported);
+  const live = Option.isNone(target.copy);
+  const stage = nameIn(target.copy, app);
+  if (live) yield* CurrentMigration.requireCommitted(exported);
 
   const cartridgeFile = `${exported}/cartridge.json`;
   const cartridge = yield* Cartridge.decodeFile(cartridgeFile, Cartridge.AppCartridge);
@@ -555,7 +566,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
   const released = [...Option.toArray(pinned), ...siteImages].join(", ");
 
   const reserved = yield* Effect.forEach(cartridge.services, (service) => {
-    const job = target.live ? service.name : `${service.name}${Cartridge.stagedSuffix}`;
+    const job = deriveIn(target.copy, service.name);
     return MemoryReservation.measure(service.memoryMB, deps.memoryHistory(job)).pipe(
       Effect.tap((reservation) =>
         Console.log(MemoryReservation.describe(job, service.memoryMB, reservation)),
@@ -573,7 +584,7 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
       ),
     ),
   );
-  const env: Record<string, string> = target.live
+  const env: Record<string, string> = live
     ? {
         CARTRIDGE_FILE: pinnedFile,
         ORIGIN: yield* rootCommit(source, head.commit),
@@ -588,8 +599,8 @@ const deployTree = Effect.fn("Reconcile.deployTree")(function* (
       ]);
   // A push is the approval, but the plan still checks the cartridge and its secrets before
   // anything deploys.
-  yield* deps.stage("plan", target.stage, env);
-  yield* deps.stage("deploy", target.stage, env);
+  yield* deps.stage("plan", stage, env);
+  yield* deps.stage("deploy", stage, env);
   return released;
 });
 

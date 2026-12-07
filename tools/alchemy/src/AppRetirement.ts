@@ -15,7 +15,7 @@ import { check, leftovers, trackedFiles } from "./Leftovers.ts";
 import { confirm, destroyStage } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
 import { Retire } from "./Retire.ts";
-import * as Cartridge from "./Cartridge.ts";
+import { develop, name } from "./StageName.ts";
 
 /**
  * The retirement of `app`, after one question. The repository goes first: reconcile lists
@@ -34,7 +34,7 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
     (yield* remote.deleteRepository(app)) ? "Deleted its repository." : "It had no repository.",
   );
   yield* destroyStage(app, true);
-  yield* destroyStage(`${app}${Cartridge.stagedSuffix}`, true);
+  yield* destroyStage(name(develop(app)), true);
   yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(

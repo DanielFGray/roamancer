@@ -19,6 +19,7 @@ import {
 import * as OperatorServe from "./OperatorServe.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Reconcile from "./Reconcile.ts";
+import * as Stage from "./StageName.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
 import { submitOperation } from "./Remote.ts";
 import { dial } from "./gate/Dial.ts";
@@ -222,7 +223,7 @@ const reconcileEnqueue = Command.make(
       Effect.mapError((error) => new CliError({ message: `repositories: ${error.message}` })),
     );
     yield* Effect.forEach(
-      apps.flatMap((app) => Reconcile.targets(app).map((target) => target.stage)),
+      apps.flatMap((app) => Reconcile.targets(app).map((target) => Stage.nameIn(target.copy, app))),
       (stage) =>
         submitOperation(
           ReconcileStage,

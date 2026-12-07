@@ -10,6 +10,7 @@ import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { deployStage, destroyStage } from "./Jobs.ts";
+import * as Stage from "./StageName.ts";
 import { repositoriesOf } from "./ReleaseImage.ts";
 import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 
@@ -38,7 +39,7 @@ const stage = Command.make(
       });
     }
     const pinned = yield* (yield* Builder).findOrBuild(archive, image.image, image.memoryMaxMB);
-    const stageName = `${image.name}-staged`;
+    const stageName = Stage.name(Stage.develop(image.name));
     const cartridge = yield* (yield* FileSystem.FileSystem).readFileString(cartridgePath(tree));
     // A staged deploy is not a release, so the host records nothing. Its revision still
     // reaches the tasks as GIT_COMMIT.
@@ -51,8 +52,9 @@ const discard = Command.make(
   "discard",
   { name: Argument.String("name").pipe(Argument.withDescription("The app's name")), yes },
   Effect.fn(function* ({ name, yes }) {
-    yield* destroyStage(`${name}-staged`, yes);
-    yield* Console.log(`Discarded ${name}-staged`);
+    const stageName = Stage.name(Stage.develop(name));
+    yield* destroyStage(stageName, yes);
+    yield* Console.log(`Discarded ${stageName}`);
   }),
 ).pipe(Command.withDescription("Destroy a staged instance"));
 

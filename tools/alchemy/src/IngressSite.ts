@@ -24,6 +24,7 @@ import { Nomad } from "./Nomad.ts";
 import { backendOf, readPlacement } from "./Placement.ts";
 import { assetsSetting, releaseOf } from "./SiteRelease.ts";
 import { SiteEntry } from "./StaticSite.ts";
+import { derive, type StagedCopy } from "./StageName.ts";
 import * as Job from "./IngressSiteJob.ts";
 
 /** Who may reach the site: its public host, or the tailnet alone. */
@@ -62,32 +63,33 @@ export const IngressSite = Alchemy.Resource<IngressSite>("Ingress.Site");
 export const resourceId = (name: string) => `ingress-site-${name}`;
 
 /**
- * The name of a staged copy's site. It differs from `<app>-staged`, which a staged service of
- * the same name as the app would already hold, with its Tailscale Service and tailnet path.
- */
-export const stagedName = (app: string) => `${app}-site-staged`;
-
-/**
  * The resource a stage of `cartridge` declares, none when the cartridge has no site, or when a
  * live stage's site is placed elsewhere. A live stage's site has a release, which `planOrDeploy`
  * unpacked into the folder `SITE_ASSETS` names; a staged copy sent by hand has none and declares
  * nothing.
+ *
+ * A staged copy's site is named by the copy itself: `<app>-site-staged` for the develop copy,
+ * which differs from `<app>-staged` that a staged service of the same name as the app would
+ * already hold with its Tailscale Service and tailnet path.
  */
 export const forStage = Effect.fn("IngressSite.forStage")(function* (
   cartridge: { readonly name: string; readonly site?: SiteEntry },
-  stage: { readonly staged: boolean },
+  copy: Option.Option<StagedCopy>,
 ) {
   const { site } = cartridge;
   if (site === undefined) return Option.none<IngressSiteProps>();
-  if (!stage.staged && backendOf(yield* readPlacement(), cartridge.name) !== "ingress") {
+  if (Option.isNone(copy) && backendOf(yield* readPlacement(), cartridge.name) !== "ingress") {
     return Option.none<IngressSiteProps>();
   }
   const release = releaseOf(site);
   if (Option.isNone(release)) return Option.none<IngressSiteProps>();
   return Option.some<IngressSiteProps>({
-    name: stage.staged ? stagedName(cartridge.name) : cartridge.name,
+    name: Option.match(copy, {
+      onNone: () => cartridge.name,
+      onSome: (copy) => derive(copy, `${cartridge.name}-site`),
+    }),
     digest: release.value.digest.replace(/^sha256:/, ""),
-    route: stage.staged ? { access: "tailnet" } : { access: "public", host: site.host },
+    route: Option.isSome(copy) ? { access: "tailnet" } : { access: "public", host: site.host },
     spaFallback: site.spaFallback,
     directory: yield* Config.String(assetsSetting),
   });

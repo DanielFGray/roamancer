@@ -9,7 +9,7 @@
  * and filesystem that wrote the files, so it can delete them.
  */
 import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
-import * as Cartridge from "./Cartridge.ts";
+import { develop, derive } from "./StageName.ts";
 import { Deployments } from "./Deployments.ts";
 import { Nomad } from "./Nomad.ts";
 import * as Operation from "./Operation.ts";
@@ -89,7 +89,10 @@ export const retire = Effect.fn("Retire.retire")(function* (app: string, jobId: 
         new JobCommandError({ message: `the recorded cartridge of '${app}': ${error.message}` }),
     ),
   );
-  yield* refuseWhileRegistered(recorded.services.map((service) => service.name));
+  yield* refuseWhileRegistered(
+    app,
+    recorded.services.map((service) => service.name),
+  );
   const wipes = wipesOf(recorded);
   yield* Effect.forEach(wipes, (wipe, index) => runWipe(`retire-${jobId}-${index}`, wipe), {
     discard: true,
@@ -106,10 +109,12 @@ export const retire = Effect.fn("Retire.retire")(function* (app: string, jobId: 
 
 /** Fails when Nomad still has a job, not dead, named like one of the app's services, live or staged. */
 const refuseWhileRegistered = Effect.fn("Retire.refuseWhileRegistered")(function* (
+  app: string,
   services: ReadonlyArray<string>,
 ) {
   const nomad = yield* Nomad;
-  const names = services.flatMap((name) => [name, `${name}${Cartridge.stagedSuffix}`]);
+  const copy = develop(app);
+  const names = services.flatMap((name) => [name, derive(copy, name)]);
   const registered = (yield* Effect.forEach(names, (name) =>
     nomad
       .job(name)

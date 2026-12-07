@@ -16,6 +16,7 @@ import { GarageBucket } from "./src/GarageBucket.ts";
 import * as Cartridge from "./src/Cartridge.ts";
 import * as Package from "./src/Package.ts";
 import * as Deployments from "./src/Deployments.ts";
+import * as Stage from "./src/StageName.ts";
 import * as StagedCartridge from "./src/StagedCartridge.ts";
 import { compose } from "./src/Compose.ts";
 import { declareRecord } from "./src/Dns.ts";
@@ -29,16 +30,17 @@ const stack = Alchemy.Stack(
   { providers, state: Alchemy.localState() },
   Effect.gen(function* () {
     // The stage names the cartridge: `alchemy deploy --stage giglist` deploys the
-    // cartridge whose name is giglist; Cartridge.resolve says where it comes from. A stage
-    // of the form `giglist-staged` deploys a staged instance of giglist instead: the same services
-    // under suffixed names, on the candidate image, with no public route.
+    // cartridge whose name is giglist; Cartridge.resolve says where it comes from. A staged
+    // copy, `giglist-staged` or `giglist--<slug>` (StageName.ts), deploys a staged instance of
+    // giglist instead: the same services under derived names, on the candidate image, with no
+    // public route.
     const stage = yield* Alchemy.Stage;
-    const resources = yield* Option.match(Cartridge.baseName(stage), {
+    const resources = yield* Option.match(Stage.parse(stage), {
       onNone: () =>
         Effect.gen(function* () {
           const { cartridge, revision } = yield* Cartridge.resolve(Package.root, stage);
           // The site is served by the backend the placement names.
-          const site = yield* SiteServing.forStage(cartridge, { staged: false });
+          const site = yield* SiteServing.forStage(cartridge, Option.none());
           // After expand: a dashboard or ingest function names its server job, which compose must declare first.
           return [
             ...Cartridge.expand(cartridge, revision, site),
@@ -46,19 +48,19 @@ const stack = Alchemy.Stack(
             ...(yield* Cartridge.loadIngestFunctions(Package.root, cartridge)),
           ];
         }),
-      onSome: (base) =>
+      onSome: (copy) =>
         Effect.gen(function* () {
           // A staged stage has no default image: without one the run would deploy the
           // live image again, which is the opposite of what the stage asked for. A site-only
           // cartridge has no services and needs none.
           const image = yield* Config.option(Config.String("STAGED_IMAGE"));
-          const { cartridge } = yield* Cartridge.resolve(Package.root, base);
+          const { cartridge } = yield* Cartridge.resolve(Package.root, copy.app);
           // The candidate's commit, which ops stage sends; the record's commit is the live one.
           const revision = yield* Config.option(Config.String("REVISION"));
           const deployments = yield* Deployments.Deployments;
-          const released = Option.isSome(yield* deployments.latest(base));
+          const released = Option.isSome(yield* deployments.latest(copy.app));
           // The stack fails only with ConfigError; a refused cartridge is one.
-          const staged = yield* StagedCartridge.staged(cartridge, image, { released }).pipe(
+          const staged = yield* StagedCartridge.staged(cartridge, copy, image, { released }).pipe(
             Effect.mapError(
               (refusal) =>
                 new Config.ConfigError(
@@ -67,7 +69,7 @@ const stack = Alchemy.Stack(
             ),
           );
           // The staged copy of a site is on the ingress host whatever its live placement.
-          const site = yield* SiteServing.forStage(cartridge, { staged: true });
+          const site = yield* SiteServing.forStage(cartridge, Option.some(copy));
           return Cartridge.expand(staged, revision, site);
         }),
     }).pipe(

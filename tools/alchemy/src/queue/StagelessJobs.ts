@@ -6,6 +6,7 @@
  */
 import { Array as Arr, Console, Effect, Option, Schema as S } from "effect";
 import * as Cartridge from "../Cartridge.ts";
+import { develop, derive } from "../StageName.ts";
 import * as DeployedStages from "../DeployedStages.ts";
 import * as Deployments from "../Deployments.ts";
 import * as FleetStatus from "../FleetStatus.ts";
@@ -104,7 +105,8 @@ export const stageImage = Effect.fn("queue.stageImage")(function* (name: string,
   const { cartridge } = yield* Cartridge.resolve(Package.root, name);
   const nomad = yield* Nomad;
   // Only application services run the candidate image; a server keeps its own.
-  const jobs = cartridge.services.map((service) => `${service.name}${Cartridge.stagedSuffix}`);
+  const copy = develop(name);
+  const jobs = cartridge.services.map((service) => derive(copy, service.name));
   // A staged deploy can stop after registering some jobs, so the jobs Nomad has are enough.
   const snapshots = (yield* Effect.forEach(jobs, (job) => nomad.job(job))).flatMap(Option.toArray);
   if (snapshots.length === 0) {

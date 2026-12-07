@@ -13,8 +13,8 @@ import {
   missingSecrets,
   decodeFile,
   Cartridge,
-  instanceDatabaseName,
 } from "./Cartridge.ts";
+import { instanceDatabaseName } from "./DerivedInstance.ts";
 import * as Deployments from "./Deployments.ts";
 import { routeTags } from "./Job.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -427,6 +427,19 @@ describe("cartridge v2", () => {
       assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "shop-dev" })), {
         message: /App name 'shop-dev' must not contain the segment 'dev'/,
       });
+    });
+
+    it("rejects an app name that holds '--', which names a branch stage", () => {
+      assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "shop--rocks" })), {
+        message: /must not contain '--': it names a branch stage/,
+      });
+    });
+
+    it("rejects a database that holds '__', which names a branch stage's database", () => {
+      assert.throws(
+        () => S.decodeUnknownSync(AppCartridge)(app({ postgres: [{ database: "shop__rocks" }] })),
+        { message: /Database 'shop__rocks' must not contain '__'/ },
+      );
     });
 
     it("rejects an app name that would select a platform stage's paths", () => {
