@@ -11,7 +11,8 @@ import { Operations } from "./queue/Operations.ts";
 
 /**
  * Serve the operator operations and their `operations` list until the client ends its input.
- * The stdio protocol then interrupts this fiber, which ends the process.
+ * Ending input interrupts in-flight requests, so a streamed read such as `snapshots` stops
+ * polling and the process exits instead of draining forever.
  */
 export const serve = Effect.gen(function* () {
   const served = (yield* Operations).filter(
@@ -20,7 +21,7 @@ export const serve = Effect.gen(function* () {
   return yield* Layer.launch(
     RpcServer.layer(Listing.merge(RpcGroup.make(...served.map(({ rpc }) => rpc)))).pipe(
       Layer.provide(Layer.mergeAll(listingLayer(served), ...served.map(({ serve }) => serve))),
-      Layer.provide(RpcServer.layerProtocolStdio()),
+      Layer.provide(RpcServer.layerProtocolStdio({ onStdinEnd: "interrupt" })),
       Layer.provide(serialization),
     ),
   );

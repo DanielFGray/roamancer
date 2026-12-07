@@ -69,10 +69,11 @@ const wrapperSetting = (name: string) =>
     Effect.map(Option.filter((value) => value !== "")),
   );
 
-const fleetUrl = `http://127.0.0.1:${FleetApi.port}`;
-
-/** The fleet service keeps a snapshot for five seconds; read it no more often than that. */
-const snapshotInterval = "5 seconds";
+/** The fleet service's URL. A test names a fake service; otherwise it listens on the host loopback. */
+const fleetUrl = Config.String("ALCHEMY_FLEET_URL").pipe(
+  Config.withDefault(`http://127.0.0.1:${FleetApi.port}`),
+  Effect.mapError(Operation.refuse),
+);
 
 /** A fleet service failure as the operator reads it, naming the service to inspect. */
 const fleetUnavailable = (baseUrl: string, error: { readonly message: string }) =>
@@ -87,11 +88,13 @@ export const Dash = Operation.operator(
     summary: "Answer the fleet service's snapshot as text",
     serve: (group) =>
       group.toLayerHandler("dash", () =>
-        Effect.gen(function* () {
-          const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: fleetUrl });
-          return FleetStatus.render(yield* client.fleet.snapshot());
-        }).pipe(
-          Effect.mapError((error) => fleetUnavailable(fleetUrl, error)),
+        fleetUrl.pipe(
+          Effect.flatMap((url) =>
+            Effect.gen(function* () {
+              const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl: url });
+              return FleetStatus.render(yield* client.fleet.snapshot());
+            }).pipe(Effect.mapError((error) => fleetUnavailable(url, error))),
+          ),
           Effect.provide(FetchHttpClient.layer),
         ),
       ),
@@ -99,17 +102,17 @@ export const Dash = Operation.operator(
 );
 
 /**
- * The fleet service's snapshot now, then a fresh decoded read every `snapshotInterval` until
- * the stream ends. A read costs no more than the service's cached copy, so a shorter interval
- * would only repeat it.
+ * The fleet service's snapshot now, then a fresh decoded read every `FleetApi.snapshotTtl`
+ * until the stream ends. A read costs no more than the service's cached copy, so a shorter
+ * interval would only repeat it.
  */
-export const fleetSnapshots = (baseUrl: string): Stream.Stream<Snapshot, Operation.Refused> =>
+const fleetSnapshots = (baseUrl: string): Stream.Stream<Snapshot, Operation.Refused> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const client = yield* HttpApiClient.make(FleetApi.FleetApi, { baseUrl });
       return Stream.fromEffectSchedule(
         client.fleet.snapshot().pipe(Effect.mapError((error) => fleetUnavailable(baseUrl, error))),
-        Schedule.spaced(snapshotInterval),
+        Schedule.spaced(FleetApi.snapshotTtl),
       );
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   );
@@ -126,8 +129,11 @@ export const Snapshots = Operation.operator(
     stream: true,
   }),
   {
-    summary: "Stream the fleet service's snapshot every five seconds",
-    serve: (group) => group.toLayerHandler("snapshots", () => fleetSnapshots(fleetUrl)),
+    summary: "Stream the fleet service's snapshot at its cache interval",
+    serve: (group) =>
+      group.toLayerHandler("snapshots", () =>
+        Stream.unwrap(fleetUrl.pipe(Effect.map((url) => fleetSnapshots(url)))),
+      ),
   },
 );
 
