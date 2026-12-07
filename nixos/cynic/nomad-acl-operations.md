@@ -182,9 +182,9 @@ sudo nomad-acl-issue-fleet
 It writes `/var/lib/nomad-acl/fleet.token` and `fleet.env`, mode 0400, owned by
 `alchemy`. Until they exist the service fails and retries every 30 seconds.
 Rotate it like the operator token. Its reads are the operator policy's, plus
-`GET /v1/allocations?resources=true`, `GET /v1/job/:id/evaluations`,
-`GET /v1/allocation/:id/checks`, `GET /v1/nodes?resources=true` and
-`GET /v1/client/stats?node_id=`, which `read-job` and `node` `read` cover.
+`GET /v1/allocations?resources=true`, `GET /v1/allocation/:id/checks`,
+`GET /v1/nodes?resources=true` and `GET /v1/client/stats?node_id=`, which `read-job` and
+`node` `read` cover.
 
 ## The Traefik policy
 

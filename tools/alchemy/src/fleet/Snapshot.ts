@@ -12,27 +12,6 @@ import { JobState, MirrorStatus, ReconcileStatus } from "../queue/Kinds.ts";
 export const Health = S.Literals(["healthy", "degraded", "down", "stopped"]);
 export type Health = typeof Health.Type;
 
-const TaskStatus = S.Struct({
-  name: S.String,
-  state: S.String,
-  restarts: S.Number,
-  startedAt: S.NullOr(S.String),
-  // The newest task event: why a task restarted, waits, or failed.
-  lastEvent: S.NullOr(S.Struct({ type: S.String, message: S.String, at: S.String })),
-});
-
-/** One live allocation of a job: a container group on one node. */
-export const AllocationStatus = S.Struct({
-  id: S.String,
-  node: S.String,
-  status: S.String,
-  // The job version it runs; older than the job's while a deployment rolls out.
-  version: S.Number,
-  createdAt: S.String,
-  tasks: S.Array(TaskStatus),
-});
-export type AllocationStatus = typeof AllocationStatus.Type;
-
 export const JobStatus = S.Struct({
   name: S.String,
   type: S.String,
@@ -43,15 +22,20 @@ export const JobStatus = S.Struct({
   running: S.Number,
   starting: S.Number,
   queued: S.Number,
-  // Why the scheduler cannot place the queued allocations, one entry per reason.
-  blockedBy: S.Array(S.String),
   checks: S.Array(S.Struct({ service: S.String, status: S.String })),
   // The jobs it connects to that are down or stopped. A job whose own state is healthy
   // is degraded while any is listed.
   dependencies: S.Array(S.Struct({ service: S.String, health: Health })),
-  allocations: S.Array(AllocationStatus),
+  // The job's own page in Nomad's UI: its allocations, tasks, restarts and events. The
+  // page's job row links it; the base is the control host's own MagicDNS name. Null when that
+  // cannot be read, so a missing link never hides the job's health.
+  nomadUiUrl: S.NullOr(S.String),
 });
 export type JobStatus = typeof JobStatus.Type;
+
+/** The job's page in Nomad's UI, at `<base>/ui/jobs/<job>`. */
+export const nomadJobUrl = (base: string, job: string): string =>
+  new URL(`/ui/jobs/${encodeURIComponent(job)}`, base).toString();
 
 const Usage = S.Struct({ used: S.Number, total: S.Number });
 

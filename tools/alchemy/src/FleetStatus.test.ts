@@ -1,24 +1,36 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { PlatformError } from "effect";
+import { ChildProcess } from "effect/process";
+import * as Spawner from "effect/process/ChildProcessSpawner";
+import { inMemoryState } from "alchemy/State";
 import * as S from "effect/Schema";
+import { Nomad, NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
+import { Deployments } from "./Deployments.ts";
+import { Store } from "./queue/Store.ts";
 import {
-  allocationStatus,
-  blockedBy,
   health,
   nodeStatus,
   render,
   runnerJob,
+  snapshot,
   withDependencies,
 } from "./FleetStatus.ts";
 import {
   jobDashboard,
   jobDashboardUrl,
+  nomadJobUrl,
   type JobStatus,
   type ReconcileOutcome,
   type Snapshot,
 } from "./fleet/Snapshot.ts";
+import { unused, unusedNomad } from "./testing/unused.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
-import { NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import type { Job } from "./queue/Schema.ts";
 
 const job = { status: "running", type: "service", running: 1, starting: 0, queued: 0, checks: [] };
@@ -39,26 +51,161 @@ describe("health", () => {
   });
 });
 
-describe("blockedBy", () => {
-  it("lists the newest failed placement's reasons once each", () => {
-    const failed = {
-      Status: "blocked",
-      FailedTGAllocs: {
-        service: {
-          ConstraintFiltered: { "missing compatible host volumes": 1 },
-          DimensionExhausted: { memory: 1 },
+describe("nomadJobUrl", () => {
+  it("opens the job's page under the Nomad UI base", () => {
+    assert.equal(
+      nomadJobUrl("https://control.tail.example:4646/", "giglist-api"),
+      "https://control.tail.example:4646/ui/jobs/giglist-api",
+    );
+  });
+});
+
+describe("snapshot", () => {
+  const base = "https://control.tail.example:4646";
+  // Nomad dies on every call except the four this snapshot makes, so a read the trim left
+  // behind fails the test.
+  const nomad = Nomad.of({
+    ...unusedNomad,
+    jobs: () =>
+      Effect.succeed([
+        {
+          ID: "giglist-api",
+          Type: "service",
+          Status: "running",
+          JobSummary: { Summary: { app: { Running: 0, Queued: 1 } } },
+          JobModifyIndex: 1,
         },
-      },
-    };
-    assert.deepEqual(blockedBy([{ Status: "complete", FailedTGAllocs: null }, failed, failed]), [
-      "missing compatible host volumes (1 node)",
-      "memory exhausted (1 node)",
-    ]);
+      ]),
+    placedAllocations: () => Effect.succeed([]),
+    job: () => Effect.succeed(Option.none()),
+    nodes: () => Effect.succeed([]),
+  });
+  const deployments = Deployments.of({
+    list: unused("Deployments", "list"),
+    latest: unused("Deployments", "latest"),
+    newest: () => Effect.succeed([]),
+    get: unused("Deployments", "get"),
+    checkOrigin: unused("Deployments", "checkOrigin"),
+    forget: unused("Deployments", "forget"),
+    record: unused("Deployments", "record"),
+  });
+  const store = Store.of({
+    recordImage: unused("Store", "recordImage"),
+    findImage: unused("Store", "findImage"),
+    enqueueRegistered: unused("Store", "enqueueRegistered"),
+    forgetUntriedReconciles: unused("Store", "forgetUntriedReconciles"),
+    get: unused("Store", "get"),
+    getOption: unused("Store", "getOption"),
+    load: unused("Store", "load"),
+    reserveNext: unused("Store", "reserveNext"),
+    claim: unused("Store", "claim"),
+    finish: unused("Store", "finish"),
+    abandon: unused("Store", "abandon"),
+    interrupt: unused("Store", "interrupt"),
+    cancel: unused("Store", "cancel"),
+    recoverInterrupted: unused("Store", "recoverInterrupted"),
+    list: () => Effect.succeed([]),
+    recordSignoff: unused("Store", "recordSignoff"),
+    listSignoffs: unused("Store", "listSignoffs"),
+    getReconcile: unused("Store", "getReconcile"),
+    listReconciles: () => Effect.succeed([]),
+    saveReconcile: unused("Store", "saveReconcile"),
+    getMirror: unused("Store", "getMirror"),
+    listMirrors: () => Effect.succeed([]),
+    saveMirror: unused("Store", "saveMirror"),
+    removeMirror: unused("Store", "removeMirror"),
+    finishedSince: unused("Store", "finishedSince"),
+  });
+  // A fake tailscale: `tailscale status --json` answers with the host's MagicDNS name, exits 1
+  // (a host that is not logged in), or cannot be spawned (NotFound, as when the program is
+  // missing from the unit's PATH).
+  const tailscale = (dnsName: string | "exits 1" | "missing") =>
+    Spawner.make((spawned) => {
+      if (!ChildProcess.isStandardCommand(spawned) || spawned.command !== "tailscale") {
+        return Effect.die("unexpected spawn in the fleet snapshot test");
+      }
+      if (dnsName === "missing") {
+        return Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "ChildProcessSpawner",
+            method: "spawn",
+            pathOrDescriptor: "tailscale",
+          }),
+        );
+      }
+      return Effect.succeed(
+        Spawner.makeHandle({
+          pid: Spawner.ProcessId(1),
+          exitCode: Effect.succeed(Spawner.ExitCode(dnsName === "exits 1" ? 1 : 0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: Spawner.ExitCode(dnsName === "exits 1" ? 1 : 0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            new TextEncoder().encode(
+              dnsName === "exits 1"
+                ? ""
+                : JSON.stringify({ Self: { DNSName: dnsName, AllowedIPs: [] } }),
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+  const read = (spawner: Spawner.ChildProcessSpawner["Service"]) =>
+    Effect.runPromise(
+      snapshot().pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Nomad, nomad),
+            Layer.succeed(Deployments, deployments),
+            Layer.succeed(Store, store),
+            Layer.succeed(Spawner.ChildProcessSpawner, spawner),
+            inMemoryState(),
+          ),
+        ),
+      ),
+    );
+
+  it("links each job to its page in Nomad's UI, from the host's MagicDNS name", async () => {
+    const taken = await read(tailscale("control.tail.example."));
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    assert.equal(taken.jobs.items[0]?.nomadUiUrl, `${base}/ui/jobs/giglist-api`);
   });
 
-  it("is empty when no evaluation failed to place", () => {
-    assert.deepEqual(blockedBy([{ Status: "complete", FailedTGAllocs: null }]), []);
+  it("carries no allocation or placement detail, and renders no waiting lines", async () => {
+    const taken = await read(tailscale("control.tail.example."));
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    const shown = taken.jobs.items[0]!;
+    assert.ok(!("allocations" in shown));
+    assert.ok(!("blockedBy" in shown));
+    assert.doesNotMatch(render(taken), /waiting:/);
   });
+
+  for (const failure of ["exits 1", "missing"] as const) {
+    it(`keeps job health and counts, and links nothing, when tailscale ${failure === "missing" ? "cannot be spawned" : failure}`, async () => {
+      const taken = await read(tailscale(failure));
+      assert.equal(taken.jobs._tag, "Available");
+      if (taken.jobs._tag !== "Available") return;
+      const shown = taken.jobs.items[0]!;
+      assert.equal(shown.health, "down");
+      assert.equal(shown.queued, 1);
+      assert.equal(shown.nomadUiUrl, null);
+      assert.equal(taken.nodes._tag, "Available");
+      assert.equal(taken.endpoints._tag, "Available");
+    });
+  }
 });
 
 // Trimmed from the responses of a Nomad 2.0.7 dev agent.
@@ -152,59 +299,6 @@ describe("nodeStatus", () => {
     assert.equal(status.cpuPercent, null);
     assert.equal(status.memoryBytes, null);
     assert.deepEqual(status.disks, []);
-  });
-});
-
-describe("allocationStatus", () => {
-  // Trimmed from a valkey allocation on cynic, 2026-11-07.
-  const restarted = S.decodeUnknownSync(PlacedAllocationSchema)({
-    ID: "7dc5b18f-2d61-e4dd-1d82-27d16d1b619e",
-    JobID: "valkey",
-    TaskGroup: "service",
-    NodeName: "cynic",
-    DesiredStatus: "run",
-    ClientStatus: "running",
-    JobVersion: 2,
-    CreateTime: 1792860002551104000,
-    TaskStates: {
-      server: {
-        State: "running",
-        Failed: false,
-        Restarts: 1,
-        StartedAt: "2026-11-01T20:40:07.703298733Z",
-        Events: [
-          {
-            Type: "Restarting",
-            DisplayMessage: "Task restarting in 0s",
-            Time: 1793565607462922240,
-          },
-          { Type: "Started", DisplayMessage: "Task started by client", Time: 1793565607703256320 },
-        ],
-      },
-    },
-    AllocatedResources: null,
-  });
-
-  it("gives each task its restarts and newest event, with Nomad's nanosecond times as ISO", () => {
-    const status = allocationStatus(restarted);
-    assert.equal(status.createdAt, "2026-10-24T16:40:02.551Z");
-    assert.deepEqual(status.tasks, [
-      {
-        name: "server",
-        state: "running",
-        restarts: 1,
-        startedAt: "2026-11-01T20:40:07.703298733Z",
-        lastEvent: {
-          type: "Started",
-          message: "Task started by client",
-          at: "2026-11-01T20:40:07.703Z",
-        },
-      },
-    ]);
-  });
-
-  it("lists no tasks before the client starts them", () => {
-    assert.deepEqual(allocationStatus(allocation("dev", "pending", 64)).tasks, []);
   });
 });
 
@@ -316,10 +410,9 @@ describe("withDependencies", () => {
     running: health === "down" ? 0 : 1,
     starting: 0,
     queued: 0,
-    blockedBy: [],
     checks: [],
     dependencies: [],
-    allocations: [],
+    nomadUiUrl: nomadJobUrl("https://control.tail.example:4646", name),
   });
 
   it("degrades a healthy job whose connected job is down, and names it", () => {

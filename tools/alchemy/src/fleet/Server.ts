@@ -13,7 +13,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import * as FleetStatus from "../FleetStatus.ts";
 import { FleetApi, port, snapshotTtl } from "./Api.ts";
 
-/** The server; it needs Nomad, Deployments, the queue Store and Alchemy's State for the snapshot. */
+/** Serve snapshots from Nomad, Deployments, the queue Store, Alchemy's State, and the host's tailscale status. */
 export const layer = (options: { readonly webRoot: Option.Option<string> }) =>
   HttpRouter.serve(
     Layer.mergeAll(

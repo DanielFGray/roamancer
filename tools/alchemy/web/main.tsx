@@ -12,7 +12,6 @@ import { HttpApiClient } from "effect/http-api";
 import { type Accessor, createSignal, For, Show } from "solid-js";
 import { FleetApi, snapshotTtl } from "../src/fleet/Api.ts";
 import {
-  type AllocationStatus,
   type AppRow as AppRowItem,
   appRows,
   type DashboardLink,
@@ -149,11 +148,6 @@ const Summary = (props: { snapshot: Snapshot }) => {
       <Stat label="healthy" value={health("healthy")} tone="good" />
       <Stat label="degraded" value={health("degraded")} tone="warn" />
       <Stat label="down" value={health("down")} tone="bad" />
-      <Stat
-        label="restarts"
-        value={jobs().reduce((sum, job) => sum + restarts(job), 0)}
-        tone="warn"
-      />
       <Stat label="runner jobs active" value={active()} tone="warn" />
     </section>
   );
@@ -286,6 +280,20 @@ const JobRow = (props: {
             .filter((endpoint) => endpoint.job === props.job.name)
             .map((endpoint) => endpoint.url)}
         />
+        <Show when={props.job.nomadUiUrl}>
+          {(url) => (
+            <a
+              class="chip"
+              href={url()}
+              target="_blank"
+              rel="noreferrer"
+              title={`Open ${props.job.name} in Nomad`}
+            >
+              nomad
+              <ExternalIcon />
+            </a>
+          )}
+        </Show>
         <Show when={jobDashboardUrl(props.dashboards, props.job.name)}>
           {(url) => (
             <a class="chip" href={url()} target="_blank" rel="noreferrer" title="OpenObserve">
@@ -299,7 +307,6 @@ const JobRow = (props: {
     <code class="image" title={props.job.images.join("\n")}>
       {props.job.images.map(shortImage).join(" ")}
     </code>
-    <For each={props.job.blockedBy}>{(reason) => <p class="note warn">waiting: {reason}</p>}</For>
     <For each={props.job.checks.filter((check) => check.status !== "success")}>
       {(check) => (
         <p class="note bad">
@@ -307,37 +314,7 @@ const JobRow = (props: {
         </p>
       )}
     </For>
-    <div class="allocs">
-      <For each={props.job.allocations} keyed={(allocation) => allocation.id}>
-        {(allocation) => <AllocationRows allocation={allocation()} />}
-      </For>
-    </div>
   </article>
-);
-
-/** One line per task of a live allocation: where it runs, since when, and its newest event. */
-const AllocationRows = (props: { allocation: AllocationStatus }) => (
-  <For each={props.allocation.tasks} keyed={(task) => task.name}>
-    {(task) => (
-      <div class="alloc">
-        <code class="muted">{props.allocation.id.slice(0, 8)}</code>
-        <span>{props.allocation.node}</span>
-        <span>{task().name}</span>
-        <span class={`pill ${task().state === "running" ? "good" : "warn"}`}>{task().state}</span>
-        <span class="muted">{ago(task().startedAt ?? props.allocation.createdAt)}</span>
-        <span class="warn">
-          {task().restarts === 0
-            ? ""
-            : task().restarts === 1
-              ? "1 restart"
-              : `${task().restarts} restarts`}
-        </span>
-        <span class="muted event">
-          <Show when={task().lastEvent}>{(event) => event().message || event().type}</Show>
-        </span>
-      </div>
-    )}
-  </For>
 );
 
 const NodeCard = (props: { node: NodeStatus }) => (
@@ -459,12 +436,6 @@ const mapSection = <A, B>(
 
 const available = <A,>(section: SnapshotSection<A>): ReadonlyArray<A> =>
   section._tag === "Available" ? section.items : [];
-
-const restarts = (job: JobStatus) =>
-  job.allocations.reduce(
-    (sum, allocation) => sum + allocation.tasks.reduce((n, task) => n + task.restarts, 0),
-    0,
-  );
 
 const healthTone: Record<JobStatus["health"], string> = {
   healthy: "good",
