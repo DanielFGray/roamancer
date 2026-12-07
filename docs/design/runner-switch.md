@@ -54,7 +54,7 @@ The runner reads the site folder through `OPS_SITE`, the same variable the works
 
 ## Data written by newer code
 
-The queue database records each schema migration. A runner refuses to open a database that has a migration it does not know, so a rollback past a migration fails at rule 8 and the service reverts to the newer code. Alchemy's state files have no such check: a rollback past a change to their shape is the operator's risk.
+The queue database records each schema migration. A runner refuses to open a database that has a migration it does not know, so a rollback past a migration fails at rule 8 and the service reverts to the newer code. Alchemy's local state records its format in `.alchemy/state.format.json`, beside the `state` folder. Beta.88 writes `{"format":1}` there on its first write, with or without state encryption, and checks it when it reads or writes a state record: a version of Alchemy refuses a store whose recorded format is newer than the one it knows. That protects a rollback only to a version that reads the record; beta.87 predates it, ignores the file, and reads the state as before. New state files are written mode 0600, in folders the store makes 0700.
 
 ## Proofs
 
