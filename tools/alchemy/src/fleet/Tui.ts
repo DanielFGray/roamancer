@@ -183,9 +183,12 @@ const toneColor: Record<Tone, string> = {
   plain: "white",
 };
 
-/** One row on its own line: a long row is clipped, so a keyboard step moves one row. */
+/**
+ * One row of the section. A row wraps at the section's width, so no part of it is lost at 80
+ * columns; the scrollbox moves by display line, so End still reaches the bottom of the section.
+ */
 const rowLine = (h: OpenTui.H<ViewMessage>, row: Row) =>
-  h.text.style({ fg: toneColor[row.tone], wrapMode: "none", truncate: true }).children(row.text);
+  h.text.style({ fg: toneColor[row.tone], wrapMode: "word" }).children(row.text);
 
 /** The sections when no snapshot has arrived yet: an empty snapshot has no rows either. */
 const emptySnapshot = (() => {

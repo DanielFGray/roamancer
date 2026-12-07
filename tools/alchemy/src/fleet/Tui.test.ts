@@ -283,33 +283,80 @@ describe("the fleet terminal view", () => {
     });
   }
 
+  it("wraps a long endpoint row, so its host and path are readable at 80x24", async () => {
+    const longEndpoint: Snapshot = {
+      ...taken,
+      endpoints: {
+        _tag: "Available",
+        items: [
+          {
+            app: "review-api",
+            stage: "review-api-production",
+            job: "review-api-production",
+            access: "public",
+            url: "https://review-api.production.example.com/platform/releases/current/end-of-endpoint-path",
+            revision: "abc123def",
+          },
+        ],
+      },
+    };
+    const frame = await Effect.runPromise(
+      withApp(
+        open([longEndpoint]),
+        (app) =>
+          Effect.gen(function* () {
+            yield* app.pressKey("6");
+            return app.captureFrame();
+          }),
+        { width: 80, height: 24 },
+      ),
+    );
+    // Wrapped over two display lines: join the frame's text to read the whole row.
+    const text = frame.replace(/[│─┌┐└┘]/g, "").replace(/\s+/g, "");
+    assert.ok(
+      text.includes(
+        "https://review-api.production.example.com/platform/releases/current/end-of-endpoint-path",
+      ),
+      "the endpoint's whole address is readable",
+    );
+  });
+
   it("moves the section with Down, PageDown, End and Home at 80x24", async () => {
     /** The job numbers the body shows, in order. */
     const visible = (frame: string) =>
       [...frame.matchAll(/job-(\d\d)/g)].map((match) => Number(match[1]));
+    const firstShown = (frame: string) => {
+      const first = visible(frame)[0];
+      assert.ok(first !== undefined, "the section shows a row");
+      return first;
+    };
+    const lastShown = (frame: string) => {
+      const last = visible(frame).at(-1);
+      assert.ok(last !== undefined, "the section shows a row");
+      return last;
+    };
 
     await Effect.runPromise(
       withApp(
         open([fullJobs]),
         (app) =>
           Effect.gen(function* () {
-            const first = visible(app.captureFrame());
-            assert.equal(first[0], 1);
+            assert.equal(firstShown(app.captureFrame()), 1);
 
             yield* app.pressKey("\x1B[B");
-            const afterDown = visible(app.captureFrame());
-            assert.ok(afterDown[0]! > 1, "Down moves the view");
+            const afterDown = firstShown(app.captureFrame());
+            assert.ok(afterDown > 1, "Down moves the view");
 
             yield* app.pressKey("\x1B[6~");
-            const afterPage = visible(app.captureFrame());
-            assert.ok(afterPage[0]! > afterDown[0]!, "PageDown moves further");
+            const afterPage = app.captureFrame();
+            assert.ok(firstShown(afterPage) > afterDown, "PageDown moves further");
+            assert.ok(lastShown(afterPage) < 48, "PageDown is not yet at the last job");
 
             yield* app.pressKey("\x1B[F");
-            const afterEnd = visible(app.captureFrame());
-            assert.ok(afterEnd.at(-1)! > afterPage.at(-1)!, "End shows later rows");
+            assert.equal(lastShown(app.captureFrame()), 48, "End reaches the last job");
 
             yield* app.pressKey("\x1B[H");
-            assert.equal(visible(app.captureFrame())[0], 1, "Home returns to the first row");
+            assert.equal(firstShown(app.captureFrame()), 1, "Home returns to the first row");
           }),
         { width: 80, height: 24 },
       ),
