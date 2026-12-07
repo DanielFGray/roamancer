@@ -482,8 +482,8 @@ describe("reconcileStage", () => {
       assert.equal(h.calls.deployed[2].env["REVISION"], two.commit);
       assert.equal((await h.status("shop-staged")).status, "staged");
 
-      // A retry names one stage: retrying the live release leaves the staged copy alone, and
-      // the other way round.
+      // A retry names one stage: retrying the live release leaves the staged copy alone. The
+      // release now holds develop's head, so a staged retry has nothing to stage and retires it.
       await h.reconcile({ retry: true });
       assert.deepEqual(
         h.calls.deployed.slice(3).map((call) => call.stage),
@@ -492,8 +492,9 @@ describe("reconcileStage", () => {
       await h.reconcile({ retry: true }, "shop-staged");
       assert.deepEqual(
         h.calls.deployed.slice(3).map((call) => call.stage),
-        ["shop", "shop-staged"],
+        ["shop"],
       );
+      assert.equal((await h.status("shop-staged")).status, "merged");
     } finally {
       h.cleanup();
     }
@@ -513,12 +514,15 @@ describe("reconcileStage", () => {
       assert.deepEqual(h.calls.destroyed, [], "a staged deploy is not a release");
 
       h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+      // develop moves on before the release, so main does not hold its head.
+      const ahead = h.repo.push("one-b", { "b.txt": "1" }, "develop");
+      await h.signOff(ahead.tree, ahead.commit);
       assert.equal((await h.reconcile())._tag, "Success");
       assert.equal((await h.status()).status, "released");
       assert.deepEqual(h.calls.destroyed, ["shop-staged"]);
       assert.equal((await h.status("shop-staged")).triedTree, null);
 
-      // The same develop tree deploys again, now as a copy of the released databases.
+      // develop deploys again, now as a copy of the released databases.
       await h.reconcile({}, "shop-staged");
       assert.deepEqual(
         h.calls.deployed.map((call) => call.stage),
@@ -530,6 +534,77 @@ describe("reconcileStage", () => {
       await h.reconcile();
       assert.equal((await h.status()).status, "released");
       assert.deepEqual(h.calls.destroyed, ["shop-staged"], "a later release leaves it alone");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("takes the staged copy down once a release holds develop's head, and stages develop's next push", async () => {
+    const h = harness();
+    try {
+      const first = h.repo.push("zero", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      await h.signOff(first.tree, first.commit);
+      await h.reconcile();
+      const develop = h.repo.push("one", { "a.txt": "1" }, "develop");
+      await h.signOff(develop.tree, develop.commit);
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      const destroyedBefore = h.calls.destroyed.length;
+
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+      await h.reconcile();
+      assert.equal((await h.status()).status, "released");
+      assert.equal(h.calls.destroyed.length, destroyedBefore, "the release itself leaves it");
+
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "merged");
+      assert.deepEqual(h.calls.destroyed.slice(destroyedBefore), ["shop-staged"]);
+      await h.reconcile({}, "shop-staged");
+      assert.deepEqual(h.calls.destroyed.slice(destroyedBefore), ["shop-staged"], "destroyed once");
+
+      const deploysBefore = h.calls.deployed.length;
+      const next = h.repo.push("two", { "a.txt": "2" }, "develop");
+      await h.signOff(next.tree, next.commit);
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      assert.deepEqual(
+        h.calls.deployed.slice(deploysBefore).map((call) => call.stage),
+        ["shop-staged"],
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("counts develop as merged when it merged main back with no change of its own", async () => {
+    const h = harness();
+    try {
+      const first = h.repo.push("zero", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      await h.signOff(first.tree, first.commit);
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/develop");
+      // main gets a commit develop lacks, as ops promote's migration commit.
+      const promoted = h.repo.push("migration", { "m.sql": "select 1" });
+      await h.signOff(promoted.tree, promoted.commit);
+      await h.reconcile();
+      assert.equal((await h.status()).status, "released");
+      // develop merges main back: a new commit with main's tree.
+      const mergeBack = h.repo.git(
+        "commit-tree",
+        `${promoted.commit}^{tree}`,
+        "-p",
+        first.commit,
+        "-p",
+        promoted.commit,
+        "-m",
+        "merge main",
+      );
+      h.repo.git("push", "--quiet", "origin", `${mergeBack}:refs/heads/develop`);
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "merged");
     } finally {
       h.cleanup();
     }

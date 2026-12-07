@@ -25,6 +25,7 @@ export const ReconcileStatus = S.Literals([
   "waiting-signoff",
   "waiting-login",
   "staging-off",
+  "merged",
   "released",
   "staged",
   "failed",

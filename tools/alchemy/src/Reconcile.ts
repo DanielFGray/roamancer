@@ -304,6 +304,13 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
     );
     return;
   }
+  if (!target.live) {
+    const release = yield* releaseHolding(app, seen, deps);
+    if (Option.isSome(release)) {
+      yield* retireMerged(app, target, state, seen, release.value, deps);
+      return;
+    }
+  }
   const signoff = Option.fromNullishOr(
     (yield* store.listSignoffs(app)).find((row) => row.tree === seen.tree),
   );
@@ -368,6 +375,68 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
       );
     }
   }
+});
+
+/**
+ * The live release that already holds develop's head: its commit has that commit in its
+ * history (a merge, or `ops promote`), or has the same tree (develop merged main back). Then the
+ * staged copy would only repeat production. None before the first release.
+ */
+const releaseHolding = Effect.fn("Reconcile.releaseHolding")(function* (
+  app: string,
+  develop: Head,
+  deps: ReconcileDeps,
+) {
+  const released = Option.flatMap(yield* (yield* StoreService).getReconcile(app), (state) =>
+    Option.fromNullishOr(state.deployedCommit),
+  );
+  if (Option.isNone(released)) return Option.none<string>();
+  const repository = repositoryOf(deps.repositories, app);
+  const ancestor = yield* Exec.status("git", [
+    ...["-C", repository, "merge-base", "--is-ancestor"],
+    ...[develop.commit, released.value],
+  ]);
+  if (ancestor !== 0 && ancestor !== 1) {
+    return yield* new Exec.OpsError({
+      message: `git merge-base --is-ancestor exited ${ancestor} in ${repository}`,
+    });
+  }
+  if (ancestor === 0) return released;
+  const tree = yield* Exec.output("git", [
+    ...["-C", repository, "rev-parse", "--verify", `${released.value}^{tree}`],
+  ]);
+  return tree.trim() === develop.tree ? released : Option.none<string>();
+});
+
+/**
+ * Destroy the staged copy once, when develop's head reaches a release: its jobs, its staged
+ * databases and its tailnet Service. The status `merged` is not a try, so each run looks again,
+ * and the next push to develop that main does not hold deploys a fresh copy of production.
+ * A failed destroy keeps the earlier status, so the next run destroys again.
+ */
+const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
+  app: string,
+  target: Target,
+  state: Saved,
+  develop: Head,
+  release: string,
+  deps: ReconcileDeps,
+) {
+  if (state.status !== "merged") {
+    yield* deps.stage("destroy", target.stage, {}).pipe(
+      Effect.mapError(
+        (error) =>
+          new JobCommandError({
+            message: `develop's ${short(develop.commit)} is in ${app}'s release, but destroying ${target.stage} failed: ${error.message}`,
+          }),
+      ),
+    );
+  }
+  yield* note(
+    state,
+    "merged",
+    `develop's ${short(develop.commit)} is in ${app}'s release ${short(release)}; ${target.stage} is down until the next push to develop`,
+  );
 });
 
 /**
