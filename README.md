@@ -35,8 +35,8 @@ routes, secret references, and database needs. The platform turns each service i
 and orders the jobs by their dependencies.
 
 A release is a push to `main` in the app's repository on the control host, and `ops stage`
-deploys a candidate. Both build the commit's tree and push it to the cluster registry, or reuse
-the image recorded for that tree. The build is a Nomad batch job on a worker node: the tree goes
+records a branch stage that reconcile deploys beside it. Both build the commit's tree and push it
+to the cluster registry, or reuse the image recorded for that tree. The build is a Nomad batch job on a worker node: the tree goes
 to the runner on the control host, which uploads it to the `builds` bucket and runs Buildah in
 the builder user's rootless Podman. The runner records the digest only after the registry
 answers for it. The build uses the repository's `Dockerfile`, even when a `Containerfile` sits
@@ -55,7 +55,8 @@ Releases:
   live release, on a copy of its databases. `ops promote [branch]` defaults to `develop`, merges
   it into a clean `main`, commits its current database migration, and signs off the result.
   It prints the push command without pushing. A failed promotion leaves `main` unchanged.
-  A promotion with the same tree reuses the staged image. `ops discard` removes the staged copy.
+  A promotion with the same tree reuses the staged image. `ops discard <app>-staged` removes the staged copy,
+  and `ops discard <app>--<slug>` removes and forgets a branch stage.
 - Apps use graphile-migrate's default `migrations` folder. The main pre-push check and production
   reconcile refuse SQL in `migrations/current.sql` or `migrations/current/*.sql`, even with an
   existing test signoff. They name the files and direct the operator to `ops promote`.

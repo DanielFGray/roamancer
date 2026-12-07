@@ -1,6 +1,6 @@
 # Pull request previews
 
-Status: replaced for apps hosted on the control host by `continuous-deployment.md`, where `develop` feeds one staged copy per app and `main` releases. Its previews per pull request were never built; its image-key and image-reuse rules were built and still hold.
+Status: replaced for apps hosted on the control host by `continuous-deployment.md`, where `develop` feeds the app's develop copy, a branch of `develop` can have its own stage (`staged-releases.md`), and `main` releases. Its previews per pull request were never built; its image-key and image-reuse rules were built and still hold.
 
 ## Goal
 

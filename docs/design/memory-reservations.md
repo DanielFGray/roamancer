@@ -70,7 +70,7 @@ Why this shape:
 
 - A reservation shrinks only when its app is next released, by a push to `main` or `develop`. Each release restarts the service, as releases do today.
 - A platform job's reservation changes at the first `ops deploy` of its stage after the runner switch, and that deploy restarts it. Nothing else deploys a platform stage with new numbers. Platform services are about 2 GB of the 9.7 GB reserved. Postgres (cgroup peak 506 of 512 MB) and OpenObserve (768 of 768 MB) are expected to keep their whole `memoryMB`.
-- `ops stage` deploys an operator's staged copy with full reservations.
+- A staged deploy runs with full reservations: the develop copy, and each branch stage that reconcile deploys.
 - An estimate from the 2026-11-21 cgroup peaks (each since its container started, not a 7-day window): app services would go from about 7.3 GB reserved to about 2.7 GB.
 - Risk: if many services burst toward their ceilings at once, the node runs out of memory, and the kernel kills tasks instead of Nomad refusing to place them. The 25% headroom and the page-cache count make this less likely. The nomad dashboard shows reserved and used memory per host, so the gap stays visible.
 
