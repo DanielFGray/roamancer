@@ -10,7 +10,14 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { BuildStore } from "./BuildStore.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { Nomad, type AllocationSummary } from "./Nomad.ts";
-import { decide, DeployFailed, readHead, reconcileStage, type ReconcileDeps } from "./Reconcile.ts";
+import {
+  decide,
+  DeployFailed,
+  readHead,
+  reconcileStage,
+  targets,
+  type ReconcileDeps,
+} from "./Reconcile.ts";
 import * as Mirror from "./Mirror.ts";
 import { PushTimeout } from "./Mirror.ts";
 import { liveRef } from "./Signoff.ts";
@@ -309,6 +316,14 @@ const harness = () => {
         })).id;
       }),
     );
+  /** Record a branch stage of the app `shop`, as `ops stage` does through the front end. */
+  const recordBranchStage = (branch: string, stage: string) =>
+    run(Effect.flatMap(Store, (store) => store.recordBranchStage({ app: "shop", branch, stage })));
+  /** The stage's reconcile row, none after a retire forgot it. */
+  const reconcileRow = (stage: string) =>
+    run(Effect.flatMap(Store, (store) => store.getReconcile(stage)));
+  const branchStageRow = (stage: string) =>
+    run(Effect.flatMap(Store, (store) => store.getBranchStage(stage)));
   return {
     repo,
     calls,
@@ -319,9 +334,41 @@ const harness = () => {
     mirror,
     deps,
     run,
+    recordBranchStage,
+    reconcileRow,
+    branchStageRow,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 };
+
+describe("targets", () => {
+  const row = (branch: string, stage = `shop--${branch.replace(/\W+/g, "-")}`) => ({
+    app: "shop",
+    branch,
+    stage,
+    createdAt: "",
+  });
+
+  it("lists live, the develop copy, then each recorded branch stage with its ref", () => {
+    assert.deepEqual(
+      targets("shop", [row("feat/rocks")]).map((target) => [target.ref, target.branch]),
+      [
+        ["refs/heads/main", null],
+        ["refs/heads/develop", null],
+        ["refs/heads/feat/rocks", "feat/rocks"],
+      ],
+    );
+  });
+
+  it("ignores a record of another app, and one whose stage is not its branch's name", () => {
+    const foreign = { ...row("feat/rocks"), app: "blog" };
+    const wrong = row("feat/rocks", "shop--other");
+    assert.deepEqual(
+      targets("shop", [foreign, wrong]).map((target) => target.ref),
+      ["refs/heads/main", "refs/heads/develop"],
+    );
+  });
+});
 
 describe("reconcileStage", () => {
   it("refuses a signed-off develop tree with current SQL when the same tree reaches main", async () => {
@@ -783,6 +830,20 @@ describe("reconcileStage", () => {
     }
   });
 
+  it("names ops discard on the develop copy's line when the app has no develop branch", async () => {
+    const h = harness();
+    try {
+      h.repo.push("one", { "cartridge.json": cartridge("registry.cluster:5000/shop") });
+      assert.equal((await h.reconcile({}, "shop-staged"))._tag, "Success");
+      const row = await h.status("shop-staged");
+      assert.equal(row.status, "no-branch");
+      assert.match(row.detail, /run `ops discard shop-staged`/);
+      assert.deepEqual(h.calls.destroyed, [], "nothing destroys a copy without a develop branch");
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("refuses a repository whose cartridge has another name, and records the try", async () => {
     const h = harness();
     try {
@@ -793,6 +854,148 @@ describe("reconcileStage", () => {
       const result = await h.reconcile();
       assert.equal(result._tag, "Failure");
       assert.match((await h.status()).detail, /cartridge is 'blog', not 'shop'/);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe("branch stages", () => {
+  /** The app's repository with main and develop on one commit, and its develop copy deployed. */
+  const withDevelop = async (h: ReturnType<typeof harness>) => {
+    const base = h.repo.push("one", {
+      "cartridge.json": cartridge("registry.cluster:5000/shop"),
+    });
+    h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/develop");
+    await h.signOff(base.tree, base.commit);
+    await h.reconcile({}, "shop-staged");
+    assert.equal((await h.status("shop-staged")).status, "staged");
+    return base;
+  };
+
+  /** A pushed, signed-off branch stage on the current work branch. */
+  const stageBranch = async (h: ReturnType<typeof harness>, branch: string) => {
+    h.repo.git("checkout", "--quiet", "-b", branch);
+    const pushed = h.repo.push(`on ${branch}`, { "b.txt": "1" }, branch);
+    await h.signOff(pushed.tree, pushed.commit);
+    await h.recordBranchStage(branch, "shop--feat-rocks");
+    assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+    assert.equal((await h.status("shop--feat-rocks")).status, "staged");
+    return pushed;
+  };
+
+  it("deploys a recorded branch at its own stage and follows a new push, leaving live and develop alone", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      const first = await stageBranch(h, "feat/rocks");
+      const deployed = h.calls.deployed.at(-1)!;
+      assert.equal(deployed.stage, "shop--feat-rocks");
+      assert.equal(deployed.env["REVISION"], first.commit);
+      assert.equal(deployed.env["STAGED_IMAGE"], `registry.cluster:5000/shop@${digest}`);
+      assert.equal(deployed.env["ORIGIN"], undefined, "a branch stage is not a release");
+      assert.equal(deployed.env["SIGNOFF"], undefined);
+
+      const second = h.repo.push("second", { "b.txt": "2" }, "feat/rocks");
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.equal((await h.status("shop--feat-rocks")).status, "waiting-signoff");
+      await h.signOff(second.tree, second.commit);
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.equal((await h.status("shop--feat-rocks")).status, "staged");
+      assert.equal(h.calls.deployed.at(-1)!.env["REVISION"], second.commit);
+
+      assert.deepEqual(
+        h.calls.deployed.map((call) => call.stage),
+        ["shop-staged", "shop--feat-rocks", "shop--feat-rocks"],
+        "the live stage never ran, and the develop copy did not run again",
+      );
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      assert.deepEqual(h.calls.destroyed, []);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("refuses a branch whose cartridge sets stagedCopy false, as it does for develop", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      h.repo.git("checkout", "--quiet", "-b", "feat/rocks");
+      const off = JSON.stringify({
+        ...JSON.parse(cartridge("registry.cluster:5000/shop")),
+        stagedCopy: false,
+      });
+      const pushed = h.repo.push("off", { "cartridge.json": off }, "feat/rocks");
+      await h.signOff(pushed.tree, pushed.commit);
+      await h.recordBranchStage("feat/rocks", "shop--feat-rocks");
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      const row = await h.status("shop--feat-rocks");
+      assert.equal(row.status, "staging-off");
+      assert.match(row.detail, /stagedCopy/);
+      assert.match(row.detail, /branch feat\/rocks/);
+      assert.equal(h.calls.deployed.filter((call) => call.stage === "shop--feat-rocks").length, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("destroys a merged branch stage once, forgets it, and ignores the record the timer may still name", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      await stageBranch(h, "feat/rocks");
+      h.repo.git("checkout", "--quiet", "develop");
+      h.repo.git("merge", "--quiet", "--no-ff", "feat/rocks", "-m", "merge feat/rocks");
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/develop");
+      const destroyedBefore = h.calls.destroyed.length;
+
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.deepEqual(h.calls.destroyed.slice(destroyedBefore), ["shop--feat-rocks"]);
+      assert.equal(Option.isNone(await h.branchStageRow("shop--feat-rocks")), true);
+      assert.equal(Option.isNone(await h.reconcileRow("shop--feat-rocks")), true);
+      assert.equal((await h.status("shop-staged")).status, "staged", "the develop copy stays");
+
+      // The timer read the stage list before the retire, so its job arrives for a gone stage.
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.equal(h.calls.destroyed.length, destroyedBefore + 1, "destroyed once");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("destroys a branch stage when its branch is deleted, and forgets it", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      await stageBranch(h, "feat/rocks");
+      h.repo.git("push", "--quiet", "origin", ":refs/heads/feat/rocks");
+      const destroyedBefore = h.calls.destroyed.length;
+
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.deepEqual(h.calls.destroyed.slice(destroyedBefore), ["shop--feat-rocks"]);
+      assert.equal(Option.isNone(await h.branchStageRow("shop--feat-rocks")), true);
+      assert.equal(Option.isNone(await h.reconcileRow("shop--feat-rocks")), true);
+      assert.equal((await h.status("shop-staged")).status, "staged", "the develop copy stays");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("keeps a branch stage whose destroy failed, so the next run destroys it again", async () => {
+    const h = harness();
+    try {
+      await withDevelop(h);
+      await stageBranch(h, "feat/rocks");
+      h.repo.git("push", "--quiet", "origin", ":refs/heads/feat/rocks");
+      h.knobs.destroyFails = true;
+      const failed = await h.reconcile({}, "shop--feat-rocks");
+      assert.equal(failed._tag, "Failure");
+      assert.match(String(failed), /ops discard shop--feat-rocks/);
+      assert.equal(Option.isSome(await h.branchStageRow("shop--feat-rocks")), true);
+
+      h.knobs.destroyFails = false;
+      assert.equal((await h.reconcile({}, "shop--feat-rocks"))._tag, "Success");
+      assert.equal(Option.isNone(await h.branchStageRow("shop--feat-rocks")), true);
     } finally {
       h.cleanup();
     }
