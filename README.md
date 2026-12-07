@@ -167,7 +167,6 @@ the Traefik routes for static sites. `nixos/site` holds placeholder values. Host
 `testground/` still hold some installation-specific names (see [Status](#status)).
 
 1. Copy `nixos/site` to a private git repository and commit it. Edit `site.toml` and the files under `routes/`.
-   `site.toml` includes `cluster.nomadUiUrl`, the tailnet address where `nomad-tailnet-serve` publishes Nomad's UI; the fleet page links each job there.
    Do not put secrets there, because the Nix store is readable by every user on a host.
 2. Set `OPS_SITE` to that folder in your shell.
 
