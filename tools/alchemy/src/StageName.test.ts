@@ -8,6 +8,7 @@ import {
   derive,
   deriveIn,
   develop,
+  isCopyDatabase,
   isStaged,
   maxNameLength,
   name,
@@ -120,5 +121,16 @@ describe("names derived from a copy", () => {
     assert.equal(first.startsWith(`${app}__`), true);
     assert.equal(second.startsWith(`${app}__`), true);
     assert.notEqual(first, second);
+  });
+});
+
+describe("a staged copy's databases", () => {
+  it("recognises the develop copy's segment and a branch stage's marker", () => {
+    assert.equal(isCopyDatabase("giglist_staged"), true);
+    assert.equal(isCopyDatabase("giglist_staged_reports"), true);
+    assert.equal(isCopyDatabase("giglist__feat_rocks"), true);
+    assert.equal(isCopyDatabase("giglist"), false);
+    assert.equal(isCopyDatabase("giglist_reports"), false);
+    assert.equal(isCopyDatabase("giglist_dev"), false);
   });
 });

@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import { appIdentifier, instanceDatabaseName } from "./DerivedInstance.ts";
+import { appIdentifier, instanceDatabaseName, namesInstance } from "./DerivedInstance.ts";
 import { AppName } from "./Workload.ts";
 
 /** The copy of an app that follows `develop`. */
@@ -98,6 +98,13 @@ export const deriveIn = (copy: Option.Option<StagedCopy>, liveName: string): str
 
 /** The stage name `app` has with `copy`, or its own name for the live stage. */
 export const nameIn = (copy: Option.Option<StagedCopy>, app: string): string => deriveIn(copy, app);
+
+/**
+ * Whether a database name is a staged copy's, so destroying the copy drops it. A live database
+ * name holds neither the develop copy's `staged` segment nor a branch stage's `__`.
+ */
+export const isCopyDatabase = (database: string): boolean =>
+  namesInstance("staged", database) || database.includes("__");
 
 /** The longest database name, which `Cartridge.DatabaseName` allows. */
 const maxDatabaseNameLength = 40;

@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forStage, routeFile, sameSite, type IngressSiteProps } from "./IngressSite.ts";
-import { develop } from "./StageName.ts";
+import { branch, develop, type StagedCopy } from "./StageName.ts";
 import type { SiteEntry } from "./StaticSite.ts";
 
 const digest = "c".repeat(64);
@@ -92,14 +92,23 @@ describe("sameSite", () => {
 /** Run `forStage` against a site folder whose placement.json places `shop` on `backend`. */
 const declared = async (
   cartridge: { readonly name: string; readonly site?: SiteEntry },
-  options: { readonly staged: boolean; readonly backend?: "cloudflare" | "ingress" },
+  options: {
+    readonly staged: boolean;
+    readonly backend?: "cloudflare" | "ingress";
+    readonly copy?: StagedCopy;
+  },
 ) => {
   const folder = mkdtempSync(join(tmpdir(), "ingress-site-"));
   try {
     const sites = options.backend === undefined ? {} : { shop: options.backend };
     writeFileSync(join(folder, "placement.json"), JSON.stringify({ sites, proxyCache: {} }));
     const env = { OPS_SITE: folder, SITE_ASSETS: "/work/site" };
-    const copy = options.staged ? Option.some(develop(cartridge.name)) : Option.none();
+    const copy =
+      options.copy === undefined
+        ? options.staged
+          ? Option.some(develop(cartridge.name))
+          : Option.none()
+        : Option.some(options.copy);
     return await Effect.runPromise(
       forStage(cartridge, copy).pipe(
         Effect.provide(NodeFileSystem.layer),
@@ -154,6 +163,21 @@ describe("IngressSite.forStage", () => {
         }),
       );
     }
+  });
+
+  it("names a branch stage's site from its copy", async () => {
+    const copy = branch("shop", "feat/rocks").pipe(Option.getOrThrow);
+    const result = await declared({ name: "shop", site: site() }, { staged: true, copy });
+    assert.deepEqual(
+      result,
+      Option.some({
+        name: "shop-site--feat-rocks",
+        digest,
+        route: { access: "tailnet" },
+        spaFallback: undefined,
+        directory: "/work/site",
+      }),
+    );
   });
 
   it("declares nothing for a cartridge without a site", async () => {
