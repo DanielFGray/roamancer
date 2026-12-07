@@ -27,7 +27,7 @@ import type {
 } from "./fleet/Snapshot.ts";
 import { nomadJobUrl } from "./fleet/Snapshot.ts";
 import type { Job } from "./queue/Schema.ts";
-import { type Mirror, type Reconcile, Store } from "./queue/Store.ts";
+import { type BranchStage, type Mirror, type Reconcile, Store } from "./queue/Store.ts";
 import { selfStatus } from "./TailscaleServe.ts";
 
 const runnerJobs = 20;
@@ -54,13 +54,19 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const state = yield* yield* State;
   // Both sections read the stages: where jobs answer, and where dashboards open.
   const stages = yield* Effect.cached(DeployedStages.readStages(state));
+  // A branch stage's row names its branch, which its stage name's slug cannot recover.
+  const branches = yield* Effect.cached(store.listBranchStages());
   const [read, nodes, apps, runner, reconciles, mirrors, dashboards, endpoints] = yield* Effect.all(
     [
       available(readJobs(nomad, allocations)),
       available(readNodes(nomad, allocations)),
       available(deployments.newest().pipe(Effect.flatMap(Effect.forEach(appRelease)))),
       available(store.list({ limit: runnerJobs }).pipe(Effect.map(Arr.map(runnerJob)))),
-      available(store.listReconciles().pipe(Effect.map(Arr.map(reconcileOutcome)))),
+      available(
+        Effect.flatMap(store.listReconciles(), (rows) =>
+          Effect.map(branches, (branches) => rows.map((row) => reconcileOutcome(row, branches))),
+        ),
+      ),
       available(store.listMirrors().pipe(Effect.map(Arr.map(mirrorOutcome)))),
       available(Effect.flatMap(stages, DeployedStages.dashboards)),
       available(Effect.flatMap(stages, DeployedStages.endpoints)),
@@ -86,14 +92,21 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   } satisfies Snapshot;
 });
 
-/** An app's reconcile record as the snapshot shows it. */
-export const reconcileOutcome = (row: Reconcile): ReconcileOutcome => ({
-  stage: row.stage,
-  status: row.status,
-  detail: row.detail,
-  job: row.triedJob,
-  checkedAt: row.checkedAt,
-});
+/** An app's reconcile record as the snapshot shows it; a branch stage names its branch too. */
+export const reconcileOutcome = (
+  row: Reconcile,
+  branches: ReadonlyArray<BranchStage>,
+): ReconcileOutcome => {
+  const branch = branches.find((entry) => entry.stage === row.stage)?.branch;
+  return {
+    stage: row.stage,
+    ...(branch === undefined ? {} : { branch }),
+    status: row.status,
+    detail: row.detail,
+    job: row.triedJob,
+    checkedAt: row.checkedAt,
+  };
+};
 
 /** A stage's mirror record as the snapshot shows it. */
 export const mirrorOutcome = (row: Mirror): MirrorOutcome => ({

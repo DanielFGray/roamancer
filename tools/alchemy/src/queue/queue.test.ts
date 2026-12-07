@@ -36,6 +36,7 @@ import * as SocketModule from "effect/socket/Socket";
 import { type Rpc, type RpcClient, RpcGroup } from "effect/rpc";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import * as Build from "../BuildOperations.ts";
+import * as BranchStage from "../BranchStageOperations.ts";
 import { stdioSocket, submitOperation, uploadBuild } from "../Remote.ts";
 import { rpcClient } from "../RpcConnection.ts";
 import { dial } from "../gate/Dial.ts";
@@ -1957,6 +1958,160 @@ describe("queue reconcile jobs", () => {
         );
       const first = await submit();
       assert.equal(await submit(), first);
+    } finally {
+      await server.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("branch stages", () => {
+  const record = (branch: string) => ({
+    app: "shop",
+    branch,
+    stage: "shop--feat-rocks",
+  });
+
+  it("records one stage per branch, keeps a repeat, refuses another branch's name, and forgets", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          const first = yield* store.recordBranchStage(record("feat/rocks"));
+          assert.equal(first.stage, "shop--feat-rocks");
+          assert.equal(first.app, "shop");
+
+          const again = yield* store.recordBranchStage(record("feat/rocks"));
+          assert.equal(again.createdAt, first.createdAt, "a repeat keeps its row");
+          assert.deepEqual(
+            (yield* store.listBranchStages()).map((row) => [row.app, row.branch, row.stage]),
+            [["shop", "feat/rocks", "shop--feat-rocks"]],
+          );
+
+          const taken = yield* Effect.flip(
+            store.recordBranchStage({ ...record("feat-rocks"), stage: "shop--feat-rocks" }),
+          );
+          assert.equal(taken._tag, "StageTaken");
+          assert.match(taken.message, /already the stage of branch feat\/rocks/);
+
+          yield* store.saveReconcile({
+            stage: "shop--feat-rocks",
+            seenCommit: "a",
+            seenTree: "b",
+            triedTree: "b",
+            triedCommit: "a",
+            triedJob: 1,
+            deployedCommit: "a",
+            status: "staged",
+            detail: "staged",
+          });
+          assert.equal(yield* store.forgetBranchStage("shop--feat-rocks"), true);
+          assert.equal(Option.isNone(yield* store.getReconcile("shop--feat-rocks")), true);
+          assert.equal(yield* store.forgetBranchStage("shop--feat-rocks"), false);
+          assert.deepEqual(yield* store.listBranchStages(), []);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("migration 12 adds the branch_stages table to an existing database", async () => {
+    const { root, paths } = tempRoot();
+    try {
+      await withStore(paths, fakeUnits().layer, Effect.void);
+      const reset = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `
+          const { Database } = require("bun:sqlite");
+          const db = new Database(${JSON.stringify(paths.database)});
+          db.run("DELETE FROM schema_migrations WHERE version = 12");
+          db.run("DROP TABLE branch_stages");
+          db.close();
+          `,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(reset.status, 0, reset.stderr);
+      await withStore(
+        paths,
+        fakeUnits().layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          assert.deepEqual(yield* store.listBranchStages(), []);
+          const row = yield* store.recordBranchStage(record("feat/rocks"));
+          assert.equal(row.stage, "shop--feat-rocks");
+          assert.equal(Option.isSome(yield* store.getBranchStage(row.stage)), true);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("branch stage operations on the socket", () => {
+  const group = RpcGroup.make(
+    BranchStage.RecordBranchStage.rpc,
+    BranchStage.BranchStages.rpc,
+    BranchStage.ForgetBranchStage.rpc,
+  );
+
+  it("records a branch's stage, lists it by app, refuses another branch's name, and forgets it", async () => {
+    const { root, paths } = tempRoot();
+    const server = await runServe(paths, fakeUnits().layer);
+    try {
+      assert.deepEqual(
+        await onSocket(paths, group, (client) =>
+          client["record-branch-stage"]({ app: "shop", branch: "feat/rocks" }),
+        ),
+        { stage: "shop--feat-rocks" },
+      );
+      assert.deepEqual(
+        await onSocket(paths, group, (client) => client["branch-stages"]({ app: "shop" })),
+        [{ app: "shop", branch: "feat/rocks", stage: "shop--feat-rocks" }],
+      );
+      assert.deepEqual(
+        await onSocket(paths, group, (client) => client["branch-stages"]({ app: "blog" })),
+        [],
+      );
+
+      const taken = await onSocket(paths, group, (client) =>
+        Effect.flip(client["record-branch-stage"]({ app: "shop", branch: "feat-rocks" })),
+      );
+      assert.match(taken.message, /already the stage of branch feat\/rocks/);
+
+      const unnamed = await onSocket(paths, group, (client) =>
+        Effect.flip(client["record-branch-stage"]({ app: "shop", branch: "///" })),
+      );
+      assert.match(unnamed.message, /has no stage name for branch/);
+      assert.deepEqual(
+        await onSocket(paths, group, (client) => client["branch-stages"]({ app: "shop" })),
+        [{ app: "shop", branch: "feat/rocks", stage: "shop--feat-rocks" }],
+        "a refused record wrote nothing",
+      );
+
+      assert.equal(
+        await onSocket(paths, group, (client) =>
+          client["forget-branch-stage"]({ stage: "shop--feat-rocks" }),
+        ),
+        true,
+      );
+      assert.equal(
+        await onSocket(paths, group, (client) =>
+          client["forget-branch-stage"]({ stage: "shop--feat-rocks" }),
+        ),
+        false,
+      );
+      assert.deepEqual(
+        await onSocket(paths, group, (client) => client["branch-stages"]({ app: "shop" })),
+        [],
+      );
     } finally {
       await server.stop();
       rmSync(root, { recursive: true, force: true });

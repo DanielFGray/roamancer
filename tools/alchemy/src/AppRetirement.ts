@@ -1,8 +1,8 @@
 /**
  * Workstation `ops retire`: take an app off the hosts (docs/design/app-retirement.md). `run`
  * does what needs no password: it deletes the app's repository so reconcile stops releasing
- * it, destroys the live and staged stage, and has the runner empty the app's host volumes
- * and forget its deployment records. It then lists what the operator removes by hand, which
+ * it, destroys the live stage, the develop copy and every recorded branch stage, and has the
+ * runner empty the app's host volumes and forget its deployment records. It then lists what the operator removes by hand, which
  * needs `ops rebuild`. `check` lists the same lines again, and fails while any remain.
  *
  * A failure part-way is fixed and `run` repeated: the repository delete and the destroys
@@ -35,11 +35,29 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
     yes,
   );
   const remote = yield* Remote;
+  // Read the branch stages before the first change: a runner without that operation refuses
+  // with "run ops switch", and a refusal after the repository delete would leave the app half
+  // retired. Nothing records a new branch stage once the repository is gone.
+  const branchStages = yield* remote.branchStages(app);
   yield* Console.log(
     (yield* remote.deleteRepository(app)) ? "Deleted its repository." : "It had no repository.",
   );
   yield* destroyStage(app, true);
   yield* destroyStage(name(copy), true);
+  // Each recorded branch stage runs its own jobs and databases; the repository deletion stops
+  // its reconcile, so nothing else destroys them. The record goes first: a queued reconcile
+  // must not read it after the destroy and deploy the stage again.
+  for (const stage of branchStages) {
+    yield* remote.forgetBranchStage(stage.stage);
+    yield* destroyStage(stage.stage, true).pipe(
+      Effect.mapError(
+        (error) =>
+          new OpsError({
+            message: `${error.message}; ${stage.stage} is no longer recorded, so run \`ops destroy --stage ${stage.stage}\` if it still runs`,
+          }),
+      ),
+    );
+  }
   yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(

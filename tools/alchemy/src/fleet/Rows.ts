@@ -187,7 +187,7 @@ const reconcileRows = (
 ): ReadonlyArray<Row> => [
   {
     text:
-      `  ${outcome.stage.padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
+      `  ${(outcome.branch === undefined ? outcome.stage : `${outcome.stage} (${outcome.branch})`).padEnd(24)} ${outcome.status.padEnd(16)} ${minute(outcome.checkedAt)}  ${outcome.detail}` +
       (outcome.status === "failed" && outcome.job !== null ? `  (ops wait ${outcome.job})` : "") +
       stagedAddresses(endpoints, outcome),
     tone: reconcileTone[outcome.status],

@@ -18,27 +18,59 @@ import { repositoryOf } from "./queue/Paths.ts";
 import * as Repositories from "./Repositories.ts";
 import { JobCommandError } from "./queue/Run.ts";
 import type { Reconcile as ReconcileState } from "./queue/Store.ts";
-import { Store as StoreService } from "./queue/Store.ts";
+import { type BranchStage, Store as StoreService } from "./queue/Store.ts";
 import * as MemoryReservation from "./MemoryReservation.ts";
 import { releaseImages, type ReleaseImage } from "./ReleaseImage.ts";
 import { liveRef, stagedRef } from "./Signoff.ts";
-import { appOf, deriveIn, develop as developCopy, type StagedCopy } from "./StageName.ts";
+import {
+  appOf,
+  branch as branchCopy,
+  deriveIn,
+  develop as developCopy,
+  name as stageName,
+  parse as parseStage,
+  type StagedCopy,
+} from "./StageName.ts";
 
 /** A branch reconcile watches, and the staged copy its head deploys to. */
 export interface Target {
   readonly ref: string;
   /** The copy the branch's head deploys to; none for the app's live stage. */
   readonly copy: Option.Option<StagedCopy>;
+  /** The recorded branch of a branch stage; null for the live stage and the develop copy. */
+  readonly branch: string | null;
 }
 
 /**
  * The app's targets, `main` first: the timer queues one reconcile job per target in this
- * order, and the queue runs jobs one at a time. `copy` is the develop copy that follows
- * `develop`; StageName.ts refuses one for a name that is not an app's.
+ * order, and the queue runs jobs one at a time. After the app's live stage and the develop copy
+ * come each recorded branch stage, whose ref is its own branch. A record whose stage is not the
+ * name its branch would have is ignored: only `ops stage` writes one, and it writes that name.
+ * StageName.ts refuses a develop copy for a name that is not an app's.
  */
-export const targets = (app: string, copy: StagedCopy): readonly [live: Target, staged: Target] => [
-  { ref: liveRef, copy: Option.none() },
-  { ref: stagedRef, copy: Option.some(copy) },
+export const targets = (
+  app: string,
+  branches: ReadonlyArray<BranchStage>,
+): ReadonlyArray<Target> => [
+  { ref: liveRef, copy: Option.none(), branch: null },
+  ...Option.toArray(
+    Option.map(developCopy(app), (copy): Target => ({
+      ref: stagedRef,
+      copy: Option.some(copy),
+      branch: null,
+    })),
+  ),
+  ...branches
+    .filter((row) => row.app === app)
+    .flatMap((row): ReadonlyArray<Target> =>
+      Option.match(branchCopy(app, row.branch), {
+        onNone: () => [],
+        onSome: (copy) =>
+          stageName(copy) === row.stage
+            ? [{ ref: `refs/heads/${row.branch}`, copy: Option.some(copy), branch: row.branch }]
+            : [],
+      }),
+    ),
 ];
 
 /** What reconcile does with the tree at the head of a target's branch. */
@@ -156,12 +188,18 @@ export const reconcileStage = Effect.fn("Reconcile.reconcileStage")(function* (
       message: `'${app}' has no repository in Forgejo; run \`ops repo create\` in its checkout`,
     });
   }
-  const candidates: ReadonlyArray<Target> = Option.match(developCopy(app), {
-    onNone: () => [],
-    onSome: (copy) => targets(app, copy),
-  });
-  const target = candidates.find((candidate) => deriveIn(candidate.copy, app) === stage);
+  const store = yield* StoreService;
+  const branches = yield* store.listBranchStages();
+  const target = targets(app, branches).find(
+    (candidate) => deriveIn(candidate.copy, app) === stage,
+  );
   if (target === undefined) {
+    // A branch's stage goes when the branch merges or is discarded, and the timer may have
+    // queued a job for it just before. That is no failure: there is nothing to deploy.
+    if (Option.exists(parseStage(stage), (copy) => copy._tag === "Branch" && copy.app === app)) {
+      yield* Console.log(`${stage}: no branch stage is recorded for it; nothing to deploy`);
+      return;
+    }
     return yield* new JobCommandError({
       message: `'${stage}' is not a stage of '${app}'; run \`ops stage\` in its checkout`,
     });
@@ -194,22 +232,54 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
       onFailure: (error) => note(before, "unreachable", describeFailure(error)),
       onSuccess: (seen) => actOn(app, target, seen, before, deps),
     }),
+    // A branch stage can be discarded or retired while this job runs: the job read the record
+    // before it went, so it would save a row for a stage no target names. The row goes with it,
+    // also when the run failed after saving one.
+    Effect.ensuring(dropRowIfUntracked(app, target)),
   );
   yield* mirrorDeployed(app, target, deps);
 });
+
+/**
+ * Delete the reconcile row of a branch stage that no record names any more. The live stage and
+ * the develop copy are always targets, so only a branch target can become untracked mid-run. A
+ * finalizer must not fail the job whose outcome is already recorded, so a store error is logged.
+ */
+const dropRowIfUntracked = (app: string, target: Target) => {
+  if (target.branch === null) return Effect.void;
+  const stage = deriveIn(target.copy, app);
+  return Effect.flatMap(StoreService, (store) =>
+    store.getBranchStage(stage).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => store.removeReconcile(stage),
+          onSome: () => Effect.void,
+        }),
+      ),
+    ),
+  ).pipe(
+    Effect.matchCauseEffect({
+      onFailure: (cause) =>
+        Console.error(`${stage}: could not drop its reconcile row: ${Cause.pretty(cause)}`),
+      onSuccess: () => Effect.void,
+    }),
+  );
+};
 
 /**
  * Push the stage's last deployed commit to GitHub when the app has a mirror target and GitHub
  * does not hold that commit yet (docs/design/github-mirror.md). It runs after every reconcile
  * run, so a failed push is tried again a minute later, and an app that gets its target after a
  * deploy catches up with no new deploy. A failure, also a failed read of the target, is a
- * status on show in `ops dash`, not a failed job, as an unreachable repository is.
+ * status on show in `ops dash`, not a failed job, as an unreachable repository is. Only the live
+ * release and the develop copy are mirrored; a branch stage's branch never reaches GitHub.
  */
 const mirrorDeployed = Effect.fn("Reconcile.mirrorDeployed")(function* (
   app: string,
   target: Target,
   deps: ReconcileDeps,
 ) {
+  if (target.branch !== null) return;
   const store = yield* StoreService;
   const stage = deriveIn(target.copy, app);
   const deployed = Option.flatMap(yield* store.getReconcile(stage), (state) =>
@@ -301,22 +371,56 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
   deps: ReconcileDeps,
 ) {
   const store = yield* StoreService;
+  const stage = deriveIn(target.copy, app);
   if (Option.isNone(head)) {
-    yield* note(before, "no-branch", `${app}'s repository has no ${target.ref}`);
+    if (target.branch !== null) {
+      yield* retireBranch(
+        app,
+        target,
+        `its branch ${target.branch} is gone from ${app}'s repository`,
+        deps,
+      );
+      return;
+    }
+    // Nothing retires the develop copy: a copy at its name with no develop branch came from an
+    // earlier `ops stage`, which deployed it from the workstation.
+    const hint = Option.isSome(target.copy)
+      ? `; nothing retires a copy left at ${stage}: run \`ops discard ${stage}\``
+      : "";
+    yield* note(before, "no-branch", `${app}'s repository has no ${target.ref}${hint}`);
     return;
   }
   const live = Option.isNone(target.copy);
   const seen = head.value;
   const state: Saved = { ...before, seenCommit: seen.commit, seenTree: seen.tree };
+  if (target.branch !== null) {
+    // A branch stage retires before anything else: its code is in develop or its branch is
+    // gone, so it would only repeat the app's own stages. A squash merge writes new commits,
+    // so it does not count here; `ops discard` removes that stage.
+    const develop = yield* readHead(repositoryOf(deps.repositories, app), stagedRef);
+    if (
+      Option.isSome(develop) &&
+      (yield* isAncestor(app, seen.commit, develop.value.commit, deps))
+    ) {
+      yield* retireBranch(
+        app,
+        target,
+        `its head ${short(seen.commit)} is in develop's ${short(develop.value.commit)}`,
+        deps,
+      );
+      return;
+    }
+  }
   if (!live && !(yield* stagedCopyOn(app, seen.commit, deps))) {
+    const what = target.branch === null ? "develop deploys" : `branch ${target.branch} deploys`;
     yield* note(
       state,
       "staging-off",
-      `the cartridge at commit ${short(seen.commit)} sets "stagedCopy": false; develop deploys no staged copy`,
+      `the cartridge at commit ${short(seen.commit)} sets "stagedCopy": false; ${what} no staged copy`,
     );
     return;
   }
-  if (!live) {
+  if (!live && target.branch === null) {
     const release = yield* releaseHolding(app, seen, deps);
     if (Option.isSome(release)) {
       yield* retireMerged(app, target, state, seen, release.value, deps);
@@ -390,6 +494,29 @@ const actOn = Effect.fn("Reconcile.actOn")(function* (
 });
 
 /**
+ * Whether `ancestor` is in `descendant`'s history, as `git merge-base --is-ancestor` decides.
+ * Both commits are in the app's repository, which reconcile reads directly.
+ */
+const isAncestor = Effect.fn("Reconcile.isAncestor")(function* (
+  app: string,
+  ancestor: string,
+  descendant: string,
+  deps: ReconcileDeps,
+) {
+  const repository = repositoryOf(deps.repositories, app);
+  const code = yield* Exec.status("git", [
+    ...["-C", repository, "merge-base", "--is-ancestor"],
+    ...[ancestor, descendant],
+  ]);
+  if (code !== 0 && code !== 1) {
+    return yield* new Exec.OpsError({
+      message: `git merge-base --is-ancestor exited ${code} in ${repository}`,
+    });
+  }
+  return code === 0;
+});
+
+/**
  * The live release that already holds develop's head: its commit has that commit in its
  * history (a merge, or `ops promote`), or has the same tree (develop merged main back). Then the
  * staged copy would only repeat production. None before the first release.
@@ -403,19 +530,10 @@ const releaseHolding = Effect.fn("Reconcile.releaseHolding")(function* (
     Option.fromNullishOr(state.deployedCommit),
   );
   if (Option.isNone(released)) return Option.none<string>();
-  const repository = repositoryOf(deps.repositories, app);
-  const ancestor = yield* Exec.status("git", [
-    ...["-C", repository, "merge-base", "--is-ancestor"],
-    ...[develop.commit, released.value],
-  ]);
-  if (ancestor !== 0 && ancestor !== 1) {
-    return yield* new Exec.OpsError({
-      message: `git merge-base --is-ancestor exited ${ancestor} in ${repository}`,
-    });
-  }
-  if (ancestor === 0) return released;
+  if (yield* isAncestor(app, develop.commit, released.value, deps)) return released;
   const tree = yield* Exec.output("git", [
-    ...["-C", repository, "rev-parse", "--verify", `${released.value}^{tree}`],
+    ...["-C", repositoryOf(deps.repositories, app), "rev-parse", "--verify"],
+    `${released.value}^{tree}`,
   ]);
   return tree.trim() === develop.tree ? released : Option.none<string>();
 });
@@ -453,6 +571,31 @@ const retireMerged = Effect.fn("Reconcile.retireMerged")(function* (
 });
 
 /**
+ * Destroy a branch stage once and forget it: its jobs, its staged databases and its tailnet
+ * Service, then its record and its reconcile row. No target names it afterwards, so no later
+ * run destroys it again. A failed destroy keeps the record, so the next run destroys again.
+ */
+const retireBranch = Effect.fn("Reconcile.retireBranch")(function* (
+  app: string,
+  target: Target,
+  reason: string,
+  deps: ReconcileDeps,
+) {
+  const stage = deriveIn(target.copy, app);
+  yield* deps.stage("destroy", stage, {}).pipe(
+    Effect.mapError(
+      (error) =>
+        new JobCommandError({
+          message: `${stage}: ${reason}, but destroying it failed: ${error.message}; run \`ops discard ${stage}\``,
+        }),
+    ),
+  );
+  const store = yield* StoreService;
+  yield* store.forgetBranchStage(stage);
+  yield* Console.log(`${stage}: retired: ${reason}`);
+});
+
+/**
  * After an app's first release, make its staged copy again from production. A staged copy
  * deployed before that release started with empty databases (StagedCartridge.ts), and no
  * later deploy copies into a database that exists. Destroying the copy drops its databases
@@ -463,18 +606,17 @@ const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
   app: string,
   deps: ReconcileDeps,
 ) {
-  const copy = yield* Option.match(developCopy(app), {
-    onNone: () => Effect.fail(new JobCommandError({ message: `'${app}' is not an app name` })),
-    onSome: Effect.succeed,
-  });
-  const [, staged] = targets(app, copy);
+  const staged = targets(app, []).find((target) => target.ref === stagedRef);
+  if (staged === undefined) {
+    return yield* Effect.fail(new JobCommandError({ message: `'${app}' is not an app name` }));
+  }
   const stage = deriveIn(staged.copy, app);
   const store = yield* StoreService;
   yield* deps.stage("destroy", stage, {}).pipe(
     Effect.mapError(
       (error) =>
         new JobCommandError({
-          message: `${app} is released, but destroying ${stage} failed: ${error.message}. Run \`ops discard ${app}\` so the next staged deploy copies production.`,
+          message: `${app} is released, but destroying ${stage} failed: ${error.message}. Run \`ops discard ${stage}\` so the next staged deploy copies production.`,
         }),
     ),
   );

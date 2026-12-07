@@ -4,6 +4,7 @@
  * cli.ts provides. A new operation is its own module and one line here.
  */
 import * as Build from "./BuildOperations.ts";
+import * as BranchStage from "./BranchStageOperations.ts";
 import { FollowJob } from "./FollowOperation.ts";
 import * as Host from "./HostOperations.ts";
 import * as Repository from "./RepositoryOperations.ts";
@@ -31,6 +32,9 @@ export const operations: ReadonlyArray<Registered> = [
   Queue.StartNext,
   Signoff.Signoff,
   Signoff.Signoffs,
+  BranchStage.RecordBranchStage,
+  BranchStage.ForgetBranchStage,
+  BranchStage.BranchStages,
   Secret.SetSecret,
   Secret.SecretKeys,
   Stage.Plan,

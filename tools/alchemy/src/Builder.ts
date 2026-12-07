@@ -1,8 +1,8 @@
 /**
  * Build a commit's tree through the runner. The tree goes to the runner's front end as git's
  * archive; the runner builds it as a Nomad job on a worker node, checks the digest the
- * job prints against the registry, and records it. Every image, from `ops stage` or from a
- * push, comes from that one build path with one set of limits. This returns the pinned
+ * job prints against the registry, and records it. Every image, from `ops signoff` (which
+ * `ops stage` runs) or from a push, comes from that one build path with one set of limits. This returns the pinned
  * reference `repository:key@digest`; the tag only names the tree for people, and a deploy pins
  * the digest.
  */

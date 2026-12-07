@@ -20,8 +20,10 @@ import * as Spawner from "effect/process/ChildProcessSpawner";
 import { OpsError } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { flakeHosts, HostName, install, rebuild } from "./Nixos.ts";
+import { Builder } from "./Builder.ts";
 import { deployStage } from "./Jobs.ts";
 import { retireApp } from "./AppRetirement.ts";
+import { commands as stageCommands } from "./stage.ts";
 import { commands as repoCommands } from "./AppRepository.ts";
 import * as StagelessJobs from "./queue/StagelessJobs.ts";
 import { Exec } from "./StagedExec.ts";
@@ -313,18 +315,46 @@ describe("Remote", () => {
 describe("retireApp", () => {
   const host = { repositories: ["shop"] };
 
-  it("deletes the repository first, destroys both stages, then runs the retire job", async () => {
+  it("deletes the repository first, destroys the live and develop stages, then runs the retire job", async () => {
     const { inputs, error } = await execute(retireApp("shop", true), { host });
     assert.equal(error, undefined);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
+        { operation: "branch-stages", payload: { app: "shop" } },
         { operation: "delete-repository", payload: { app: "shop" } },
         { operation: "destroy", payload: Stage.recorded("shop") },
         { operation: "destroy", payload: Stage.recorded("shop-staged") },
         { operation: "retire", payload: { app: "shop" } },
       ],
     );
+  });
+
+  it("destroys and forgets each recorded branch stage before the retire job", async () => {
+    const { inputs, error } = await execute(retireApp("shop", true), {
+      host: {
+        ...host,
+        branchStages: [{ app: "shop", branch: "feat/rocks", stage: "shop--feat-rocks" }],
+      },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)).map((request) => request.operation),
+      [
+        "branch-stages",
+        "delete-repository",
+        "destroy",
+        "destroy",
+        "forget-branch-stage",
+        "destroy",
+        "retire",
+      ],
+      "the branch stages are read before the first change, and each record goes before its destroy",
+    );
+    assert.deepEqual(inputs.map((input) => JSON.parse(input)).at(-3), {
+      operation: "forget-branch-stage",
+      payload: { stage: "shop--feat-rocks" },
+    });
   });
 
   it("changes nothing when it is not confirmed and there is no terminal", async () => {
@@ -533,6 +563,40 @@ describe("deployStage", () => {
   });
 });
 
+describe("ops discard", () => {
+  const ops = Command.make("ops").pipe(Command.withSubcommands(stageCommands));
+  const discard = (args: ReadonlyArray<string>) =>
+    Command.runWith(ops, { version: "test" })(["discard", ...args]);
+
+  it("destroys a branch stage and forgets its record", async () => {
+    const { inputs, error } = await execute(discard(["shop--feat-rocks", "--yes"]));
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [
+        { operation: "forget-branch-stage", payload: { stage: "shop--feat-rocks" } },
+        { operation: "destroy", payload: Stage.recorded("shop--feat-rocks") },
+      ],
+      "the record goes before the destroy, so a queued reconcile cannot deploy the stage again",
+    );
+  });
+
+  it("destroys the develop copy without forgetting a record", async () => {
+    const { inputs, error } = await execute(discard(["shop-staged", "--yes"]));
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      inputs.map((input) => JSON.parse(input)),
+      [{ operation: "destroy", payload: Stage.recorded("shop-staged") }],
+    );
+  });
+
+  it("refuses a name that is not a stage before it reaches the host", async () => {
+    const { inputs, error } = await execute(discard(["shop", "--yes"]));
+    assert.match(String(error), /is not a stage name/);
+    assert.deepEqual(inputs, []);
+  });
+});
+
 describe("rebuild", () => {
   it("pushes both repositories and switches the named host", async () => {
     const { log, site } = await execute(rebuild(Option.some("cynic"), Option.some("root@z")));
@@ -646,7 +710,7 @@ const execute = <A, E>(
   program: Effect.Effect<
     A,
     E,
-    Remote | Site | Stdio.Stdio | Spawner.ChildProcessSpawner | Prompt.Environment
+    Remote | Site | Builder | Stdio.Stdio | Spawner.ChildProcessSpawner | Prompt.Environment
   >,
   options: {
     readonly reply?: (line: string) => number;
@@ -706,7 +770,11 @@ const execute = <A, E>(
       Effect.as(Option.none<E>()),
       Effect.catch((failure) => Effect.succeed(Option.some(failure))),
       Effect.provide(
-        Remote.layer.pipe(Layer.provideMerge(Site.layer), Layer.provideMerge(environment)),
+        Builder.layer.pipe(
+          Layer.provideMerge(Remote.layer),
+          Layer.provideMerge(Site.layer),
+          Layer.provideMerge(environment),
+        ),
       ),
     );
     const messages = (yield* TestConsole.errorLines).map(String);

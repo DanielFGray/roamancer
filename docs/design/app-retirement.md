@@ -4,10 +4,10 @@
 
 ## Order
 
-1. `ops switch <commit>`: the runner needs the `retire` job and `repository --delete`.
+1. `ops switch <commit>`: the runner needs the `retire` job, `repository --delete`, and the branch stage operations.
 2. `ops retire run <app>`, which asks once (`--yes` skips it):
    1. Delete the app's repository on the control host. Reconcile lists that folder every minute, so nothing releases the app again.
-   2. Destroy the stage `<app>` and the stage `<app>-staged`.
+   2. Destroy the stage `<app>`, the stage `<app>-staged`, and each recorded branch stage `<app>--<slug>`; a branch stage is forgotten before it is destroyed.
    3. Run the `retire` job on the host. It empties each host volume the app mounted, then deletes the app's deployment records.
    4. Print the lines in this repository that still name the app.
 3. Remove those lines in one commit. A host volume, its tmpfiles rule, its Nomad ACL grant, a backup path, a health-check row.
@@ -16,7 +16,7 @@
 
 The data is emptied in step 2, before the NixOS commit, because the wipe job mounts the volume and so needs its host-volume declaration and ACL grant. Do the NixOS commit after step 2.
 
-A failure part-way is fixed and `run` repeated. The repository delete and the destroys repeat harmlessly, and the records go last. A run after a complete retirement ends with an error that the app has no record; nothing is left to do then.
+A failure part-way is fixed and `run` repeated. The repository delete and the destroys repeat harmlessly, and the deployment records go last. A branch stage's record goes before its destroy, so a failed destroy of one leaves it unrecorded: run `ops destroy --stage <stage>` for it, then `ops retire run` again. A run after a complete retirement ends with an error that the app has no record; nothing is left to do then.
 
 ## The `retire` job
 

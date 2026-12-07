@@ -36,6 +36,7 @@ import * as Secrets from "./SecretOperations.ts";
 import * as Signoffs from "./SignoffOperations.ts";
 import { needsRebuild } from "./gate/Rules.ts";
 import * as Build from "./BuildOperations.ts";
+import * as BranchStage from "./BranchStageOperations.ts";
 import * as Follow from "./FollowOperation.ts";
 import * as Host from "./HostOperations.ts";
 import { OpenObserveSearch, type SearchRequest } from "./OpenObserveSearch.ts";
@@ -86,6 +87,36 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
     const listSignoffs = Effect.fn("Remote.listSignoffs")(function* (app: string) {
       return yield* ask(yield* site.host, Signoffs.Signoffs, { app }, (client, sent) =>
         client("signoffs", sent),
+      );
+    });
+
+    /** Record that `branch` of `app` has its own stage; answers the stage's name. */
+    const recordBranchStage = Effect.fn("Remote.recordBranchStage")(function* (
+      app: string,
+      branch: string,
+    ) {
+      return yield* ask(
+        yield* site.host,
+        BranchStage.RecordBranchStage,
+        { app, branch },
+        (client, sent) => client("record-branch-stage", sent),
+      );
+    });
+
+    /** Forget a recorded branch stage; whether one was recorded. */
+    const forgetBranchStage = Effect.fn("Remote.forgetBranchStage")(function* (stage: string) {
+      return yield* ask(
+        yield* site.host,
+        BranchStage.ForgetBranchStage,
+        { stage },
+        (client, sent) => client("forget-branch-stage", sent),
+      );
+    });
+
+    /** The app's recorded branch stages. */
+    const branchStages = Effect.fn("Remote.branchStages")(function* (app: string) {
+      return yield* ask(yield* site.host, BranchStage.BranchStages, { app }, (client, sent) =>
+        client("branch-stages", sent),
       );
     });
 
@@ -275,6 +306,9 @@ export class Remote extends Context.Service<Remote>()("ops/Remote", {
       build,
       signoff,
       listSignoffs,
+      recordBranchStage,
+      forgetBranchStage,
+      branchStages,
       repositoryUrl,
       createRepository,
       deleteRepository,

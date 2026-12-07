@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { ConfigProvider, Effect, Layer, Option, Sink, Stdio, Stream } from "effect";
+import { ConfigProvider, Effect, Layer, Sink, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
@@ -15,45 +15,93 @@ import * as Git from "./Git.ts";
 import { commands } from "./stage.ts";
 import { Remote } from "./Remote.ts";
 import { Site } from "./Site.ts";
-import { fakeFrontEnd } from "./testing/fakeFrontEnd.ts";
+import { fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 
 const digest = `sha256:${"d".repeat(64)}`;
 const giglist = new URL("../examples/apps/giglist/cartridge.json", import.meta.url).pathname;
-/** The one image repository the giglist example names. */
-const repositoryName = (
-  JSON.parse(readFileSync(giglist, "utf8")) as { services: Array<{ image: string }> }
-).services[0].image
-  .replace(/@.*$/, "")
-  .replace(/:[^/:]+$/, "");
+/** What a push of the branch would find in the app's repository. */
+type Pushed = "same" | "none" | "other";
 
-describe("stage and the image key", () => {
-  it("stage reuses the image the host recorded for HEAD's tree, by digest alone", async () => {
-    const { builds, lookups, records, submitted, tree } = await runOps("stage", {
-      recorded: Option.some(digest),
-    });
-    assert.deepEqual(builds, []);
-    assert.deepEqual(records, []);
-    assert.deepEqual(lookups, [tree]);
-    const images = submitted.map((job) => job.stagedImage);
-    assert.ok(images.length > 0);
-    assert.deepEqual(new Set(images), new Set([`${repositoryName}@${digest}`]));
+interface StageOptions {
+  /** The branch to check out before committing; main unless named. */
+  readonly branch?: string;
+  readonly stagedCopy?: boolean;
+  readonly pushed?: Pushed;
+}
+
+describe("ops stage", () => {
+  it("refuses main, naming the release that goes through it", async () => {
+    const { error, inputs } = await runOps({ pushed: "same" });
+    assert.match(String((error as { message?: string }).message), /main releases giglist/);
+    assert.deepEqual(inputs, [], "nothing reached the control host");
   });
 
-  it("stage builds when the host recorded no image for the tree, and sends no record: the runner records after its registry check", async () => {
-    const { builds, records, tree } = await runOps("stage", { recorded: Option.none() });
-    assert.deepEqual(builds, [{ repository: repositoryName, key: tree }]);
-    assert.deepEqual(records, []);
+  it("refuses develop, naming the copy that follows it", async () => {
+    const { error, inputs } = await runOps({ branch: "develop", pushed: "same" });
+    assert.match(
+      String((error as { message?: string }).message),
+      /a push to develop updates giglist-staged/,
+    );
+    assert.deepEqual(inputs, []);
   });
 
-  it("stage refuses an app whose cartridge sets stagedCopy false, naming the key, before it builds", async () => {
-    const { builds, lookups, submitted, error } = await runOps("stage", {
-      recorded: Option.none(),
+  it("refuses a branch the app's repository does not have", async () => {
+    const { error, inputs } = await runOps({ branch: "feat/rocks", pushed: "none" });
+    assert.match(String((error as { message?: string }).message), /push the branch first/);
+    assert.match(String((error as { message?: string }).message), /has no feat\/rocks/);
+    assert.deepEqual(inputs, []);
+  });
+
+  it("refuses a branch whose pushed head is another commit", async () => {
+    const { error, inputs } = await runOps({ branch: "feat/rocks", pushed: "other" });
+    assert.match(String((error as { message?: string }).message), /push the branch first/);
+    assert.match(String((error as { message?: string }).message), /HEAD is/);
+    assert.deepEqual(inputs, []);
+  });
+
+  it("refuses an app whose cartridge sets stagedCopy false, naming the key", async () => {
+    const { error, inputs } = await runOps({
+      branch: "feat/rocks",
+      pushed: "same",
       stagedCopy: false,
     });
     assert.match(String((error as { message?: string }).message), /"stagedCopy": false/);
-    assert.deepEqual(builds, []);
-    assert.deepEqual(lookups, []);
-    assert.deepEqual(submitted, []);
+    assert.deepEqual(inputs, []);
+  });
+
+  it("signs off the pushed head, records the branch stage, and follows its reconcile", async () => {
+    const { inputs, error, printed, head, tree } = await runOps({
+      branch: "feat/rocks",
+      pushed: "same",
+    });
+    assert.equal(error, undefined);
+    const sent = inputs.map((input) => JSON.parse(input) as { operation: string; payload: object });
+    const signoff = sent.find((request) => request.operation === "signoff");
+    assert.deepEqual(signoff?.payload, {
+      app: "giglist",
+      tree,
+      commit: head,
+      summary: "",
+      logSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    });
+    assert.deepEqual(
+      sent.filter((request) => request.operation === "record-branch-stage"),
+      [{ operation: "record-branch-stage", payload: { app: "giglist", branch: "feat/rocks" } }],
+    );
+    assert.deepEqual(
+      sent.filter((request) => request.operation === "reconcile"),
+      [
+        {
+          operation: "reconcile",
+          payload: { stage: "giglist--feat-rocks", retry: true },
+        },
+      ],
+      "the branch stage's reconcile is queued after the signoff and the record",
+    );
+    assert.ok(
+      printed.some((line) => line.includes("giglist--feat-rocks: follows feat/rocks")),
+      "the stage it recorded and followed is named",
+    );
   });
 });
 
@@ -61,53 +109,53 @@ describe("stage and the image key", () => {
 const treeOf = (repository: string) =>
   execFileSync("git", ["-C", repository, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
 
-/** A committed app repository holding the giglist example cartridge. */
-const appRepository = (stagedCopy: boolean) => {
+/** A committed app repository holding the giglist example cartridge and a verify script. */
+const appRepository = (options: StageOptions) => {
   const dir = mkdtempSync(join(tmpdir(), "release-app-"));
-  if (stagedCopy) copyFileSync(giglist, join(dir, "cartridge.json"));
+  if (options.stagedCopy ?? true) copyFileSync(giglist, join(dir, "cartridge.json"));
   else {
     const off = { ...JSON.parse(readFileSync(giglist, "utf8")), stagedCopy: false };
     writeFileSync(join(dir, "cartridge.json"), JSON.stringify(off));
   }
   writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "scripts/verify"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const git = (...args: Array<string>) => execFileSync("git", ["-C", dir, ...args]);
-  git("init", "-q");
   git("add", ".");
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "app");
+  if (options.branch !== undefined && options.branch !== "main") {
+    git("checkout", "-q", "-b", options.branch);
+  }
   return dir;
 };
 
 /**
- * Run `ops <command> --yes <app repository>` with a fake Builder and a fake control host.
- * git against the app repository and tar run for real, because the commands export and read
- * the committed tree; ssh and git against the platform checkout (the runner revision check)
- * are recorded and answered.
+ * Run `ops stage <app repository>` with a fake Builder and a fake control host. git against the
+ * app repository and tar run for real, because the signoff exports the committed tree; ssh and
+ * git against the platform checkout (the runner revision check) are answered, as is the
+ * `git ls-remote` of the app's Forgejo repository, which no test reaches.
  */
-const runOps = (
-  command: string,
-  options: { readonly recorded: Option.Option<string>; readonly stagedCopy?: boolean },
-) => {
-  const repository = appRepository(options.stagedCopy ?? true);
+const runOps = (options: StageOptions) => {
+  const repository = appRepository(options);
   const tree = treeOf(repository);
+  const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  const branch = execFileSync("git", ["-C", repository, "rev-parse", "--abbrev-ref", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
   const site = mkdtempSync(join(tmpdir(), "release-site-"));
-  writeFileSync(join(site, "site.toml"), '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\n');
-  const builds: Array<BuildImage> = [];
-  const lookups: Array<string> = [];
+  writeFileSync(
+    join(site, "site.toml"),
+    '[cluster]\nserver = "ctl"\nlanAddress = "10.0.0.2"\nregistryName = "registry.cluster"\nregistryPort = 5000\n',
+  );
   const inputs: Array<string> = [];
   const builder = Layer.succeed(Builder, {
-    build: (_tree: string, image: BuildImage) =>
-      Effect.sync(() => {
-        builds.push(image);
-        return `${image.repository}:${image.key}@${digest}`;
-      }),
+    build: (_archive: string, image: BuildImage) =>
+      Effect.sync(() => `${image.repository}:${image.key}@${digest}`),
     findOrBuild: (_archive: string, image: BuildImage) =>
-      Effect.sync(() => {
-        lookups.push(image.key);
-        const found = Option.getOrElse(options.recorded, () => "");
-        if (found !== "") return `${image.repository}@${found}`;
-        builds.push(image);
-        return `${image.repository}@${digest}`;
-      }),
+      Effect.sync(() => `${image.repository}@${digest}`),
   });
   const program = Effect.gen(function* () {
     const real = yield* Spawner.ChildProcessSpawner;
@@ -119,14 +167,30 @@ const runOps = (
         const line = ChildProcess.isStandardCommand(spawned)
           ? [spawned.command, ...spawned.args].join(" ")
           : "(piped)";
-        if (line.endsWith("alchemy-runner connect")) return yield* fakeFrontEnd(inputs);
+        if (line.startsWith("git ls-remote ")) {
+          const found =
+            options.pushed === "none"
+              ? ""
+              : `${options.pushed === "other" ? "f".repeat(40) : head}\trefs/heads/${branch}\n`;
+          return handle(found);
+        }
+        if (line.endsWith("alchemy-runner connect")) {
+          return yield* fakeFrontEnd(inputs, {
+            repositories: ["giglist"],
+            branchStages: [],
+          });
+        }
+        if (line.endsWith("alchemy-runner operator")) {
+          return yield* fakeOperator(inputs, { revision: "abc123" });
+        }
         const stdin = ChildProcess.isStandardCommand(spawned) ? spawned.options.stdin : undefined;
         if (Stream.isStream(stdin)) inputs.push(yield* Stream.mkString(Stream.decodeText(stdin)));
-        return handle(line.endsWith("version") ? "abc123\n" : "");
+        // The dependency scan's report, and scripts/verify's empty, passing output.
+        return handle(line.includes("aquasec/trivy") ? '{"Results":[]}' : "");
       });
     });
     const ops = Command.make("ops").pipe(Command.withSubcommands(commands));
-    return yield* Command.runWith(ops, { version: "1" })([command, "--yes", repository]).pipe(
+    const error = yield* Command.runWith(ops, { version: "1" })(["stage", repository]).pipe(
       Effect.as(undefined),
       Effect.catch((failure) => Effect.succeed(failure)),
       Effect.provide(
@@ -142,6 +206,7 @@ const runOps = (
         ),
       ),
     );
+    return { error, printed: (yield* TestConsole.logLines).map(String) };
   });
   return program.pipe(
     Effect.scoped,
@@ -154,30 +219,16 @@ const runOps = (
       }),
     ),
     Effect.runPromise,
-    (outcome) =>
-      outcome.then((error) => ({
-        builds,
-        lookups,
-        tree,
-        error,
-        records: inputs
-          .map((input) => JSON.parse(input) as { _tag: string })
-          .filter((request) => request._tag === "recordImage"),
-        submitted: inputs
-          .map((input) => JSON.parse(input) as { payload?: { stagedImage?: string | null } })
-          .flatMap((request) =>
-            request.payload !== undefined && "stagedImage" in request.payload
-              ? [request.payload]
-              : [],
-          ),
-      })),
+    (outcome) => outcome.then(({ error, printed }) => ({ error, printed, inputs, head, tree })),
   );
 };
 
-/** git outside the platform checkout, and tar, which unpacks the exported tree. */
+/** git outside the platform checkout and the app's Forgejo repository, and tar. */
 const runsForReal = (command: ChildProcess.StandardCommand) =>
   command.command === "tar" ||
-  (command.command === "git" && !(command.args[0] === "-C" && command.args[1] === Git.repository));
+  (command.command === "git" &&
+    command.args[0] !== "ls-remote" &&
+    !(command.args[0] === "-C" && command.args[1] === Git.repository));
 
 const handle = (stdout: string) =>
   Spawner.makeHandle({

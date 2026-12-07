@@ -38,7 +38,7 @@ import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import { Forge } from "./Forge.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
-import { layer as storeLayer } from "./queue/Store.ts";
+import { layer as storeLayer, Store as QueueStore } from "./queue/Store.ts";
 import * as QueueUnits from "./queue/Units.ts";
 
 /**
@@ -212,22 +212,21 @@ export const executeQueuedJob =
         .pipe(Effect.provide(host.services(jobEnv)), QueueRun.mapQueuedFailure);
     });
 
-const reconcileEnqueue = Command.make(
-  "enqueue",
-  {},
-  Effect.fn(function* () {
-    // One job per stage of each app with a repository on this host, live before staged. The
-    // front end hands back the job a stage already has waiting or running, so a slow deploy
-    // is not queued twice.
+const reconcileEnqueue = Command.make("enqueue", {}, () =>
+  Effect.gen(function* () {
+    // One job per stage of each app with a repository on this host, live before staged, then
+    // each branch stage the app recorded. The front end hands back the job a stage already has
+    // waiting or running, so a slow deploy is not queued twice.
     const apps = yield* Repositories.listApps(QueuePaths.production.repositories).pipe(
       Effect.mapError((error) => new CliError({ message: `repositories: ${error.message}` })),
     );
+    const branches = yield* (yield* QueueStore).listBranchStages();
     const stages = yield* Effect.forEach(apps, (app) =>
       Option.match(Stage.develop(app), {
         onNone: () => Effect.fail(new CliError({ message: `'${app}' is not an app name` })),
-        onSome: (copy) =>
+        onSome: () =>
           Effect.succeed(
-            Reconcile.targets(app, copy).map((target) => Stage.deriveIn(target.copy, app)),
+            Reconcile.targets(app, branches).map((target) => Stage.deriveIn(target.copy, app)),
           ),
       }),
     );
@@ -244,9 +243,11 @@ const reconcileEnqueue = Command.make(
         ),
       { discard: true },
     );
-  }),
+  }).pipe(Effect.provide(queueStoreLayer(QueuePaths.production.database))),
 ).pipe(
-  Command.withDescription("Queue one reconcile job for each app with a repository on this host"),
+  Command.withDescription(
+    "Queue one reconcile job for each stage of each app with a repository on this host",
+  ),
 );
 
 const reconcile = Command.make("reconcile").pipe(
