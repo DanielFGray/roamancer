@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { ConfigProvider, Effect, Layer, Option, Sink, Stdio, Stream } from "effect";
+import { ConfigProvider, Effect, Layer, Sink, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
@@ -19,13 +19,6 @@ import { fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 
 const digest = `sha256:${"d".repeat(64)}`;
 const giglist = new URL("../examples/apps/giglist/cartridge.json", import.meta.url).pathname;
-/** The one image repository the giglist example names. */
-const repositoryName = (
-  JSON.parse(readFileSync(giglist, "utf8")) as { services: Array<{ image: string }> }
-).services[0].image
-  .replace(/@.*$/, "")
-  .replace(/:[^/:]+$/, "");
-
 /** What a push of the branch would find in the app's repository. */
 type Pushed = "same" | "none" | "other";
 

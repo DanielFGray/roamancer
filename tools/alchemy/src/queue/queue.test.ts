@@ -2090,9 +2090,7 @@ describe("branch stage operations on the socket", () => {
       );
 
       const taken = await onSocket(paths, group, (client) =>
-        Effect.flip(
-          client["record-branch-stage"]({ app: "shop", branch: "feat-rocks" }),
-        ),
+        Effect.flip(client["record-branch-stage"]({ app: "shop", branch: "feat-rocks" })),
       );
       assert.match(taken.message, /already the stage of branch feat\/rocks/);
 
