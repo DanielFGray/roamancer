@@ -35,6 +35,10 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
     yes,
   );
   const remote = yield* Remote;
+  // Read the branch stages before the first change: a runner without that operation refuses
+  // with "run ops switch", and a refusal after the repository delete would leave the app half
+  // retired. Nothing records a new branch stage once the repository is gone.
+  const branchStages = yield* remote.branchStages(app);
   yield* Console.log(
     (yield* remote.deleteRepository(app)) ? "Deleted its repository." : "It had no repository.",
   );
@@ -42,7 +46,7 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   yield* destroyStage(name(copy), true);
   // Each recorded branch stage runs its own jobs and databases; the repository deletion stops
   // its reconcile, so nothing else destroys them.
-  for (const stage of yield* remote.branchStages(app)) {
+  for (const stage of branchStages) {
     yield* destroyStage(stage.stage, true);
     yield* remote.forgetBranchStage(stage.stage);
   }

@@ -321,6 +321,7 @@ describe("retireApp", () => {
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
+        { operation: "branch-stages", payload: { app: "shop" } },
         { operation: "delete-repository", payload: { app: "shop" } },
         { operation: "destroy", payload: Stage.recorded("shop") },
         { operation: "destroy", payload: Stage.recorded("shop-staged") },
@@ -339,7 +340,16 @@ describe("retireApp", () => {
     assert.equal(error, undefined);
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)).map((request) => request.operation),
-      ["delete-repository", "destroy", "destroy", "destroy", "forget-branch-stage", "retire"],
+      [
+        "branch-stages",
+        "delete-repository",
+        "destroy",
+        "destroy",
+        "destroy",
+        "forget-branch-stage",
+        "retire",
+      ],
+      "the branch stages are read before the first change",
     );
     assert.deepEqual(inputs.map((input) => JSON.parse(input)).at(-2), {
       operation: "forget-branch-stage",

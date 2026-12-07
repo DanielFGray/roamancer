@@ -46,6 +46,8 @@ export interface FakeHost {
   readonly withoutSiteOperation?: boolean;
   /** A runner that serves `snapshots` but omits it from its operation list. */
   readonly withoutSnapshotsListing?: boolean;
+  /** A runner from before the branch stage operations: it neither lists nor serves them. */
+  readonly withoutBranchStageOperation?: boolean;
   /** The site folder's commit the runner was built with; none when its wrapper records none. */
   readonly siteRevision?: string;
   /** The fleet snapshots a live `snapshots` call streams, in order. */
@@ -131,8 +133,11 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       "forget-branch-stage",
       (payload) => Effect.as(record("forget-branch-stage", payload), true),
     ),
-    RpcGroup.make(BranchStage.BranchStages.rpc).toLayerHandler("branch-stages", ({ app }) =>
-      Effect.succeed((host.branchStages ?? []).filter((row) => row.app === app)),
+    RpcGroup.make(BranchStage.BranchStages.rpc).toLayerHandler("branch-stages", (payload) =>
+      Effect.as(
+        record("branch-stages", payload),
+        (host.branchStages ?? []).filter((row) => row.app === payload.app),
+      ),
     ),
     ...jobs.map((operation) =>
       operation.serve((payload) =>
@@ -143,7 +148,12 @@ export const fakeFrontEnd = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return yield* stdioServer(servedBy(served, served, handlers));
+  // A runner from before an operation serves it nowhere and lists nothing for it.
+  const offered = served.filter(
+    (operation) =>
+      !(host.withoutBranchStageOperation === true && operation === BranchStage.BranchStages),
+  );
+  return yield* stdioServer(servedBy(offered, offered, handlers));
 });
 
 /** What the fake operator executor serves: the registry's operator operations. */
