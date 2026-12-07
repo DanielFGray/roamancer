@@ -80,8 +80,20 @@ export const props = (app: string, site: SiteEntry, directory: string) =>
 
 /** The Worker and its route. Cloudflare finds the route's zone from the pattern's host. */
 export const declareSiteWorker = (id: string, site: SiteWorkerProps) =>
-  Cloudflare.Worker(id, {
-    name: site.name,
-    assets: { directory: site.assets.directory, notFoundHandling: site.assets.notFoundHandling },
-    routes: [{ pattern: `${site.host}/*` }],
-  });
+  Cloudflare.Worker(id, workerDeclaration(site));
+
+/**
+ * The Workers runtime version every site Worker declares. A Worker without one follows
+ * Alchemy's default, which moves with each package version; pinning it keeps a deploy of the
+ * same commit on the same runtime. 2026-11-17 is the default that arrived with beta.88, so the
+ * first plan after the upgrade shows one expected update per site Worker and no later one.
+ */
+export const compatibilityDate = "2026-11-17";
+
+/** The Cloudflare Worker props for one site, which `declareSiteWorker` hands to the provider. */
+export const workerDeclaration = (site: SiteWorkerProps) => ({
+  name: site.name,
+  assets: { directory: site.assets.directory, notFoundHandling: site.assets.notFoundHandling },
+  routes: [{ pattern: `${site.host}/*` }],
+  compatibility: { date: compatibilityDate },
+});

@@ -7,7 +7,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forLiveStage } from "./SiteWorker.ts";
+import { forLiveStage, workerDeclaration } from "./SiteWorker.ts";
 import type { SiteEntry } from "./StaticSite.ts";
 
 const site = (extra: Partial<SiteEntry> = {}): SiteEntry => ({
@@ -100,5 +100,17 @@ describe("SiteWorker.forLiveStage", () => {
   it("fails, rather than declare no Worker, when the release was not unpacked", async () => {
     const result = await stage({ name: "shop", site: site() }, { backend: "cloudflare" });
     assert.equal(result._tag, "Failure");
+  });
+});
+
+describe("SiteWorker.workerDeclaration", () => {
+  it("pins a compatibility date, so an Alchemy default cannot move a live site", () => {
+    const declaration = workerDeclaration({
+      name: "shop-site",
+      host: "shop.example.com",
+      assets: { directory: "/work/site", notFoundHandling: "404-page" },
+    });
+    assert.equal(declaration.compatibility.date, "2026-11-17");
+    assert.deepEqual(declaration.routes, [{ pattern: "shop.example.com/*" }]);
   });
 });
