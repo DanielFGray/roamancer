@@ -61,7 +61,7 @@ export const publish = Effect.fn("IngressSiteJob.publish")(function* (release: S
   const work = yield* fs.makeTempDirectoryScoped();
   const tarFile = `${work}/site.tar`;
   const routeFile = `${work}/route.toml`;
-  yield* Exec.run("tar", ["-cf", tarFile, "-C", release.directory, "."]);
+  yield* packRelease(release.directory, tarFile);
   yield* fs.writeFileString(routeFile, release.route);
   const tarObject = `${nomadJob}.tar`;
   const routeObject = `${nomadJob}.toml`;
@@ -96,6 +96,18 @@ export const withdraw = Effect.fn("IngressSiteJob.withdraw")(function* (name: st
   const nomadJob = yield* jobName("remove", name);
   yield* run(nomadJob, removeJobSpec({ nomadJob, name }));
 });
+
+/**
+ * Archive a release folder for the write job. The folder is a private temporary directory
+ * (mode 0700), and tar records that mode on the archive's root entry. The ingress host's Nomad
+ * client unpacks the archive as the host's root, and the job's rootless container cannot read a
+ * root-owned 0700 folder, so every entry is stored readable by all, owned by uid 0.
+ */
+export const packRelease = (directory: string, tarFile: string) =>
+  Exec.run("tar", [
+    ...["--create", "--file", tarFile, "--owner=0", "--group=0", "--numeric-owner"],
+    ...["--mode=u+rwX,go+rX,go-w", "--directory", directory, "."],
+  ]);
 
 /** A job name no earlier run of the site used, because Nomad purges a job's allocations late. */
 const jobName = (action: "write" | "remove", name: string) =>
