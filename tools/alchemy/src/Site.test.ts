@@ -47,4 +47,18 @@ describe("Site.nomadUiUrl", () => {
       rmSync(folder, { recursive: true, force: true });
     }
   });
+
+  it("refuses a cluster.nomadUiUrl with no scheme, naming the key", async () => {
+    const folder = site(
+      '[cluster]\nserver = "control"\nlanAddress = "10.0.0.2"\n' +
+        'nomadUiUrl = "control.example.ts.net:4646"\n',
+    );
+    try {
+      await assert.rejects(readNomadUiUrl(folder), {
+        message: /cluster\.nomadUiUrl.*http or https/,
+      });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
 });

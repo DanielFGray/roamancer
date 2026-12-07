@@ -8,6 +8,7 @@ import { inMemoryState } from "alchemy/State";
 import * as S from "effect/Schema";
 import { Nomad, NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
 import { Deployments } from "./Deployments.ts";
+import { OpsError } from "./Exec.ts";
 import { Store } from "./queue/Store.ts";
 import { Site } from "./Site.ts";
 import {
@@ -26,7 +27,7 @@ import {
   type ReconcileOutcome,
   type Snapshot,
 } from "./fleet/Snapshot.ts";
-import { unusedNomad } from "./testing/unused.ts";
+import { unused, unusedNomad } from "./testing/unused.ts";
 import { viewUrl } from "./OpenObserveDashboard.ts";
 import type { Job } from "./queue/Schema.ts";
 
@@ -77,14 +78,42 @@ describe("snapshot", () => {
     job: () => Effect.succeed(Option.none()),
     nodes: () => Effect.succeed([]),
   });
-  const deployments = { newest: () => Effect.succeed([]) } as unknown as Context.Service.Shape<
-    typeof Deployments
-  >;
-  const store = {
+  const deployments = Deployments.of({
+    list: unused("Deployments", "list"),
+    latest: unused("Deployments", "latest"),
+    newest: () => Effect.succeed([]),
+    get: unused("Deployments", "get"),
+    checkOrigin: unused("Deployments", "checkOrigin"),
+    forget: unused("Deployments", "forget"),
+    record: unused("Deployments", "record"),
+  });
+  const store = Store.of({
+    recordImage: unused("Store", "recordImage"),
+    findImage: unused("Store", "findImage"),
+    enqueueRegistered: unused("Store", "enqueueRegistered"),
+    forgetUntriedReconciles: unused("Store", "forgetUntriedReconciles"),
+    get: unused("Store", "get"),
+    getOption: unused("Store", "getOption"),
+    load: unused("Store", "load"),
+    reserveNext: unused("Store", "reserveNext"),
+    claim: unused("Store", "claim"),
+    finish: unused("Store", "finish"),
+    abandon: unused("Store", "abandon"),
+    interrupt: unused("Store", "interrupt"),
+    cancel: unused("Store", "cancel"),
+    recoverInterrupted: unused("Store", "recoverInterrupted"),
     list: () => Effect.succeed([]),
+    recordSignoff: unused("Store", "recordSignoff"),
+    listSignoffs: unused("Store", "listSignoffs"),
+    getReconcile: unused("Store", "getReconcile"),
     listReconciles: () => Effect.succeed([]),
+    saveReconcile: unused("Store", "saveReconcile"),
+    getMirror: unused("Store", "getMirror"),
     listMirrors: () => Effect.succeed([]),
-  } as unknown as Context.Service.Shape<typeof Store>;
+    saveMirror: unused("Store", "saveMirror"),
+    removeMirror: unused("Store", "removeMirror"),
+    finishedSince: unused("Store", "finishedSince"),
+  });
   const site = {
     folder: Effect.succeed("/site"),
     host: Effect.succeed("control"),
@@ -92,7 +121,7 @@ describe("snapshot", () => {
     nomadUiUrl: Effect.succeed(base),
   } satisfies Context.Service.Shape<typeof Site>;
 
-  const read = () =>
+  const read = (withSite: Context.Service.Shape<typeof Site> = site) =>
     Effect.runPromise(
       snapshot().pipe(
         Effect.provide(
@@ -100,7 +129,7 @@ describe("snapshot", () => {
             Layer.succeed(Nomad, nomad),
             Layer.succeed(Deployments, deployments),
             Layer.succeed(Store, store),
-            Layer.succeed(Site, site),
+            Layer.succeed(Site, withSite),
             inMemoryState(),
           ),
         ),
@@ -122,6 +151,23 @@ describe("snapshot", () => {
     assert.ok(!("allocations" in shown));
     assert.ok(!("blockedBy" in shown));
     assert.doesNotMatch(render(taken), /waiting:/);
+  });
+
+  it("reports a Nomad UI base it cannot use on the Jobs section only", async () => {
+    const taken = await read({
+      ...site,
+      nomadUiUrl: Effect.fail(
+        new OpsError({
+          message: "site.toml cluster.nomadUiUrl must be an absolute http or https URL",
+        }),
+      ),
+    });
+    assert.equal(taken.jobs._tag, "Unavailable");
+    if (taken.jobs._tag === "Unavailable") {
+      assert.match(taken.jobs.reason, /cluster\.nomadUiUrl/);
+    }
+    assert.equal(taken.nodes._tag, "Available");
+    assert.equal(taken.endpoints._tag, "Available");
   });
 });
 

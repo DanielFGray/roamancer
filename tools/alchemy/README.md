@@ -51,7 +51,7 @@ ops secret list                            # in an app repository: each referenc
 ops secret check                           # fails when a referenced key is unset
 ops secret set github_client_secret        # with the login token; prompts for the value, or reads it piped on stdin
 ops secret list platform/observability     # a platform cartridge, from tools/alchemy
-ops dash                                   # the fleet service's snapshot: each job's health and counts; nodes; apps; runner jobs; addresses; job links (allocation and task detail is in Nomad's UI)
+ops dash                                   # the fleet service's snapshot: each job's health and counts; nodes; apps; runner jobs; addresses (allocation and task detail is in Nomad's UI)
 ops place-queued                           # ask Nomad to place jobs with queued allocations again; `ops rebuild` runs it last
 ops status giglist                         # each job of the stage's Alchemy state, with its newest allocations
 ops db query giglist --file count.sql      # one SQL statement as the database owner, read-only, then rolled back; rows print as JSON lines and stay in the host job journal

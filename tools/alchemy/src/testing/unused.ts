@@ -14,7 +14,7 @@ import { Registry } from "../Registry.ts";
 import { OpenBao } from "../OpenBao.ts";
 import { OperationJournal } from "../OperationJournal.ts";
 
-const unused =
+export const unused =
   (service: string, name: string) =>
   (..._args: ReadonlyArray<unknown>) =>
     Effect.die(`${service}.${name} is not part of this test`);

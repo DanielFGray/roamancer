@@ -73,14 +73,24 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       return (yield* siteFile).cluster.server;
     });
 
-    /** The base address of Nomad's UI, where each fleet job links; fails when unset. */
+    /** The base address of Nomad's UI, where each fleet job links; fails when unset or malformed. */
     const nomadUiUrl = Effect.gen(function* () {
       const { nomadUiUrl } = (yield* siteFile).cluster;
+      const malformed = () =>
+        new OpsError({
+          message: `site.toml cluster.nomadUiUrl must be an absolute http or https URL, got '${nomadUiUrl}'`,
+        });
       if (nomadUiUrl === undefined) {
         return yield* new OpsError({
           message:
             "site.toml must set cluster.nomadUiUrl to the address where the Nomad UI opens, for the fleet page's job links",
         });
+      }
+      const url = yield* Effect.try({ try: () => new URL(nomadUiUrl), catch: malformed });
+      // A value such as "control.example.ts.net:4646" parses as a URL with that scheme, so
+      // the protocol check is what refuses it.
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        return yield* malformed();
       }
       return nomadUiUrl;
     });
