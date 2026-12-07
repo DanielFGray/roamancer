@@ -33,22 +33,19 @@ import {
 import { DashboardDocument, OpenObserveDashboardProps } from "./OpenObserveDashboard.ts";
 import { IngestStream, type OpenObserveIngestProps } from "./OpenObserveIngest.ts";
 import { ExtensionName, postgresRoles, PostgresDatabaseProps } from "./PostgresDatabase.ts";
-import { type DerivedInstance, isDerivedInstance } from "./DerivedInstance.ts";
+import { appIdentifier, isDerivedInstance } from "./DerivedInstance.ts";
+import { appOf } from "./StageName.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import { GarageBucketProps } from "./GarageBucket.ts";
 import { generatedSecretPath, GeneratedSecretProps } from "./GeneratedSecret.ts";
 import { Deployments } from "./Deployments.ts";
 import {
+  AppName,
   credentialRole,
   isPlatformStage,
   platformStagePrefix,
   serverAdminPath,
 } from "./Workload.ts";
-
-export const AppName = S.String.check(
-  S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
-  S.makeFilter((value) => (value === "default" ? 'must not be "default"' : undefined)),
-);
 
 export const DatabaseName = S.String.check(S.isPattern(/^[a-z][a-z0-9_]{0,39}$/));
 
@@ -348,7 +345,7 @@ const generatedSecretIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
     ...job.secrets,
     ...(job.migrate?.secrets ?? []),
   ]);
-  const path = generatedSecretPath(liveName(cartridge.name));
+  const path = generatedSecretPath(appOf(cartridge.name));
   const sizes = generatedKeys(cartridge).flatMap(({ key }) => {
     const found = new Set(
       references.flatMap((secret) =>
@@ -379,25 +376,6 @@ const generatedKeys = (cartridge: Pick<Cartridge, "servers" | "services">) => {
 };
 
 /**
- * The suffix every derived name of a staged instance carries, its cartridge name included.
- * namespaceIssues keeps the segment out of app names, so a name with it is always a copy.
- */
-export const stagedSuffix = "-staged";
-
-/** The base cartridge name of a stage, none when the stage is not `<name>-staged`. */
-export const baseName = (stage: string): Option.Option<string> =>
-  stage.endsWith(stagedSuffix)
-    ? Option.filter(Option.some(stage.slice(0, -stagedSuffix.length)), (base) => base.length > 0)
-    : Option.none();
-
-/**
- * The app a cartridge or stage is an instance of: its own name, or for a staged copy the live
- * app's. A staged copy reads the live app's secrets, generated ones included, because it runs
- * on a copy of the live database, whose stored data those secrets signed or encrypted.
- */
-export const liveName = (name: string) => Option.getOrElse(baseName(name), () => name);
-
-/**
  * A cartridge that comes from an app's own repository. Every identity it declares that
  * grants access (Nomad job; database and its roles; KV path; host volume) must lie in the
  * app's namespace, so the `name` alone decides what the app can reach and one app's
@@ -420,8 +398,9 @@ const within = (value: string, prefix: string, separator: string) =>
 /**
  * Why `app` may not own these databases: each must lie in the app's namespace, and neither
  * the app name nor a database may carry a derived instance's segment, which would let one
- * live identity take the name of another app's staged or dev copy. `ops dev db` checks a
- * request with this on the control host, where it holds no whole cartridge.
+ * live identity take the name of another app's staged or dev copy. A database may not hold
+ * `__` either, which a branch stage's databases carry (StageName.ts `database`). `ops dev db`
+ * checks a request with this on the control host, where it holds no whole cartridge.
  */
 export const postgresNamespaceIssues = (
   app: string,
@@ -447,11 +426,17 @@ export const postgresNamespaceIssues = (
         (database) =>
           `Database '${database}' must not contain the segment 'dev' or 'staged': those name derived instances`,
       ),
+    ...databases
+      .filter((database) => database.includes("__"))
+      .map(
+        (database) =>
+          `Database '${database}' must not contain '__': it names a branch stage's database`,
+      ),
   ];
 };
 
 const namespaceIssues = (cartridge: Cartridge): ReadonlyArray<string> => {
-  const app = liveName(cartridge.name);
+  const app = appOf(cartridge.name);
   const jobs = declaredJobs(cartridge).map(({ job }) => job);
   const kvPaths = jobs.flatMap((job) =>
     [...job.secrets, ...(job.migrate?.secrets ?? [])].flatMap((secret) =>
@@ -532,20 +517,6 @@ export type SiteServing = Extract<ExpandedResource, { _tag: "SiteWorker" | "Ingr
 export const postgresLoginRole = (database: string, login: "api" | "migration") =>
   login === "api" ? `alchemy_${database}_api` : `alchemy_${database}_migration`;
 
-// PostgreSQL and Valkey identifiers allow "_" but not "-", so derived database and ACL user names use this form.
-export const appIdentifier = (name: string) => name.replace(/-/g, "_");
-
-/**
- * A derived instance's name for one of the app's databases: the app identifier it starts
- * with gains the instance segment, so for giglist `giglist` becomes `giglist_dev` and
- * `giglist_reports` becomes `giglist_dev_reports`. AppCartridge requires every database to
- * start with the app identifier, so the prefix is always there.
- */
-export const instanceDatabaseName = (app: string, instance: DerivedInstance, database: string) => {
-  const live = appIdentifier(app);
-  return `${live}_${instance}${database.slice(live.length)}`;
-};
-
 const mapSecret = (
   cartridge: Cartridge,
   secret: CartridgeSecretReference,
@@ -570,7 +541,7 @@ const mapSecret = (
   }
   if (secret._tag === "GeneratedSecret") {
     const { _tag, key, env } = secret;
-    return { _tag, path: generatedSecretPath(liveName(cartridge.name)), key, env };
+    return { _tag, path: generatedSecretPath(appOf(cartridge.name)), key, env };
   }
   // ValkeyCredentials
   const appUnderscore = appIdentifier(cartridge.name);
@@ -617,7 +588,7 @@ const toRenderedJob = (
         };
   const rendered: ExpandedJob = {
     name: job.name,
-    workload: { app: liveName(cartridge.name), stage: cartridge.name },
+    workload: { app: appOf(cartridge.name), stage: cartridge.name },
     image: job.image,
     hostPort: job.hostPort,
     containerPort: job.containerPort,
@@ -727,7 +698,7 @@ export const expand = (
         ];
 
   const keys = generatedKeys(cartridge);
-  const app = liveName(cartridge.name);
+  const app = appOf(cartridge.name);
   const generatedResource: ReadonlyArray<ExpandedResource> =
     keys.length === 0
       ? []

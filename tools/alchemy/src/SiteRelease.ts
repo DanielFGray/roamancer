@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import { Registry } from "./Registry.ts";
 import type { SiteEntry } from "./StaticSite.ts";
+import type { StagedCopy } from "./StageName.ts";
 
 /**
  * The setting in which the runner sends the unpacked release's folder to the Alchemy child. The
@@ -41,12 +42,12 @@ export const releaseOf = (site: SiteEntry) =>
  */
 export const unpackRelease = Effect.fn("SiteRelease.unpack")(function* (
   cartridge: { readonly name: string; readonly site?: SiteEntry },
-  stage: { readonly staged: boolean },
+  copy: Option.Option<StagedCopy>,
 ) {
   if (cartridge.site === undefined) return Option.none<string>();
   const release = releaseOf(cartridge.site);
   if (Option.isNone(release)) {
-    if (stage.staged) return Option.none<string>();
+    if (Option.isSome(copy)) return Option.none<string>();
     return yield* Effect.fail(
       new Config.ConfigError(
         new ConfigProvider.SourceError({

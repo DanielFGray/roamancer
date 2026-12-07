@@ -5,7 +5,8 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { NodeFileSystem } from "@effect/platform-node";
 import { fileURLToPath } from "node:url";
-import { AppCartridge, Cartridge, baseName, decodeFile, expand } from "./Cartridge.ts";
+import { AppCartridge, Cartridge, decodeFile, expand } from "./Cartridge.ts";
+import { branch, develop, type StagedCopy } from "./StageName.ts";
 import { ImagesNotShared, NoCandidateImage, WritableStorage, staged } from "./StagedCartridge.ts";
 import { routeTags, tailnetPath } from "./Job.ts";
 
@@ -18,11 +19,21 @@ const load = (relative: string) =>
     ),
   );
 
-const stage = (cartridge: Cartridge, released = true) =>
-  Effect.runPromise(staged(cartridge, Option.some(candidate), { released }));
+const stage = (cartridge: Cartridge, released = true, copy?: StagedCopy) =>
+  Effect.runPromise(
+    staged(cartridge, copy ?? Option.getOrThrow(develop(cartridge.name)), Option.some(candidate), {
+      released,
+    }),
+  );
 
 const refusal = (cartridge: Cartridge) =>
-  Effect.runPromise(Effect.flip(staged(cartridge, Option.some(candidate), { released: true })));
+  Effect.runPromise(
+    Effect.flip(
+      staged(cartridge, Option.getOrThrow(develop(cartridge.name)), Option.some(candidate), {
+        released: true,
+      }),
+    ),
+  );
 
 const serviceNames = (cartridge: Cartridge) => cartridge.services.map((service) => service.name);
 
@@ -461,7 +472,9 @@ describe("staged cartridge", () => {
       },
     });
 
-    const copy = await Effect.runPromise(staged(siteOnly, Option.none(), { released: false }));
+    const copy = await Effect.runPromise(
+      staged(siteOnly, Option.getOrThrow(develop("shop")), Option.none(), { released: false }),
+    );
 
     assert.equal(copy.name, "shop-staged");
     assert.deepEqual(copy.services, []);
@@ -471,7 +484,9 @@ describe("staged cartridge", () => {
   it("refuses a cartridge with services when no candidate image is named", async () => {
     const live = await load("../examples/apps/giglist/cartridge.json");
     const error = await Effect.runPromise(
-      Effect.flip(staged(live, Option.none(), { released: true })),
+      Effect.flip(
+        staged(live, Option.getOrThrow(develop(live.name)), Option.none(), { released: true }),
+      ),
     );
     assert.ok(error instanceof NoCandidateImage);
   });
@@ -551,10 +566,33 @@ describe("staged cartridge", () => {
     });
   });
 
-  it("reads a stage name back to its base cartridge", () => {
-    assert.deepEqual(baseName("giglist-staged"), Option.some("giglist"));
-    assert.deepEqual(baseName("giglist"), Option.none());
-    assert.deepEqual(baseName("-staged"), Option.none());
-    assert.deepEqual(baseName("staged"), Option.none());
+  it("derives a branch stage's job, database, route and tailnet names from its own name", async () => {
+    const live = await load("../examples/apps/giglist/cartridge.json");
+    const copy = await stage(live, true, branch("giglist", "feat/rocks").pipe(Option.getOrThrow));
+
+    assert.equal(copy.name, "giglist--feat-rocks");
+    assert.deepEqual(serviceNames(copy), ["giglist-api--feat-rocks", "giglist-worker--feat-rocks"]);
+    assert.deepEqual(
+      copy.postgres.map((entry) => entry.database),
+      ["giglist__feat_rocks"],
+    );
+    assert.deepEqual(
+      copy.services.flatMap((service) => service.routes),
+      [{ access: "tailnet" }],
+    );
+
+    const resources = expand(copy);
+    const serve = resources.find((resource) => resource._tag === "TailscaleServe");
+    assert.ok(serve);
+    assert.equal(serve.serviceName, "giglist-api--feat-rocks");
+    const job = resources.find(
+      (resource) => resource._tag === "NomadService" && resource.service.name === serve.serviceName,
+    );
+    assert.ok(job && job._tag === "NomadService");
+    assert.ok(
+      routeTags({ ...job.service, environment: [], secrets: [], migrate: undefined }).includes(
+        `traefik.http.routers.giglist-api--feat-rocks-tailnet.rule=PathPrefix(\`${tailnetPath(serve.serviceName)}\`)`,
+      ),
+    );
   });
 });

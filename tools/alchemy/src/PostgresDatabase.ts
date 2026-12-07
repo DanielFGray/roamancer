@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { objectRestoreList, roleRestoreList, remapRoles } from "./RestoreList.ts";
-import { namesInstance } from "./DerivedInstance.ts";
+import { isCopyDatabase } from "./StageName.ts";
 import { KvSecretReference } from "./Job.ts";
 import { Nomad } from "./Nomad.ts";
 import { OpenBao } from "./OpenBao.ts";
@@ -620,11 +620,11 @@ export const PostgresDatabaseProvider = () =>
             // Database data and roles outlive an Alchemy deployment, so deletion only
             // releases state ownership. A staged copy's database is the exception: the copy
             // is disposable by design (docs/design/continuous-deployment.md), so deleting it
-            // drops the database and its own roles. The name decides, not a record of how the
-            // database was made: a staged database made before the app's first release, or
-            // adopted from a restore, must drop too, and no live database can hold the
-            // `staged` segment.
-            namesInstance("staged", olds.name)
+            // drops the database and its own roles. The name decides (StageName.ts), not a
+            // record of how the database was made: a staged database made before the app's
+            // first release, or adopted from a restore, must drop too, and no live database
+            // can hold a staged copy's marker.
+            isCopyDatabase(olds.name)
               ? Effect.scoped(
                   Effect.gen(function* () {
                     const { adminLayer } = yield* adminConnection({ props: olds, openBao, nomad });

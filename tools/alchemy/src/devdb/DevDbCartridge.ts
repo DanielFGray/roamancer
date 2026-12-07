@@ -7,7 +7,8 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as S from "effect/Schema";
-import { AppName, PostgresEntry, postgresNamespaceIssues, ValkeyEntry } from "../Cartridge.ts";
+import { PostgresEntry, postgresNamespaceIssues, ValkeyEntry } from "../Cartridge.ts";
+import { AppName } from "../Workload.ts";
 import { OpsError } from "../Exec.ts";
 import {
   CartridgeEnvironmentEntry,

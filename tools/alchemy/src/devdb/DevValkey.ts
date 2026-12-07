@@ -2,7 +2,8 @@
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import { appIdentifier, type ValkeyEntry, valkeyAccess } from "../Cartridge.ts";
+import { type ValkeyEntry, valkeyAccess } from "../Cartridge.ts";
+import { appIdentifier } from "../DerivedInstance.ts";
 import * as Exec from "../Exec.ts";
 import { OpsError } from "../Exec.ts";
 import { valkeyRules } from "../ValkeyAccess.ts";

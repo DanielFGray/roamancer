@@ -3,13 +3,14 @@
  * the app's repository. A release is a signed-off push to the app's repository on the control
  * host (Reconcile.ts), never a command here.
  */
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Builder } from "./Builder.ts";
 import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output } from "./Exec.ts";
 import * as Git from "./Git.ts";
 import { deployStage, destroyStage } from "./Jobs.ts";
+import * as Stage from "./StageName.ts";
 import { repositoriesOf } from "./ReleaseImage.ts";
 import { defaultBuildMemoryMB } from "./BuildLimits.ts";
 
@@ -38,7 +39,10 @@ const stage = Command.make(
       });
     }
     const pinned = yield* (yield* Builder).findOrBuild(archive, image.image, image.memoryMaxMB);
-    const stageName = `${image.name}-staged`;
+    const stageName = yield* Option.match(Stage.develop(image.name), {
+      onNone: () => Effect.fail(new OpsError({ message: `'${image.name}' is not an app name` })),
+      onSome: (copy) => Effect.succeed(Stage.name(copy)),
+    });
     const cartridge = yield* (yield* FileSystem.FileSystem).readFileString(cartridgePath(tree));
     // A staged deploy is not a release, so the host records nothing. Its revision still
     // reaches the tasks as GIT_COMMIT.
@@ -51,8 +55,12 @@ const discard = Command.make(
   "discard",
   { name: Argument.String("name").pipe(Argument.withDescription("The app's name")), yes },
   Effect.fn(function* ({ name, yes }) {
-    yield* destroyStage(`${name}-staged`, yes);
-    yield* Console.log(`Discarded ${name}-staged`);
+    const stageName = yield* Option.match(Stage.develop(name), {
+      onNone: () => Effect.fail(new OpsError({ message: `'${name}' is not an app name` })),
+      onSome: (copy) => Effect.succeed(Stage.name(copy)),
+    });
+    yield* destroyStage(stageName, yes);
+    yield* Console.log(`Discarded ${stageName}`);
   }),
 ).pipe(Command.withDescription("Destroy a staged instance"));
 

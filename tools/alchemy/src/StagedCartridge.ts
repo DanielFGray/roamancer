@@ -2,19 +2,21 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import { type Cartridge, instanceDatabaseName, stagedSuffix } from "./Cartridge.ts";
+import type { Cartridge } from "./Cartridge.ts";
 import {
   type CartridgeEnvironmentEntry,
   type CartridgeJob,
   type CartridgeSecretReference,
   Route,
 } from "./Job.ts";
+import { database, derive, name, type StagedCopy } from "./StageName.ts";
 
 /**
  * A staged instance is a second copy of a cartridge, deployed beside the live one.
  * `alchemy plan|deploy|destroy --stage <app>-staged` runs the same services on the
  * candidate image under suffixed names, with tailnet-only routes, so it names, writes and
- * routes nothing the live instance owns.
+ * routes nothing the live instance owns. A branch stage (`<app>--<slug>`, StageName.ts) derives
+ * the same names from its own copy value.
  */
 
 const stagedTailnetRoute: Route = { access: "tailnet" };
@@ -81,6 +83,7 @@ export class WritableStorage extends S.TaggedError<WritableStorage>()("WritableS
  */
 export const staged = (
   cartridge: Cartridge,
+  copy: StagedCopy,
   image: Option.Option<string>,
   live: { readonly released: boolean },
 ): Effect.Effect<Cartridge, ImagesNotShared | NoCandidateImage | WritableStorage> =>
@@ -102,18 +105,19 @@ export const staged = (
     const derived: DerivedNames = {
       ownServices: new Set(jobs.map((job) => job.name)),
       databases: databaseNames(cartridge),
-      database: (database) => instanceDatabaseName(cartridge.name, "staged", database),
+      derive: (liveName) => derive(copy, liveName),
+      database: (liveDatabase) => database(copy, liveDatabase),
       liveHosts: new Map(
         jobs.flatMap((job) =>
           job.routes.flatMap((route) =>
-            route.access === "public" ? [[route.host, `${job.name}${stagedSuffix}`] as const] : [],
+            route.access === "public" ? [[route.host, derive(copy, job.name)] as const] : [],
           ),
         ),
       ),
     };
     return {
       ...cartridge,
-      name: `${cartridge.name}${stagedSuffix}`,
+      name: name(copy),
       services: cartridge.services.map((service) =>
         stagedJob({ ...service, image: Option.getOrElse(image, () => service.image) }, derived),
       ),
@@ -143,12 +147,13 @@ export const staged = (
 
 /**
  * The names one job derives from the live cartridge: which services are its own to
- * retarget, which values name a database, and how a database name stages.
+ * retarget, which values name a database, and how a live name and a database stage.
  */
 type DerivedNames = {
   readonly ownServices: ReadonlySet<string>;
   readonly databases: ReadonlySet<string>;
-  readonly database: (database: string) => string;
+  readonly derive: (liveName: string) => string;
+  readonly database: (liveDatabase: string) => string;
   readonly liveHosts: ReadonlyMap<string, string>;
 };
 
@@ -213,7 +218,7 @@ const stagedEnvironment = (entry: CartridgeEnvironmentEntry, derived: DerivedNam
   if ("valkey" in entry) return entry;
   if ("route" in entry) {
     return derived.ownServices.has(entry.route)
-      ? { ...entry, route: `${entry.route}${stagedSuffix}` }
+      ? { ...entry, route: derived.derive(entry.route) }
       : entry;
   }
   // A root URL names a live route host; the copy serves it at the staged host instead.
@@ -235,14 +240,14 @@ const stagedEnvironment = (entry: CartridgeEnvironmentEntry, derived: DerivedNam
 const stagedJob = (job: CartridgeJob, derived: DerivedNames): CartridgeJob => {
   const named = {
     ...job,
-    name: `${job.name}${stagedSuffix}`,
+    name: derived.derive(job.name),
     routes: job.routes.some((route) => route.access === "public")
       ? [stagedTailnetRoute]
       : job.routes,
     environment: job.environment.map((entry) => stagedEnvironment(entry, derived)),
     connections: job.connections.map((connection) =>
       derived.ownServices.has(connection.service)
-        ? { ...connection, service: `${connection.service}${stagedSuffix}` }
+        ? { ...connection, service: derived.derive(connection.service) }
         : connection,
     ),
     secrets: job.secrets.map((secret) => stagedSecret(secret, derived)),

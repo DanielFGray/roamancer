@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as S from "effect/Schema";
 import * as nodePath from "node:path";
-import { AppName } from "./Cartridge.ts";
+import { AppName } from "./Workload.ts";
 import { siteFolder } from "./Site.ts";
 
 export const SiteBackend = S.Literals(["cloudflare", "ingress"]);
