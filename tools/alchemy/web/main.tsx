@@ -280,16 +280,20 @@ const JobRow = (props: {
             .filter((endpoint) => endpoint.job === props.job.name)
             .map((endpoint) => endpoint.url)}
         />
-        <a
-          class="chip"
-          href={props.job.nomadUiUrl}
-          target="_blank"
-          rel="noreferrer"
-          title={`Open ${props.job.name} in Nomad`}
-        >
-          nomad
-          <ExternalIcon />
-        </a>
+        <Show when={props.job.nomadUiUrl}>
+          {(url) => (
+            <a
+              class="chip"
+              href={url()}
+              target="_blank"
+              rel="noreferrer"
+              title={`Open ${props.job.name} in Nomad`}
+            >
+              nomad
+              <ExternalIcon />
+            </a>
+          )}
+        </Show>
         <Show when={jobDashboardUrl(props.dashboards, props.job.name)}>
           {(url) => (
             <a class="chip" href={url()} target="_blank" rel="noreferrer" title="OpenObserve">

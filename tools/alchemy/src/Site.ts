@@ -1,6 +1,7 @@
 /**
- * The site folder that OPS_SITE names and the settings that `ops` and the runner read from
- * its site.toml. The NixOS flakes read the full file when Nix builds a host.
+ * The installation's facts, as `ops` needs them: the site folder that OPS_SITE names and the
+ * control host in its site.toml. The nixos flakes read the whole file when Nix builds a host;
+ * this reads only what the workstation commands use.
  */
 import * as nodePath from "node:path";
 import { Config, Context, Effect, FileSystem, Layer, Option, Path, Schema as S } from "effect";
@@ -21,10 +22,6 @@ const SiteFile = S.Struct({
   cluster: S.Struct({
     server: S.String,
     lanAddress: S.String,
-    // Where a browser on the tailnet opens Nomad's UI; nomad-tailnet-serve publishes
-    // Nomad's loopback HTTP listener there (nixos/modules/alchemy-runner.nix). The fleet
-    // page links each job to <nomadUiUrl>/ui/jobs/<job>. Only the fleet service reads it.
-    nomadUiUrl: S.optionalKey(S.String),
     // Only `ops image` and a signoff of a cartridge with a site read the registry, so other
     // commands work without these.
     registryName: S.optionalKey(S.String),
@@ -72,28 +69,6 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       return (yield* siteFile).cluster.server;
     });
 
-    /** The base address of Nomad's UI, where each fleet job links; fails when unset or malformed. */
-    const nomadUiUrl = Effect.gen(function* () {
-      const { nomadUiUrl } = (yield* siteFile).cluster;
-      const malformed = () =>
-        new OpsError({
-          message: `site.toml cluster.nomadUiUrl must be an absolute http or https URL, got '${nomadUiUrl}'`,
-        });
-      if (nomadUiUrl === undefined) {
-        return yield* new OpsError({
-          message:
-            "site.toml must set cluster.nomadUiUrl to the address where the Nomad UI opens, for the fleet page's job links",
-        });
-      }
-      const url = yield* Effect.try({ try: () => new URL(nomadUiUrl), catch: malformed });
-      // A value such as "control.example.ts.net:4646" parses as a URL with that scheme, so
-      // the protocol check is what refuses it.
-      if (url.protocol !== "http:" && url.protocol !== "https:") {
-        return yield* malformed();
-      }
-      return nomadUiUrl;
-    });
-
     /** The cluster image registry, as `name:port`, which every machine reaches by that name. */
     const registry = Effect.gen(function* () {
       const { registryName, registryPort } = (yield* siteFile).cluster;
@@ -105,7 +80,7 @@ export class Site extends Context.Service<Site>()("ops/Site", {
       return `${registryName}:${registryPort}`;
     });
 
-    return { folder, host, registry, nomadUiUrl };
+    return { folder, host, registry };
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make);

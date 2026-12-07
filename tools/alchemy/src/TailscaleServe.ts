@@ -89,6 +89,12 @@ export const routeUrl = (status: TailscaleStatus, job: string) =>
   `https://${job}.${status.Self.DNSName.replace(/\.$/, "").split(".").slice(1).join(".")}`;
 
 /**
+ * The host's own status, as `tailscale status --json` answers it. Its Self.DNSName is the
+ * host's MagicDNS name, which the fleet service derives Nomad's UI base from.
+ */
+export const selfStatus = () => decodeCommand(TailscaleStatus, ["status", "--json"]);
+
+/**
  * A route made before Services leased an HTTPS port of the host's own name and recorded it in
  * its output. That port still carries the shared-name cookies, so the route's next reconcile or
  * delete turns it off. Outputs written since record no port.

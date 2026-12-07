@@ -27,8 +27,9 @@ export const JobStatus = S.Struct({
   // is degraded while any is listed.
   dependencies: S.Array(S.Struct({ service: S.String, health: Health })),
   // The job's own page in Nomad's UI: its allocations, tasks, restarts and events. The
-  // page's job row links it, and the base address comes from the site folder.
-  nomadUiUrl: S.String,
+  // page's job row links it; the base is the control host's own MagicDNS name. Null when that
+  // cannot be read, so a missing link never hides the job's health.
+  nomadUiUrl: S.NullOr(S.String),
 });
 export type JobStatus = typeof JobStatus.Type;
 

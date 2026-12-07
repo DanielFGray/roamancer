@@ -37,7 +37,6 @@ import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import { Forge } from "./Forge.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
-import { Site } from "./Site.ts";
 import { layer as storeLayer } from "./queue/Store.ts";
 import * as QueueUnits from "./queue/Units.ts";
 
@@ -94,7 +93,7 @@ const fleetServe = Command.make(
           queueStoreLayer(QueuePaths.production.database),
           // The working directory's .alchemy/state, which the runner's deploys write.
           Alchemy.localState(),
-        ).pipe(Layer.provideMerge(Site.layer), Layer.provideMerge(BunServices.layer)),
+        ).pipe(Layer.provideMerge(BunServices.layer)),
       ),
     );
   }),

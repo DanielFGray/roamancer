@@ -13,7 +13,6 @@ import * as S from "effect/Schema";
 import { State } from "alchemy/State";
 import * as DeployedStages from "./DeployedStages.ts";
 import { type Deployment, Deployments } from "./Deployments.ts";
-import type { OpsError } from "./Exec.ts";
 import { Nomad, type NomadError } from "./Nomad.ts";
 import type { JobListItem, JobSnapshot, Node, NodeStats, PlacedAllocation } from "./Nomad.ts";
 import type {
@@ -29,9 +28,22 @@ import type {
 import { nomadJobUrl } from "./fleet/Snapshot.ts";
 import type { Job } from "./queue/Schema.ts";
 import { type Mirror, type Reconcile, Store } from "./queue/Store.ts";
-import { Site } from "./Site.ts";
+import { selfStatus } from "./TailscaleServe.ts";
 
 const runnerJobs = 20;
+
+// Nomad's UI and API are published on the tailnet as HTTPS on the host's own MagicDNS name,
+// the same number as Nomad's loopback port (`nomad-tailnet-serve` in
+// nixos/modules/alchemy-runner.nix).
+const nomadUiPort = 4646;
+
+// The base of Nomad's UI on the tailnet, or none when the host's `tailscale status` cannot be
+// read. Each job links to its page under this base; the link is decoration, so a failed read
+// leaves the job's health, counts and checks intact.
+const nomadUiUrl = selfStatus().pipe(
+  Effect.map((status) => `https://${status.Self.DNSName.replace(/\.$/, "")}:${nomadUiPort}`),
+  Effect.option,
+);
 
 export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const nomad = yield* Nomad;
@@ -40,12 +52,11 @@ export const snapshot = Effect.fn("FleetStatus.snapshot")(function* () {
   const deployments = yield* Deployments;
   const store = yield* Store;
   const state = yield* yield* State;
-  const site = yield* Site;
   // Both sections read the stages: where jobs answer, and where dashboards open.
   const stages = yield* Effect.cached(DeployedStages.readStages(state));
   const [read, nodes, apps, runner, reconciles, mirrors, dashboards, endpoints] = yield* Effect.all(
     [
-      available(readJobs(nomad, allocations, site.nomadUiUrl)),
+      available(readJobs(nomad, allocations)),
       available(readNodes(nomad, allocations)),
       available(deployments.newest().pipe(Effect.flatMap(Effect.forEach(appRelease)))),
       available(store.list({ limit: runnerJobs }).pipe(Effect.map(Arr.map(runnerJob)))),
@@ -201,7 +212,7 @@ const appRelease = (deployment: Deployment) =>
     })),
   );
 
-const available = <A, E>(read: Effect.Effect<ReadonlyArray<A>, E>) =>
+const available = <A, E, R>(read: Effect.Effect<ReadonlyArray<A>, E, R>) =>
   read.pipe(
     Effect.map((items) => ({ _tag: "Available" as const, items })),
     Effect.catch((error) =>
@@ -217,7 +228,6 @@ type Allocations = Effect.Effect<ReadonlyArray<PlacedAllocation>, NomadError>;
 const readJobs = Effect.fn("FleetStatus.readJobs")(function* (
   nomad: typeof Nomad.Service,
   allocations: Allocations,
-  nomadUiUrl: Effect.Effect<string, OpsError>,
 ) {
   const jobs = Arr.sort(
     yield* nomad.jobs(),
@@ -225,16 +235,18 @@ const readJobs = Effect.fn("FleetStatus.readJobs")(function* (
   );
   const placed = yield* allocations;
   const uiBase = yield* nomadUiUrl;
-  return yield* Effect.forEach(jobs, (job) => readJob(nomad, job, placed, uiBase), {
-    concurrency: 8,
-  });
+  return yield* Effect.forEach(
+    jobs,
+    (job) => readJob(nomad, job, placed, Option.getOrNull(uiBase)),
+    { concurrency: 8 },
+  );
 });
 
 const readJob = Effect.fn("FleetStatus.readJob")(function* (
   nomad: typeof Nomad.Service,
   job: JobListItem,
   allocations: ReadonlyArray<PlacedAllocation>,
-  nomadUiUrl: string,
+  nomadUiUrl: string | null,
 ) {
   const running = allocations.filter(
     (allocation) => allocation.JobID === job.ID && allocation.ClientStatus === "running",
@@ -264,7 +276,7 @@ const readJob = Effect.fn("FleetStatus.readJob")(function* (
     ...counts,
     checks,
     dependencies: [],
-    nomadUiUrl: nomadJobUrl(nomadUiUrl, job.ID),
+    nomadUiUrl: nomadUiUrl === null ? null : nomadJobUrl(nomadUiUrl, job.ID),
   } satisfies JobStatus;
 });
 
