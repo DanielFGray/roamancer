@@ -45,10 +45,18 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   yield* destroyStage(app, true);
   yield* destroyStage(name(copy), true);
   // Each recorded branch stage runs its own jobs and databases; the repository deletion stops
-  // its reconcile, so nothing else destroys them.
+  // its reconcile, so nothing else destroys them. The record goes first: a queued reconcile
+  // must not read it after the destroy and deploy the stage again.
   for (const stage of branchStages) {
-    yield* destroyStage(stage.stage, true);
     yield* remote.forgetBranchStage(stage.stage);
+    yield* destroyStage(stage.stage, true).pipe(
+      Effect.mapError(
+        (error) =>
+          new OpsError({
+            message: `${error.message}; ${stage.stage} is no longer recorded, so run \`ops destroy --stage ${stage.stage}\` if it still runs`,
+          }),
+      ),
+    );
   }
   yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));

@@ -345,13 +345,13 @@ describe("retireApp", () => {
         "delete-repository",
         "destroy",
         "destroy",
-        "destroy",
         "forget-branch-stage",
+        "destroy",
         "retire",
       ],
-      "the branch stages are read before the first change",
+      "the branch stages are read before the first change, and each record goes before its destroy",
     );
-    assert.deepEqual(inputs.map((input) => JSON.parse(input)).at(-2), {
+    assert.deepEqual(inputs.map((input) => JSON.parse(input)).at(-3), {
       operation: "forget-branch-stage",
       payload: { stage: "shop--feat-rocks" },
     });
@@ -574,9 +574,10 @@ describe("ops discard", () => {
     assert.deepEqual(
       inputs.map((input) => JSON.parse(input)),
       [
-        { operation: "destroy", payload: Stage.recorded("shop--feat-rocks") },
         { operation: "forget-branch-stage", payload: { stage: "shop--feat-rocks" } },
+        { operation: "destroy", payload: Stage.recorded("shop--feat-rocks") },
       ],
+      "the record goes before the destroy, so a queued reconcile cannot deploy the stage again",
     );
   });
 

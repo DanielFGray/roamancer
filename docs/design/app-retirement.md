@@ -16,7 +16,7 @@
 
 The data is emptied in step 2, before the NixOS commit, because the wipe job mounts the volume and so needs its host-volume declaration and ACL grant. Do the NixOS commit after step 2.
 
-A failure part-way is fixed and `run` repeated. The repository delete and the destroys repeat harmlessly, and the records go last. A run after a complete retirement ends with an error that the app has no record; nothing is left to do then.
+A failure part-way is fixed and `run` repeated. The repository delete and the destroys repeat harmlessly, and the deployment records go last. A branch stage's record goes before its destroy, so a failed destroy of one leaves it unrecorded: run `ops destroy --stage <stage>` for it, then `ops retire run` again. A run after a complete retirement ends with an error that the app has no record; nothing is left to do then.
 
 ## The `retire` job
 

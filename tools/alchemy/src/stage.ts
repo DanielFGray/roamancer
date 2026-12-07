@@ -7,11 +7,12 @@ import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Cartridge from "./Cartridge.ts";
 import { OpsError, output } from "./Exec.ts";
-import { destroyStage } from "./Jobs.ts";
+import { confirm } from "./Jobs.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
 import { Remote } from "./Remote.ts";
 import { record } from "./Signoff.ts";
 import * as Stage from "./StageName.ts";
+import { Destroy, recorded } from "./StageOperations.ts";
 
 const folder = Argument.String("folder").pipe(
   Argument.withDescription(
@@ -68,8 +69,22 @@ const discard = Command.make(
         ),
       onSome: Effect.succeed,
     });
-    yield* destroyStage(name, yes);
-    if (copy._tag === "Branch") yield* (yield* Remote).forgetBranchStage(name);
+    yield* confirm(`Destroy every resource of ${name}?`, yes);
+    const remote = yield* Remote;
+    // Forget the record before the destroy job: a queued reconcile must not read it after the
+    // destroy and deploy the stage again. A failed destroy then names the manual command.
+    if (copy._tag === "Branch") yield* remote.forgetBranchStage(name);
+    yield* remote.call(Destroy, recorded(name)).pipe(
+      Effect.mapError(
+        (error) =>
+          new OpsError({
+            message:
+              copy._tag === "Branch"
+                ? `${error.message}; ${name} is no longer recorded, so run \`ops destroy --stage ${name}\` if it still runs`
+                : error.message,
+          }),
+      ),
+    );
     yield* Console.log(`Discarded ${name}`);
   }),
 ).pipe(Command.withDescription("Destroy a staged copy, and forget a branch stage"));
