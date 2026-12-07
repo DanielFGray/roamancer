@@ -19,6 +19,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import {
   ConfigProvider,
   type Context,
+  Deferred,
   Effect,
   Fiber,
   FileSystem as FileSystemModule,
@@ -47,6 +48,7 @@ import { runJob } from "./Run.ts";
 import { handOffToken } from "../gate/HandOff.ts";
 import { layerRpcServer, recover, serve } from "./Serve.ts";
 import { tryStart } from "./Starter.ts";
+import { UnitsError } from "./Errors.ts";
 import { layer as storeLayer, Store } from "./Store.ts";
 import { operations } from "../operations.ts";
 import { Listing } from "../Operation.ts";
@@ -92,9 +94,12 @@ const queuePlan = (request: Stage.StageRequest) =>
 const fakeUnits = (options?: {
   readonly active?: Set<number>;
   readonly starts?: Array<number>;
+  /** Runs before each start; its failure is the start's failure. */
+  readonly beforeStart?: (id: number) => Effect.Effect<void, UnitsError>;
 }) => {
   const active = options?.active ?? new Set<number>();
   const starts = options?.starts ?? [];
+  const beforeStart = options?.beforeStart ?? (() => Effect.void);
   return {
     active,
     starts,
@@ -102,10 +107,14 @@ const fakeUnits = (options?: {
       Units,
       Units.of({
         start: (id: number) =>
-          Effect.sync(() => {
-            starts.push(id);
-            active.add(id);
-          }),
+          beforeStart(id).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                starts.push(id);
+                active.add(id);
+              }),
+            ),
+          ),
         isActive: (id: number) => Effect.succeed(active.has(id)),
       }),
     ),
@@ -368,6 +377,62 @@ describe("queue starter", () => {
           yield* store.claim(1, null);
           assert.deepEqual(yield* tryStart(), Option.none());
           assert.deepEqual(fake.starts, [1]);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("starts the unit of a job it reserved even when the caller hangs up meanwhile", async () => {
+    const { root, paths } = tempRoot();
+    const reserved = Effect.runSync(Deferred.make<void>());
+    const release = Effect.runSync(Deferred.make<void>());
+    const fake = fakeUnits({
+      beforeStart: () =>
+        Deferred.succeed(reserved, undefined).pipe(Effect.andThen(Deferred.await(release))),
+    });
+    try {
+      await withStore(
+        paths,
+        fake.layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          yield* queuePlan({ stage: "a", cartridge: null, revision: "", stagedImage: null });
+          const starter = yield* Effect.forkChild(tryStart());
+          yield* Deferred.await(reserved);
+          const interrupted = yield* Effect.forkChild(Fiber.interrupt(starter));
+          // Let the interrupt reach the starter before its unit start may finish.
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(interrupted);
+          assert.deepEqual(fake.starts, [1]);
+          assert.equal((yield* store.get(1)).state, "starting");
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a job whose unit does not start, so the next job can start", async () => {
+    const { root, paths } = tempRoot();
+    const fake = fakeUnits({
+      beforeStart: (id) =>
+        id === 1 ? Effect.fail(new UnitsError({ message: "refused" })) : Effect.void,
+    });
+    try {
+      await withStore(
+        paths,
+        fake.layer,
+        Effect.gen(function* () {
+          const store = yield* Store;
+          yield* queuePlan({ stage: "a", cartridge: null, revision: "", stagedImage: null });
+          yield* queuePlan({ stage: "b", cartridge: null, revision: "", stagedImage: null });
+          assert.equal((yield* Effect.exit(tryStart()))._tag, "Failure");
+          assert.equal((yield* store.get(1)).state, "failed");
+          assert.deepEqual(yield* tryStart(), Option.some(2));
+          assert.deepEqual(fake.starts, [2]);
         }),
       );
     } finally {

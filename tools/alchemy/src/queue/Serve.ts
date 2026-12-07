@@ -39,8 +39,14 @@ const storeToken = (paths: Paths, value: string) =>
  */
 export const serve = Effect.gen(function* () {
   yield* recover();
-  yield* tryStart();
-  yield* Effect.repeat(tryStart(), Schedule.spaced("30 seconds")).pipe(Effect.forkScoped);
+  // A failed start must not end the timer: it is what restarts a queue a missed start-next left idle.
+  const startNext = tryStart().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("the queue could not start the next job", cause),
+    ),
+  );
+  yield* startNext;
+  yield* Effect.repeat(startNext, Schedule.spaced("30 seconds")).pipe(Effect.forkScoped);
   return yield* Effect.never;
 }).pipe(Effect.scoped);
 
