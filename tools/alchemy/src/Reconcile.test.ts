@@ -667,7 +667,7 @@ describe("reconcileStage", () => {
       h.knobs.destroyFails = true;
       const outcome = await h.reconcile();
       assert.equal(outcome._tag, "Failure");
-      assert.match(String(outcome), /ops discard shop/);
+      assert.match(String(outcome), /ops discard shop-staged/);
       assert.equal((await h.status()).status, "released");
       assert.equal((await h.status()).triedTree, main.tree);
     } finally {

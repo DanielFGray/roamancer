@@ -585,7 +585,7 @@ const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
     Effect.mapError(
       (error) =>
         new JobCommandError({
-          message: `${app} is released, but destroying ${stage} failed: ${error.message}. Run \`ops discard ${app}\` so the next staged deploy copies production.`,
+          message: `${app} is released, but destroying ${stage} failed: ${error.message}. Run \`ops discard ${stage}\` so the next staged deploy copies production.`,
         }),
     ),
   );
