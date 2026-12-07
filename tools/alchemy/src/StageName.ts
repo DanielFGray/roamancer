@@ -27,8 +27,12 @@ export type StagedCopy = Develop | Branch;
  */
 export const maxNameLength = 55;
 
-/** The copy that follows develop. */
-export const develop = (app: string): StagedCopy => ({ _tag: "Develop", app });
+/**
+ * The copy that follows develop, none when `app` is not a name AppName accepts: a copy of any
+ * other string would not read back as itself (an app ending in `-` would name a branch stage).
+ */
+export const develop = (app: string): Option.Option<StagedCopy> =>
+  S.is(AppName)(app) ? Option.some({ _tag: "Develop", app }) : Option.none();
 
 /** The slug of a branch name: lowercased, each run outside [a-z0-9] one `-`, ends trimmed. */
 export const slugOf = (branch: string): string =>
@@ -70,9 +74,7 @@ export const parse = (stage: string): Option.Option<StagedCopy> => {
   const at = stage.indexOf("--");
   if (at >= 0) return branchOf(stage.slice(0, at), stage.slice(at + 2));
   const base = "-staged";
-  return stage.endsWith(base) && S.is(AppName)(stage.slice(0, -base.length))
-    ? Option.some(develop(stage.slice(0, -base.length)))
-    : Option.none();
+  return stage.endsWith(base) ? develop(stage.slice(0, -base.length)) : Option.none();
 };
 
 /** The live app a stage name belongs to: its own name, or the app its copy follows. */
@@ -113,16 +115,25 @@ const maxDatabaseNameLength = 40;
  * The database `liveDatabase` becomes in `copy`. The copy's suffix becomes the database's
  * segment with `-` as `_`, so `<app>-staged` names `<app>_staged` as it always has and
  * `<app>--<slug>` names `<app>__<slug>`. `Cartridge.postgresNamespaceIssues` reserves the
- * double underscore in a live database name, so a branch stage never takes one. A branch
- * database over the schema's limit becomes the app identifier, the marker and a digest of the
- * whole name, so two databases of one stage never share it; the develop copy keeps the name
- * `instanceDatabaseName` has always given it.
+ * double underscore in a live database name, so a branch stage never takes one.
+ *
+ * A branch name is `<app>__<slug part>`, then `__<database tail>` when the live database has
+ * one: giglist--feat-rocks names giglist__feat_rocks for giglist and
+ * giglist__feat_rocks__reports for giglist_reports. The separator says where the slug part
+ * ends, which a plain `_` cannot: giglist__feat_rocks__reports is not the stage that branches
+ * as feat/rocks-reports for giglist. A slug holds no `__`, so the first `__` after the app
+ * identifier is the separator.
+ *
+ * A branch name over the schema's limit becomes the app identifier, the marker and a digest
+ * of the slug and live database together, so two pairs never share a name there either. The
+ * develop copy keeps the name `instanceDatabaseName` has always given it.
  */
 export const database = (copy: StagedCopy, liveDatabase: string): string => {
   if (copy._tag === "Develop") return instanceDatabaseName(copy.app, "staged", liveDatabase);
   const app = appIdentifier(copy.app);
-  const desired = `${app}__${copy.slug.replace(/-/g, "_")}${liveDatabase.slice(app.length)}`;
+  const tail = liveDatabase.slice(app.length);
+  const desired = `${app}__${copy.slug.replace(/-/g, "_")}${tail === "" ? "" : `__${tail.slice(1)}`}`;
   if (desired.length <= maxDatabaseNameLength) return desired;
-  const digest = createHash("sha256").update(desired).digest("hex");
+  const digest = createHash("sha256").update(`${copy.slug}\u0000${liveDatabase}`).digest("hex");
   return `${app}__${digest.slice(0, maxDatabaseNameLength - app.length - 2)}`;
 };

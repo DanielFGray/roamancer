@@ -33,11 +33,12 @@ export interface Target {
 
 /**
  * The app's targets, `main` first: the timer queues one reconcile job per target in this
- * order, and the queue runs jobs one at a time.
+ * order, and the queue runs jobs one at a time. `copy` is the develop copy that follows
+ * `develop`; StageName.ts refuses one for a name that is not an app's.
  */
-export const targets = (app: string): readonly [live: Target, staged: Target] => [
+export const targets = (app: string, copy: StagedCopy): readonly [live: Target, staged: Target] => [
   { ref: liveRef, copy: Option.none() },
-  { ref: stagedRef, copy: Option.some(developCopy(app)) },
+  { ref: stagedRef, copy: Option.some(copy) },
 ];
 
 /** What reconcile does with the tree at the head of a target's branch. */
@@ -155,7 +156,11 @@ export const reconcileStage = Effect.fn("Reconcile.reconcileStage")(function* (
       message: `'${app}' has no repository in Forgejo; run \`ops repo create\` in its checkout`,
     });
   }
-  const target = targets(app).find((candidate) => deriveIn(candidate.copy, app) === stage);
+  const candidates: ReadonlyArray<Target> = Option.match(developCopy(app), {
+    onNone: () => [],
+    onSome: (copy) => targets(app, copy),
+  });
+  const target = candidates.find((candidate) => deriveIn(candidate.copy, app) === stage);
   if (target === undefined) {
     return yield* new JobCommandError({
       message: `'${stage}' is not a stage of '${app}'; run \`ops stage\` in its checkout`,
@@ -458,7 +463,11 @@ const recopyStaged = Effect.fn("Reconcile.recopyStaged")(function* (
   app: string,
   deps: ReconcileDeps,
 ) {
-  const [, staged] = targets(app);
+  const copy = yield* Option.match(developCopy(app), {
+    onNone: () => Effect.fail(new JobCommandError({ message: `'${app}' is not an app name` })),
+    onSome: Effect.succeed,
+  });
+  const [, staged] = targets(app, copy);
   const stage = deriveIn(staged.copy, app);
   const store = yield* StoreService;
   yield* deps.stage("destroy", stage, {}).pipe(

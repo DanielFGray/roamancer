@@ -106,7 +106,7 @@ const declared = async (
     const copy =
       options.copy === undefined
         ? options.staged
-          ? Option.some(develop(cartridge.name))
+          ? develop(cartridge.name)
           : Option.none()
         : Option.some(options.copy);
     return await Effect.runPromise(

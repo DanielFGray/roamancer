@@ -12,11 +12,12 @@
 import * as S from "effect/Schema";
 
 /**
- * An app's name: its cartridge's, and its live stage's. It holds no `--`, which names a branch
- * stage, so no app name can be one.
+ * An app's name: its cartridge's, and its live stage's. It starts and ends with a letter or
+ * digit, so it holds no `--` and no trailing `-`, which would make its own staged copy's name
+ * (`<app>-staged`) a branch stage's (`<app>--<slug>`).
  */
 export const AppName = S.String.check(
-  S.isPattern(/^[a-z][a-z0-9-]{0,30}$/),
+  S.isPattern(/^[a-z](?:[a-z0-9-]{0,29}[a-z0-9])?$/),
   S.makeFilter((value) => (value === "default" ? 'must not be "default"' : undefined)),
   S.makeFilter((value) =>
     value.includes("--") ? "must not contain '--': it names a branch stage" : undefined,

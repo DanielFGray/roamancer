@@ -17,10 +17,11 @@ import {
 } from "./StageName.ts";
 
 const branchOf = (app: string, name: string) => branch(app, name).pipe(Option.getOrThrow);
+const developOf = (app: string) => develop(app).pipe(Option.getOrThrow);
 
 describe("stage names", () => {
   it("round trips the develop copy's name through parse", () => {
-    const copy = develop("giglist");
+    const copy = developOf("giglist");
     assert.equal(name(copy), "giglist-staged");
     assert.deepEqual(parse(name(copy)), Option.some(copy));
   });
@@ -83,29 +84,87 @@ describe("branch slugs", () => {
   it("refuses an app name that holds '--'", () => {
     assert.deepEqual(branch("a--b", "rocks"), Option.none());
   });
+
+  it("refuses an app name that ends in '-', whose develop copy's name is a branch stage's", () => {
+    assert.deepEqual(develop("foo-"), Option.none());
+    assert.deepEqual(branch("foo-", "x"), Option.none());
+  });
+
+  it("round trips every copy of every app name the schema accepts", () => {
+    for (const app of ["a", "ab", "giglist", "dfg-codes", "foo-staged", "a".repeat(31)]) {
+      const staged = developOf(app);
+      assert.deepEqual(parse(name(staged)), Option.some(staged), app);
+      if (app.length === 2) {
+        assert.deepEqual(branch(app, "Feat/Rocks"), Option.none(), app);
+        continue;
+      }
+      const branchCopy = branchOf(app, "Feat/Rocks");
+      assert.deepEqual(parse(name(branchCopy)), Option.some(branchCopy), app);
+    }
+  });
 });
 
 describe("names derived from a copy", () => {
   it("adds the copy's suffix to a job, route or service name", () => {
-    assert.equal(derive(develop("giglist"), "giglist-api"), "giglist-api-staged");
+    assert.equal(derive(developOf("giglist"), "giglist-api"), "giglist-api-staged");
     assert.equal(derive(branchOf("giglist", "rocks"), "giglist-api"), "giglist-api--rocks");
   });
 
   it("leaves a live name alone when there is no copy", () => {
     assert.equal(deriveIn(Option.none(), "giglist-api"), "giglist-api");
-    assert.equal(deriveIn(Option.some(develop("giglist")), "giglist-api"), "giglist-api-staged");
+    assert.equal(deriveIn(develop("giglist"), "giglist-api"), "giglist-api-staged");
     assert.equal(deriveIn(Option.none(), "giglist"), "giglist");
     assert.equal(deriveIn(Option.some(branchOf("giglist", "rocks")), "giglist"), "giglist--rocks");
   });
 
   it("names a database with the suffix's own segment", () => {
-    assert.equal(database(develop("giglist"), "giglist"), "giglist_staged");
-    assert.equal(database(develop("giglist"), "giglist_reports"), "giglist_staged_reports");
+    assert.equal(database(developOf("giglist"), "giglist"), "giglist_staged");
+    assert.equal(database(developOf("giglist"), "giglist_reports"), "giglist_staged_reports");
     assert.equal(database(branchOf("giglist", "feat/rocks"), "giglist"), "giglist__feat_rocks");
     assert.equal(
       database(branchOf("giglist", "feat/rocks"), "giglist_reports"),
-      "giglist__feat_rocks_reports",
+      "giglist__feat_rocks__reports",
     );
+  });
+
+  it("keeps the pairs a plain '_' would merge apart, by separating the slug part", () => {
+    const first = database(branchOf("giglist", "feat/rocks"), "giglist_reports");
+    const second = database(branchOf("giglist", "feat/rocks-reports"), "giglist");
+    assert.equal(first, "giglist__feat_rocks__reports");
+    assert.equal(second, "giglist__feat_rocks_reports");
+    assert.notEqual(first, second);
+  });
+
+  it("gives each (slug, database) pair of one app its own name", () => {
+    const slugs = ["feat/rocks", "feat/rocks-reports", "feat", "rocks", "rocks-feat"];
+    const databases = ["giglist", "giglist_reports", "giglist_rocks", "giglist_rocks_reports"];
+    const names = slugs.flatMap((slug) => {
+      const copy = branchOf("giglist", slug);
+      return databases.map((live) => database(copy, live));
+    });
+    assert.equal(new Set(names).size, names.length);
+  });
+
+  it("gives each (slug, database) pair its own hashed name", () => {
+    const app = "a".repeat(31);
+    const slugs = ["rocks-and-rolls", "rocks-and-rolls-more", "rolls-and-rocks"];
+    const databases = [app, `${app}_${"b".repeat(8)}`, `${app}_${"c".repeat(8)}`];
+    const names = slugs.flatMap((slug) => {
+      const copy = branchOf(app, slug);
+      return databases.map((live) => database(copy, live));
+    });
+    assert.equal(new Set(names).size, names.length);
+    for (const name of names) {
+      assert.ok(name.length <= 40, name);
+      assert.equal(name.startsWith(`${app}__`), true);
+    }
+  });
+
+  it("hashes the slug and the live database together, so the merged pairs stay apart", () => {
+    const app = "a".repeat(31);
+    const first = database(branchOf(app, "rocks-and-rolls"), `${app}_more`);
+    const second = database(branchOf(app, "rocks-and-rolls-more"), app);
+    assert.notEqual(first, second);
   });
 
   it("keeps every derived database name within the schema's limit", () => {

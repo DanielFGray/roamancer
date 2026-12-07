@@ -113,7 +113,10 @@ const refuseWhileRegistered = Effect.fn("Retire.refuseWhileRegistered")(function
   services: ReadonlyArray<string>,
 ) {
   const nomad = yield* Nomad;
-  const copy = develop(app);
+  const copy = yield* Option.match(develop(app), {
+    onNone: () => Effect.fail(new JobCommandError({ message: `'${app}' is not an app name` })),
+    onSome: Effect.succeed,
+  });
   const names = services.flatMap((name) => [name, derive(copy, name)]);
   const registered = (yield* Effect.forEach(names, (name) =>
     nomad

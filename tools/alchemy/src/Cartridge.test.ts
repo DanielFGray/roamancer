@@ -429,6 +429,12 @@ describe("cartridge v2", () => {
       });
     });
 
+    it("rejects an app name that ends in '-', whose develop copy's name is a branch stage's", () => {
+      assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "shop-" })), {
+        message: /Expected a string matching/,
+      });
+    });
+
     it("rejects an app name that holds '--', which names a branch stage", () => {
       assert.throws(() => S.decodeUnknownSync(AppCartridge)(app({ name: "shop--rocks" })), {
         message: /must not contain '--': it names a branch stage/,

@@ -8,7 +8,7 @@
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Config, Console, Effect, Layer, Stdio } from "effect";
+import { Config, Console, Effect, Layer, Option, Stdio } from "effect";
 import { Argument, Command } from "effect/cli";
 import {
   controllerEnvPath,
@@ -222,10 +222,17 @@ const reconcileEnqueue = Command.make(
     const apps = yield* Repositories.listApps(QueuePaths.production.repositories).pipe(
       Effect.mapError((error) => new CliError({ message: `repositories: ${error.message}` })),
     );
+    const stages = yield* Effect.forEach(apps, (app) =>
+      Option.match(Stage.develop(app), {
+        onNone: () => Effect.fail(new CliError({ message: `'${app}' is not an app name` })),
+        onSome: (copy) =>
+          Effect.succeed(
+            Reconcile.targets(app, copy).map((target) => Stage.deriveIn(target.copy, app)),
+          ),
+      }),
+    );
     yield* Effect.forEach(
-      apps.flatMap((app) =>
-        Reconcile.targets(app).map((target) => Stage.deriveIn(target.copy, app)),
-      ),
+      stages.flat(),
       (stage) =>
         submitOperation(
           ReconcileStage,

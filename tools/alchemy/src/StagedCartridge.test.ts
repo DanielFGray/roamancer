@@ -21,13 +21,17 @@ const load = (relative: string) =>
 
 const stage = (cartridge: Cartridge, released = true, copy?: StagedCopy) =>
   Effect.runPromise(
-    staged(cartridge, copy ?? develop(cartridge.name), Option.some(candidate), { released }),
+    staged(cartridge, copy ?? Option.getOrThrow(develop(cartridge.name)), Option.some(candidate), {
+      released,
+    }),
   );
 
 const refusal = (cartridge: Cartridge) =>
   Effect.runPromise(
     Effect.flip(
-      staged(cartridge, develop(cartridge.name), Option.some(candidate), { released: true }),
+      staged(cartridge, Option.getOrThrow(develop(cartridge.name)), Option.some(candidate), {
+        released: true,
+      }),
     ),
   );
 
@@ -469,7 +473,7 @@ describe("staged cartridge", () => {
     });
 
     const copy = await Effect.runPromise(
-      staged(siteOnly, develop("shop"), Option.none(), { released: false }),
+      staged(siteOnly, Option.getOrThrow(develop("shop")), Option.none(), { released: false }),
     );
 
     assert.equal(copy.name, "shop-staged");
@@ -480,7 +484,9 @@ describe("staged cartridge", () => {
   it("refuses a cartridge with services when no candidate image is named", async () => {
     const live = await load("../examples/apps/giglist/cartridge.json");
     const error = await Effect.runPromise(
-      Effect.flip(staged(live, develop(live.name), Option.none(), { released: true })),
+      Effect.flip(
+        staged(live, Option.getOrThrow(develop(live.name)), Option.none(), { released: true }),
+      ),
     );
     assert.ok(error instanceof NoCandidateImage);
   });

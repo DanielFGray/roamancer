@@ -9,9 +9,10 @@
  * repeat harmlessly, and the records go last. A run after a complete retirement ends with
  * an error that the app has no record.
  */
-import { Console, Effect } from "effect";
+import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { check, leftovers, trackedFiles } from "./Leftovers.ts";
+import { OpsError } from "./Exec.ts";
 import { confirm, destroyStage } from "./Jobs.ts";
 import { Remote } from "./Remote.ts";
 import { Retire } from "./Retire.ts";
@@ -25,6 +26,10 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
   app: string,
   yes: boolean,
 ) {
+  const copy = yield* Option.match(develop(app), {
+    onNone: () => Effect.fail(new OpsError({ message: `'${app}' is not an app name` })),
+    onSome: Effect.succeed,
+  });
   yield* confirm(
     `Retire ${app}? This deletes its repository on the control host, destroys its jobs, and EMPTIES its data volumes. Restic snapshots are the only copy of that data afterwards.`,
     yes,
@@ -34,7 +39,7 @@ export const retireApp = Effect.fn("AppRetirement.retireApp")(function* (
     (yield* remote.deleteRepository(app)) ? "Deleted its repository." : "It had no repository.",
   );
   yield* destroyStage(app, true);
-  yield* destroyStage(name(develop(app)), true);
+  yield* destroyStage(name(copy), true);
   yield* remote.call(Retire, { app });
   const found = leftovers(app, yield* trackedFiles(process.cwd()));
   yield* Console.log(
