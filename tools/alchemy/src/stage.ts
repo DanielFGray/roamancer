@@ -29,12 +29,12 @@ const stage = Command.make(
   { folder },
   Effect.fn(function* ({ folder }) {
     const { cartridge, commit } = yield* headCartridge(folder);
+    const branch = yield* currentBranch(folder, cartridge.name);
     if (!cartridge.stagedCopy) {
       return yield* new OpsError({
         message: `${cartridge.name} sets "stagedCopy": false in cartridge.json, so it has no staged copy; remove the key to stage it`,
       });
     }
-    const branch = yield* currentBranch(folder, cartridge.name);
     const remote = yield* Remote;
     const url = yield* remote.repositoryUrl(cartridge.name);
     yield* requirePushed(url, branch, commit);
