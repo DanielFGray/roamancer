@@ -248,6 +248,9 @@ in
       after = [ "network-online.target" "nomad.service" ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
+      # The fleet service reads `tailscale status` for each job's Nomad UI link, so its PATH
+      # needs tailscale: a unit's PATH otherwise holds only coreutils and systemd.
+      path = [ config.services.tailscale.package ];
       # The unit names the profile, not the package: a rebuild that changes the package must
       # restart the service onto it.
       restartTriggers = [ cfg.package ];
