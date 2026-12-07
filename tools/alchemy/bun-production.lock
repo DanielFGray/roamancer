@@ -20,8 +20,6 @@
   },
   "overrides": {
     "@effect/sql-d1": "4.2.1",
-    "@solidjs/babel-plugin": "2.0.0-rc.18",
-    "@solidjs/compiler": "2.0.0-rc.18",
   },
   "packages": {
     "@alchemy.run/acme": ["@alchemy.run/acme@2.0.0-beta.87", "", { "dependencies": { "@distilled.cloud/acme": "1.0.0-rc.20" }, "peerDependencies": { "alchemy": "2.0.0-beta.87", "effect": "^4.1.4" } }, "sha512-ifXmSexsV3E7Jix6FwP17AqXz3yQDP20jCLdZecUyFSKNPGmZ2jGe1+XNfwdcccOvTVM1eL89iESjGScqEOICg=="],
