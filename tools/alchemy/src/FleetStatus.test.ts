@@ -51,7 +51,7 @@ describe("health", () => {
 });
 
 describe("nomadJobUrl", () => {
-  it("opens the job's page under the site's Nomad UI base", () => {
+  it("opens the job's page under the Nomad UI base", () => {
     assert.equal(
       nomadJobUrl("https://control.tail.example:4646/", "giglist-api"),
       "https://control.tail.example:4646/ui/jobs/giglist-api",
