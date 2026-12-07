@@ -575,6 +575,27 @@ describe("ops signoff", () => {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }
     });
+    it("lets a feature branch's push through when the runner has no branch-stages operation", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const { error, inputs, consoleErrors } = await execute(
+          run("pre-push", "origin", "local", repo),
+          {
+            stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+            signoffs: [],
+            withoutBranchStageOperation: true,
+          },
+        );
+        assert.equal(error, undefined, "the push continues");
+        assert.ok(!sent(inputs), "nothing was signed off without the host's answer");
+        assert.match(consoleErrors.join("\n"), /run ops switch/);
+        assert.match(consoleErrors.join("\n"), /The push continues/);
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
   });
 
   it("install writes its hook, and refuses to replace another", async () => {
@@ -799,6 +820,8 @@ type ExecuteOptions = {
   readonly stdin?: string;
   readonly signoffs?: FakeHost["signoffs"];
   readonly branchStages?: FakeHost["branchStages"];
+  /** A runner from before the branch stage operations: it neither lists nor serves them. */
+  readonly withoutBranchStageOperation?: boolean;
   /** No option: the image exists. "build": none exists, and the fake builds from the archive. */
   readonly imageBuild?: "fail" | "build";
 };
@@ -818,6 +841,9 @@ const execute = <A, E, R>(program: Effect.Effect<A, E, R>, options: ExecuteOptio
       recordingSpawner(log, inputs, {
         ...(options.signoffs === undefined ? {} : { signoffs: options.signoffs }),
         ...(options.branchStages === undefined ? {} : { branchStages: options.branchStages }),
+        ...(options.withoutBranchStageOperation === true
+          ? { withoutBranchStageOperation: true }
+          : {}),
       }),
       Stdio.layerTest({
         stdinIsTerminal: Effect.succeed(false),
