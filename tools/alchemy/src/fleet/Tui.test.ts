@@ -2,8 +2,9 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { Effect, Stream } from "effect";
 import { OpenTuiTest } from "@effect/ui-opentui/testing";
+import { OpsError } from "../Exec.ts";
 import { Message, SnapshotStream } from "./Component.ts";
-import { Tui, clock, snapshotMessages } from "./Tui.ts";
+import { Tui, snapshotMessages } from "./Tui.ts";
 import type { Snapshot } from "./Snapshot.ts";
 
 /** One value in each section, each with a word no other section has. */
@@ -123,16 +124,17 @@ const shown = [
   ["8", "worker-1"],
 ] as const;
 
-const mountTui = () => OpenTuiTest.mount(Tui, {}, { width: 140, height: 40 });
+const mountTui = (size = { width: 140, height: 40 }) => OpenTuiTest.mount(Tui, {}, size);
 type App = Effect.Success<ReturnType<typeof mountTui>>;
 
 /** Mount with a snapshot source and run `use` inside the renderer's scope. */
 const withApp = <A>(
   stream: Stream.Stream<Message>,
   use: (app: App) => Effect.Effect<A>,
+  size?: { readonly width: number; readonly height: number },
 ): Effect.Effect<A> =>
   Effect.gen(function* () {
-    const app = yield* mountTui();
+    const app = yield* mountTui(size);
     yield* app.settle;
     return yield* use(app);
   }).pipe(Effect.provideService(SnapshotStream, stream), Effect.scoped);
@@ -142,6 +144,30 @@ const open = (values: ReadonlyArray<Snapshot>) =>
   Stream.fromIterable(values.map((snapshot) => Message.SnapshotReceived({ snapshot }))).pipe(
     Stream.concat(Stream.never),
   );
+
+/** A snapshot of one section holding 48 jobs, more than any 80x24 viewport shows. */
+const fullJobs: Snapshot = {
+  ...taken,
+  jobs: {
+    _tag: "Available",
+    items: Array.from({ length: 48 }, (_, index) => {
+      const n = String(index + 1).padStart(2, "0");
+      return {
+        name: `job-${n}`,
+        type: "service",
+        version: index + 1,
+        images: [],
+        health: "healthy" as const,
+        running: 1,
+        starting: 0,
+        queued: 0,
+        checks: [],
+        dependencies: [],
+        nomadUiUrl: null,
+      };
+    }),
+  },
+};
 
 describe("the fleet terminal view", () => {
   it("opens on jobs, with each section as a tab and a live clock of the snapshot", async () => {
@@ -233,14 +259,85 @@ describe("the fleet terminal view", () => {
     );
     assert.equal(destroyed, true);
   });
+
+  for (const width of [80, 140]) {
+    it(`keeps every tab, the clock and the quit hint at ${width}x24 with 48 rows`, async () => {
+      const frame = await Effect.runPromise(
+        withApp(open([fullJobs]), (app) => Effect.sync(() => app.captureFrame()), {
+          width,
+          height: 24,
+        }),
+      );
+      for (const label of [
+        "1 jobs",
+        "4 mirrors",
+        "5 apps",
+        "8 nodes",
+        "tab",
+        "q quit",
+        "live · 14:03:12Z",
+      ]) {
+        assert.ok(frame.includes(label), `the header holds ${label}`);
+      }
+      assert.ok(frame.includes("[1 jobs]"), "the selection is visible");
+    });
+  }
+
+  it("moves the section with Down, PageDown, End and Home at 80x24", async () => {
+    /** The job numbers the body shows, in order. */
+    const visible = (frame: string) =>
+      [...frame.matchAll(/job-(\d\d)/g)].map((match) => Number(match[1]));
+
+    await Effect.runPromise(
+      withApp(
+        open([fullJobs]),
+        (app) =>
+          Effect.gen(function* () {
+            const first = visible(app.captureFrame());
+            assert.equal(first[0], 1);
+
+            yield* app.pressKey("\x1B[B");
+            const afterDown = visible(app.captureFrame());
+            assert.ok(afterDown[0]! > 1, "Down moves the view");
+
+            yield* app.pressKey("\x1B[6~");
+            const afterPage = visible(app.captureFrame());
+            assert.ok(afterPage[0]! > afterDown[0]!, "PageDown moves further");
+
+            yield* app.pressKey("\x1B[F");
+            const afterEnd = visible(app.captureFrame());
+            assert.ok(afterEnd.at(-1)! > afterPage.at(-1)!, "End shows later rows");
+
+            yield* app.pressKey("\x1B[H");
+            assert.equal(visible(app.captureFrame())[0], 1, "Home returns to the first row");
+          }),
+        { width: 80, height: 24 },
+      ),
+    );
+  });
 });
 
-describe("the fleet terminal clock", () => {
-  it("says loading before a snapshot, live at its time, and stale when a read failed", () => {
-    assert.equal(clock({ snapshot: null, failure: null }), "loading");
-    assert.equal(clock({ snapshot: null, failure: "down" }), "stale · no snapshot");
-    assert.equal(clock({ snapshot: taken, failure: null }), "live · 14:03:12Z");
-    assert.equal(clock({ snapshot: taken, failure: "down" }), "stale · 14:03:12Z");
+describe("the fleet terminal view before a snapshot", () => {
+  it("says loading and that it waits", async () => {
+    const frame = await Effect.runPromise(
+      withApp(Stream.never, (app) => Effect.sync(() => app.captureFrame())),
+    );
+    assert.ok(frame.includes("loading"));
+    assert.ok(frame.includes("waiting for the first snapshot"));
+    assert.ok(!frame.includes("stale"));
+  });
+
+  it("says stale with the reason when the first read fails", async () => {
+    const frame = await Effect.runPromise(
+      withApp(
+        Stream.make(Message.SnapshotFailed({ reason: "the fleet service did not answer" })).pipe(
+          Stream.concat(Stream.never),
+        ),
+        (app) => Effect.sync(() => app.captureFrame()),
+      ),
+    );
+    assert.ok(frame.includes("stale · no snapshot"));
+    assert.ok(frame.includes("the fleet service did not answer"));
   });
 });
 
@@ -251,7 +348,7 @@ describe("the fleet terminal's snapshot source", () => {
       snapshots: Stream.suspend(() => {
         reads += 1;
         return reads === 1
-          ? Stream.fail({ message: "the fleet service did not answer" })
+          ? Stream.fail(new OpsError({ message: "the fleet service did not answer" }))
           : Stream.fromIterable([{ ...taken, takenAt: "2026-12-07T14:03:17.000Z" }]);
       }),
     };

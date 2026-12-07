@@ -18,19 +18,6 @@ import type {
   Snapshot,
 } from "./Snapshot.ts";
 
-/** The tab names, in the order `ops tui` shows them. */
-export const sectionKeys = [
-  "jobs",
-  "runner",
-  "reconciles",
-  "mirrors",
-  "apps",
-  "endpoints",
-  "dashboards",
-  "nodes",
-] as const;
-export type SectionKey = (typeof sectionKeys)[number];
-
 /** What a colour terminal does with a row, from its subject's state. */
 export type Tone = "good" | "warn" | "bad" | "quiet" | "plain";
 
@@ -49,23 +36,68 @@ export interface Section {
   readonly rows: ReadonlyArray<Row>;
 }
 
-const plain = (text: string): Row => ({ text, tone: "plain" });
-
-/** Every section of the snapshot, in the order both views show them. */
-export const sections = (snapshot: Snapshot): ReadonlyArray<Section> => [
-  { key: "jobs", heading: "jobs", rows: section(snapshot.jobs, jobRows) },
-  { key: "runner", heading: "runner", rows: section(snapshot.runner, runnerRows) },
+/**
+ * The one inventory of the snapshot's sections: each key, its `ops dash` heading, and the
+ * function that makes its rows. The tab bar reads its names from here, so a label cannot
+ * exist without its rows.
+ */
+const specs = [
+  {
+    key: "jobs",
+    heading: "jobs",
+    rows: (snapshot: Snapshot) => section(snapshot.jobs, jobRows),
+  },
+  {
+    key: "runner",
+    heading: "runner",
+    rows: (snapshot: Snapshot) => section(snapshot.runner, runnerRows),
+  },
   {
     key: "reconciles",
     heading: "reconcile",
-    rows: section(snapshot.reconciles, (outcome) => reconcileRows(outcome, snapshot.endpoints)),
+    rows: (snapshot: Snapshot) =>
+      section(snapshot.reconciles, (outcome) => reconcileRows(outcome, snapshot.endpoints)),
   },
-  { key: "mirrors", heading: "github mirror", rows: section(snapshot.mirrors, mirrorRows) },
-  { key: "apps", heading: "apps", rows: section(snapshot.apps, appRows) },
-  { key: "endpoints", heading: "addresses", rows: section(snapshot.endpoints, endpointRows) },
-  { key: "dashboards", heading: "dashboards", rows: section(snapshot.dashboards, dashboardRows) },
-  { key: "nodes", heading: "nodes", rows: section(snapshot.nodes, nodeRows) },
-];
+  {
+    key: "mirrors",
+    heading: "github mirror",
+    rows: (snapshot: Snapshot) => section(snapshot.mirrors, mirrorRows),
+  },
+  {
+    key: "apps",
+    heading: "apps",
+    rows: (snapshot: Snapshot) => section(snapshot.apps, appRows),
+  },
+  {
+    key: "endpoints",
+    heading: "addresses",
+    rows: (snapshot: Snapshot) => section(snapshot.endpoints, endpointRows),
+  },
+  {
+    key: "dashboards",
+    heading: "dashboards",
+    rows: (snapshot: Snapshot) => section(snapshot.dashboards, dashboardRows),
+  },
+  {
+    key: "nodes",
+    heading: "nodes",
+    rows: (snapshot: Snapshot) => section(snapshot.nodes, nodeRows),
+  },
+] as const satisfies ReadonlyArray<{
+  readonly key: string;
+  readonly heading: string;
+  readonly rows: (snapshot: Snapshot) => ReadonlyArray<Row>;
+}>;
+
+/** The tab names, in the order both views show the sections. */
+export type SectionKey = (typeof specs)[number]["key"];
+export const sectionKeys: ReadonlyArray<SectionKey> = specs.map((spec) => spec.key);
+
+const plain = (text: string): Row => ({ text, tone: "plain" });
+
+/** Every section of the snapshot, in the order both views show them. */
+export const sections = (snapshot: Snapshot): ReadonlyArray<Section> =>
+  specs.map((spec) => ({ key: spec.key, heading: spec.heading, rows: spec.rows(snapshot) }));
 
 /** The snapshot as `ops dash` prints it: each section's heading, then its rows. */
 export const render = (snapshot: Snapshot): string =>

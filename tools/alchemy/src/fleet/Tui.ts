@@ -8,19 +8,19 @@
  * as stale with its reason, and the source reconnects after the fleet service's own cache
  * window, so a dropped ssh connection does not end a view the operator left open.
  */
-import { Effect, Schema as S, Stdio, Stream } from "effect";
+import { Config, Effect, Schedule, Schema as S, Stdio, Stream } from "effect";
 import { Head, UiSchema } from "effect/ui";
 import { OpenTui, OpenTuiCommand, OpenTuiHost, OpenTuiSubscription } from "@effect/ui-opentui";
 import { OpsError } from "../Exec.ts";
 import { Remote } from "../Remote.ts";
 import { snapshotTtl } from "./Api.ts";
 import { Fleet, Message, SnapshotStream } from "./Component.ts";
-import { sectionKeys, sections, type SectionKey, type Tone } from "./Rows.ts";
+import { sectionKeys, sections, type Row, type SectionKey, type Tone } from "./Rows.ts";
 import type { Snapshot } from "./Snapshot.ts";
 
 /** A host whose fleet reads arrive as a stream of decoded snapshots, or why one failed. */
 export interface SnapshotSource<R = never> {
-  readonly snapshots: Stream.Stream<Snapshot, { readonly message: string }, R>;
+  readonly snapshots: Stream.Stream<Snapshot, OpsError | Config.ConfigError, R>;
 }
 
 /** What the terminal adds to the shared component's messages. */
@@ -76,14 +76,20 @@ export const Tui = OpenTui.component(Fleet, {
     );
     const rows = selected?.rows ?? [];
     return h.box
-      .style({ flexDirection: "column", border: true })
+      .style({ flexDirection: "column", border: true, height: "100%" })
       .title("Fleet")
       .children(
-        tabBar(h, model.tab),
+        // Four labels a line, so all eight and the selection fit an 80-column terminal.
+        tabBar(h, model.tab, 0),
+        tabBar(h, model.tab, 4),
         statusLine(h, model),
+        ...(model.failure === null ? [] : [failureLine(h, model.failure)]),
         h.scrollbox
-          .style({ flexGrow: 1, border: true })
+          // flexBasis 0 makes the section take the room the header leaves, however tall it is.
+          .style({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0, border: true })
           .title(selected?.key ?? model.tab)
+          // Arrow, PageUp/PageDown, Home and End keys scroll the section while it is focused.
+          .focused(true)
           .children(
             ...(snapshot === null
               ? [h.text.style({ fg: "gray" }).children("waiting for the first snapshot")]
@@ -116,27 +122,21 @@ export const snapshotMessages = <R>(
   source: SnapshotSource<R>,
   retryAfter: Parameters<typeof Effect.sleep>[0] = snapshotTtl,
 ): Stream.Stream<Message, never, R> =>
-  Stream.suspend((): Stream.Stream<Message, never, R> => {
-    const reads = source.snapshots.pipe(
-      Stream.map((snapshot) => Message.SnapshotReceived({ snapshot })),
-      Stream.catchIf(
-        (error): error is { readonly message: string } =>
-          typeof error === "object" && error !== null && "message" in error,
-        (error) => Stream.make(Message.SnapshotFailed({ reason: error.message })),
-      ),
-    );
-    return reads.pipe(
-      Stream.concat(
-        Stream.fromEffect(Effect.sleep(retryAfter)).pipe(
-          Stream.drain,
-          Stream.concat(Stream.suspend(() => snapshotMessages(source, retryAfter))),
-        ),
-      ),
-    );
-  });
+  source.snapshots.pipe(
+    Stream.map((snapshot) => Message.SnapshotReceived({ snapshot })),
+    Stream.catchTag("OpsError", (error) =>
+      Stream.make(Message.SnapshotFailed({ reason: error.message })),
+    ),
+    Stream.catchTag("ConfigError", (error) =>
+      Stream.make(Message.SnapshotFailed({ reason: error.message })),
+    ),
+    // A failure becomes the visible message above, so each run now ends: a clean end, or one
+    // after a reported failure, waits out the cache window and reads again.
+    Stream.repeat(Schedule.spaced(retryAfter)),
+  );
 
 /** `live` or `stale` and the time of the last snapshot, UTC: "live · 14:03:12Z". */
-export const clock = (model: {
+const clock = (model: {
   readonly snapshot: Snapshot | null;
   readonly failure: string | null;
 }): string => {
@@ -145,25 +145,35 @@ export const clock = (model: {
   return `${model.failure === null ? "live" : "stale"} · ${time}`;
 };
 
-/** The tab names with the selected one in brackets, so a terminal without colour still shows it. */
-const tabBar = (h: OpenTui.H<ViewMessage>, selected: SectionKey) =>
-  h.text(
-    ...sectionKeys.map((tab, index) =>
-      h.span
+/**
+ * Four tab names in the order shown, from `start`, with the selected one in brackets. Two
+ * lines keep every label and the selection inside an 80-column terminal; the header never
+ * shrinks, so a full section cannot push it off screen.
+ */
+const tabBar = (h: OpenTui.H<ViewMessage>, selected: SectionKey, start: number) =>
+  h.text.style({ flexShrink: 0 }).children(
+    ...sectionKeys.slice(start, start + 4).map((tab, offset) => {
+      const index = start + offset;
+      return h.span
         .style({ fg: tab === selected ? "green" : "gray" })
-        .children(tab === selected ? `[${index + 1} ${tab}]` : ` ${index + 1} ${tab} `),
-    ),
-    h.span.style({ fg: "gray" }).children("  tab  q quit"),
+        .children(tab === selected ? `[${index + 1} ${tab}]` : ` ${index + 1} ${tab} `);
+    }),
   );
 
 const statusLine = (
   h: OpenTui.H<ViewMessage>,
   model: { readonly snapshot: Snapshot | null; readonly failure: string | null },
 ) =>
-  h.text(
-    h.span.style({ fg: model.failure === null ? "green" : "red" }).children(clock(model)),
-    h.span.style({ fg: "red" }).children(model.failure === null ? "" : `   ${model.failure}`),
-  );
+  h.text
+    .style({ flexShrink: 0 })
+    .children(
+      h.span.style({ fg: model.failure === null ? "green" : "red" }).children(clock(model)),
+      h.span.style({ fg: "gray" }).children("   tab  arrows scroll  q quit"),
+    );
+
+/** Why the last read failed, on its own line so it cannot hide the clock or the quit hint. */
+const failureLine = (h: OpenTui.H<ViewMessage>, reason: string) =>
+  h.text.style({ fg: "red", flexShrink: 0 }).children(reason);
 
 const toneColor: Record<Tone, string> = {
   good: "green",
@@ -173,8 +183,9 @@ const toneColor: Record<Tone, string> = {
   plain: "white",
 };
 
-const rowLine = (h: OpenTui.H<ViewMessage>, row: { readonly text: string; readonly tone: Tone }) =>
-  h.text.style({ fg: toneColor[row.tone] }).children(row.text);
+/** One row on its own line: a long row is clipped, so a keyboard step moves one row. */
+const rowLine = (h: OpenTui.H<ViewMessage>, row: Row) =>
+  h.text.style({ fg: toneColor[row.tone], wrapMode: "none", truncate: true }).children(row.text);
 
 /** The sections when no snapshot has arrived yet: an empty snapshot has no rows either. */
 const emptySnapshot = (() => {
