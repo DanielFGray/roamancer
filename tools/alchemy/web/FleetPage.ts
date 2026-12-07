@@ -261,11 +261,13 @@ const JobRow = (
         .class("image")
         .attr("title", job.images.join("\n"))
         .children(job.images.map(shortImage).join(" ")),
+      // One snapshot read can report the same check from several allocations, so
+      // the position keeps the rows unique.
       job.checks
         .filter((check) => check.status !== "success")
-        .map((check) =>
+        .map((check, position) =>
           h.p
-            .key(check.service)
+            .key(`${position}:${check.service}`)
             .class("note", "bad")
             .children(`check ${check.service}: ${check.status}`),
         ),
@@ -361,11 +363,14 @@ const RunnerRow = (h: Html.H<Message>, job: RunnerJob) =>
         ),
     );
 
-/** One chip per address. Its full URL is the chip's tooltip. */
+/**
+ * One chip per address. Its full URL is the chip's tooltip. The same address can
+ * appear twice for one row, so the position keeps the keys unique.
+ */
 const Links = (h: Html.H<Message>, urls: ReadonlyArray<string>) =>
-  urls.map((url) =>
+  urls.map((url, position) =>
     h.a
-      .key(url)
+      .key(`${position}:${url}`)
       .class("chip")
       .attrs({ href: url, target: "_blank", rel: "noreferrer", title: url })
       .children(linkLabel(url), ExternalIcon(h)),

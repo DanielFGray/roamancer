@@ -4,8 +4,41 @@ import { Window } from "happy-dom";
 import { Effect, Queue, Scope, Stream } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { Message, SnapshotStream } from "../src/fleet/Component.ts";
-import type { Snapshot } from "../src/fleet/Snapshot.ts";
+import type { Endpoint, JobStatus, Snapshot } from "../src/fleet/Snapshot.ts";
 import { FleetPage } from "./FleetPage.ts";
+
+const job: JobStatus = {
+  name: "giglist-web",
+  type: "service",
+  version: 3,
+  images: ["registry.cluster:5000/giglist@sha256:669d73efdeadbeef"],
+  health: "degraded",
+  running: 2,
+  starting: 1,
+  queued: 0,
+  checks: [{ service: "http", status: "failing" }],
+  dependencies: [],
+  nomadUiUrl: "https://control.example.ts.net:4646/ui/jobs/giglist-web",
+};
+
+const endpoints: ReadonlyArray<Endpoint> = [
+  {
+    app: "giglist",
+    stage: "giglist",
+    job: "giglist-web",
+    access: "public",
+    url: "https://giglist.example.com",
+    revision: "abcdef1234567890",
+  },
+  {
+    app: "giglist",
+    stage: "giglist-staged",
+    job: "giglist-staged-web",
+    access: "tailnet",
+    url: "https://control.example.ts.net:9000",
+    revision: "1234567890abcdef",
+  },
+];
 
 /** Every section answered: one app with a staged copy, one job, one node, one runner job. */
 const snapshot: Snapshot = {
@@ -22,45 +55,8 @@ const snapshot: Snapshot = {
       },
     ],
   },
-  endpoints: {
-    _tag: "Available",
-    items: [
-      {
-        app: "giglist",
-        stage: "giglist",
-        job: "giglist-web",
-        access: "public",
-        url: "https://giglist.example.com",
-        revision: "abcdef1234567890",
-      },
-      {
-        app: "giglist",
-        stage: "giglist-staged",
-        job: "giglist-staged-web",
-        access: "tailnet",
-        url: "https://control.example.ts.net:9000",
-        revision: "1234567890abcdef",
-      },
-    ],
-  },
-  jobs: {
-    _tag: "Available",
-    items: [
-      {
-        name: "giglist-web",
-        type: "service",
-        version: 3,
-        images: ["registry.cluster:5000/giglist@sha256:669d73efdeadbeef"],
-        health: "degraded",
-        running: 2,
-        starting: 1,
-        queued: 0,
-        checks: [{ service: "http", status: "failing" }],
-        dependencies: [],
-        nomadUiUrl: "https://control.example.ts.net:4646/ui/jobs/giglist-web",
-      },
-    ],
-  },
+  endpoints: { _tag: "Available", items: endpoints },
+  jobs: { _tag: "Available", items: [job] },
   nodes: {
     _tag: "Available",
     items: [
@@ -181,6 +177,61 @@ describe("the fleet page", () => {
         ]) {
           assert.ok(text.includes(expected), `missing ${JSON.stringify(expected)} in ${text}`);
         }
+      }),
+    );
+  });
+
+  it("renders repeated checks and addresses without a shared key", async () => {
+    const repeated: Snapshot = {
+      ...snapshot,
+      jobs: {
+        _tag: "Available",
+        items: [
+          {
+            ...job,
+            checks: [
+              { service: "http", status: "failing" },
+              { service: "http", status: "critical" },
+            ],
+          },
+        ],
+      },
+      endpoints: {
+        _tag: "Available",
+        items: [
+          ...endpoints,
+          {
+            app: "giglist",
+            stage: "giglist",
+            job: "giglist-web",
+            access: "public",
+            url: "https://giglist.example.com/same",
+            revision: "abcdef1234567890",
+          },
+          {
+            app: "giglist",
+            stage: "giglist",
+            job: "giglist-web",
+            access: "tailnet",
+            url: "https://giglist.example.com/same",
+            revision: "abcdef1234567890",
+          },
+        ],
+      },
+    };
+    await rendered((page) =>
+      Effect.gen(function* () {
+        yield* page.read(Message.SnapshotReceived({ snapshot: repeated }));
+        yield* waitFor(() => page.text().includes("check http: critical"));
+        const text = page.text();
+        assert.ok(text.includes("check http: failing"));
+        assert.ok(text.includes("check http: critical"));
+        const jobRow = page.container.querySelector("article.job");
+        assert.ok(jobRow !== null);
+        assert.equal(
+          jobRow.querySelectorAll('a.chip[href="https://giglist.example.com/same"]').length,
+          2,
+        );
       }),
     );
   });
