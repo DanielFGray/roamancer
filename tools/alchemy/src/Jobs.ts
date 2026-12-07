@@ -302,6 +302,21 @@ const dash = Command.make(
   ),
 );
 
+const tui = Command.make(
+  "tui",
+  {},
+  Effect.fn(function* () {
+    // OpenTUI's native binary is a workstation devDependency: importing the terminal view at
+    // the top would load it for every command, including the ones a script runs.
+    const { runTui } = yield* Effect.promise(() => import("./fleet/Tui.ts"));
+    yield* runTui();
+  }),
+).pipe(
+  Command.withDescription(
+    "A read-only terminal view of the fleet: one tab per snapshot section, a live/stale clock, keys to switch tabs and q to quit",
+  ),
+);
+
 const placeQueued = Command.make(
   "place-queued",
   {},
@@ -446,6 +461,7 @@ export const commands = [
   observe,
   execCommand,
   dash,
+  tui,
   placeQueued,
   reconcile,
   openBaoSetup,
