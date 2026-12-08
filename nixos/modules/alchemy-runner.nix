@@ -169,10 +169,15 @@ in
       };
     };
 
-    # Once a minute, queue a reconcile job for each app with a repository (src/Repositories.ts).
-    # The front end queues none for an app that has one waiting or running.
+    # Once a minute, queue a reconcile job for each stage that is due: a watched ref moved, the
+    # live release a develop copy compares moved, the last run waits outside git, or its mirror
+    # push failed (src/ReconcileTimer.ts). The front end queues none for a stage that has one
+    # waiting or running.
     systemd.services.alchemy-reconcile = {
       description = "Queue Alchemy reconcile jobs";
+      # A unit's PATH holds only coreutils and systemd: the timer reads each app's branch heads
+      # with git (Reconcile.ts readRefs), so git is on its path.
+      path = [ pkgs.git ];
       serviceConfig = {
         Type = "oneshot";
         User = "alchemy";
