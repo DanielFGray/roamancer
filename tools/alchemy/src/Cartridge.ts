@@ -299,21 +299,25 @@ export const Cartridge = S.Struct({
     if (cartridge.site !== undefined) {
       const { host } = cartridge.site;
       // A host serves one site; a container route may share it only under path prefixes, which
-      // the platform carves out of the site (docs/design/static-site-placement.md).
+      // the platform carves out of the site (docs/design/static-site-placement.md). A site-folder
+      // host is known only at deploy, so this check cannot tell it from the site's host and asks
+      // for path prefixes there too.
       issues.push(
-        ...allJobs
-          .filter((job) =>
-            (job.routes ?? []).some(
-              (route) =>
-                route.access === "public" &&
-                route.host === host &&
-                route.pathPrefixes === undefined,
-            ),
-          )
-          .map(
-            (job) =>
-              `Service '${job.name}' routes the whole host '${host}', which the site serves; give the route pathPrefixes`,
+        ...allJobs.flatMap((job) =>
+          (job.routes ?? []).flatMap((route) =>
+            route.access !== "public" || route.pathPrefixes !== undefined
+              ? []
+              : typeof route.host !== "string"
+                ? [
+                    `Service '${job.name}' routes the whole site-folder host '${route.host.site}', which may be the host '${host}' the site serves; give the route pathPrefixes`,
+                  ]
+                : route.host === host
+                  ? [
+                      `Service '${job.name}' routes the whole host '${host}', which the site serves; give the route pathPrefixes`,
+                    ]
+                  : [],
           ),
+        ),
       );
     }
     const jobGraph = buildJobGraph(allJobs);

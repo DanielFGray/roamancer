@@ -9,6 +9,7 @@ import { AppCartridge, Cartridge, decodeFile, expand } from "./Cartridge.ts";
 import { branch, develop, type StagedCopy } from "./StageName.ts";
 import { ImagesNotShared, NoCandidateImage, WritableStorage, staged } from "./StagedCartridge.ts";
 import { routeTags, tailnetPath } from "./Job.ts";
+import { resolveRoutes } from "./Compose.ts";
 
 const candidate = "registry.cluster:5000/candidate:abc123@sha256:staged";
 
@@ -90,7 +91,10 @@ describe("staged cartridge", () => {
       (resource) => resource._tag === "NomadService" && resource.service.name === serve.serviceName,
     );
     assert.ok(job && job._tag === "NomadService");
-    const tags = routeTags({ ...job.service, environment: [], secrets: [], migrate: undefined });
+    const tags = routeTags({
+      ...job.service,
+      routes: Effect.runSync(resolveRoutes(job.service.routes ?? [], {})),
+    });
     assert.ok(
       tags.includes(
         `traefik.http.routers.giglist-api-staged-tailnet.rule=PathPrefix(\`${tailnetPath(serve.serviceName)}\`)`,
@@ -122,6 +126,30 @@ describe("staged cartridge", () => {
       ),
     );
     assert.equal(copy.services[0].image, candidate);
+  });
+
+  it("rewrites a site-folder host to the staged service reference, as it does a live root URL", async () => {
+    const live = await load("../examples/apps/giglist/cartridge.json");
+    const withSiteHost: Cartridge = {
+      ...live,
+      services: live.services.map((service) => ({
+        ...service,
+        routes: service.routes.map((route) =>
+          route.access === "public" ? { ...route, host: { site: "giglist" } } : route,
+        ),
+        environment: [...service.environment, { name: "ROOT_URL", site: "giglist" }],
+      })),
+    };
+    const copy = await stage(withSiteHost);
+    assert.deepEqual(
+      copy.services.map((service) =>
+        service.environment.find((entry) => entry.name === "ROOT_URL"),
+      ),
+      [
+        { name: "ROOT_URL", route: "giglist-api-staged" },
+        { name: "ROOT_URL", route: "giglist-api-staged" },
+      ],
+    );
   });
 
   it("retargets route entries for its own services and preserves external route names", async () => {
@@ -590,7 +618,10 @@ describe("staged cartridge", () => {
     );
     assert.ok(job && job._tag === "NomadService");
     assert.ok(
-      routeTags({ ...job.service, environment: [], secrets: [], migrate: undefined }).includes(
+      routeTags({
+        ...job.service,
+        routes: Effect.runSync(resolveRoutes(job.service.routes ?? [], {})),
+      }).includes(
         `traefik.http.routers.giglist-api--feat-rocks-tailnet.rule=PathPrefix(\`${tailnetPath(serve.serviceName)}\`)`,
       ),
     );

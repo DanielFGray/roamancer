@@ -4,7 +4,14 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import type { ExpandedResource } from "./Cartridge.ts";
-import { Job, ExpandedJob, ExpandedSecretReference, SecretReference } from "./Job.ts";
+import {
+  Job,
+  ExpandedJob,
+  ExpandedSecretReference,
+  SecretReference,
+  CartridgeRoute,
+  Route,
+} from "./Job.ts";
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
 import { ValkeyAccessConfig } from "./ValkeyAccess.ts";
 import type { GarageBucketProps } from "./GarageBucket.ts";
@@ -166,6 +173,7 @@ export const dashboardResourcePrefix = "openobserve-dashboard-";
 export const compose = <R>(
   resources: ReadonlyArray<ExpandedResource>,
   constructors: Constructors<R>,
+  hosts: Readonly<Record<string, string>> = {},
 ): Effect.Effect<DeployedState, ComposeError, R> =>
   Effect.reduce(
     resources,
@@ -189,7 +197,7 @@ export const compose = <R>(
           }),
         ),
         Match.when({ _tag: "NomadService" }, ({ service }) =>
-          declareJob("NomadService", service, state, [], constructors),
+          declareJob("NomadService", service, state, [], constructors, hosts),
         ),
         Match.when({ _tag: "PostgresDatabase" }, ({ database }) =>
           Effect.gen(function* () {
@@ -236,7 +244,14 @@ export const compose = <R>(
               key: "password",
               env: config.env,
             };
-            return yield* declareJob(config.kind, service, state, [adminSecret], constructors);
+            return yield* declareJob(
+              config.kind,
+              service,
+              state,
+              [adminSecret],
+              constructors,
+              hosts,
+            );
           }),
         ),
         Match.when({ _tag: "GarageBucket" }, ({ bucket }) =>
@@ -551,6 +566,7 @@ const declareJob = <R>(
   state: DeployedState,
   extraSecrets: ReadonlyArray<ExpandedSecretReference>,
   constructors: Constructors<R>,
+  hosts: Readonly<Record<string, string>>,
 ) =>
   Effect.gen(function* () {
     const connections = yield* resolveConnections(service, state);
@@ -563,19 +579,27 @@ const declareJob = <R>(
     const environment = yield* Effect.forEach(service.environment, (entry) =>
       "value" in entry
         ? Effect.succeed(entry)
-        : Option.match(
-            Arr.findFirst(state.tailnetServes, (serve) => serve.name === entry.route),
-            {
-              onNone: () =>
-                Effect.fail(
-                  new ComposeError({ message: `unresolved tailnet route '${entry.route}'` }),
-                ),
-              onSome: (serve) => Effect.succeed({ name: entry.name, value: serve.resource.url }),
-            },
-          ),
+        : "site" in entry
+          ? Effect.map(siteHost(entry.site, hosts), (host) => ({
+              name: entry.name,
+              value: `https://${host}`,
+            }))
+          : Option.match(
+              Arr.findFirst(state.tailnetServes, (serve) => serve.name === entry.route),
+              {
+                onNone: () =>
+                  Effect.fail(
+                    new ComposeError({ message: `unresolved tailnet route '${entry.route}'` }),
+                  ),
+                onSome: (serve) => Effect.succeed({ name: entry.name, value: serve.resource.url }),
+              },
+            ),
     );
+    const routes =
+      service.routes === undefined ? undefined : yield* resolveRoutes(service.routes, hosts);
     const resource = yield* constructors.NomadJob(service.name, {
       ...service,
+      routes,
       environment,
       connections,
       secrets: secrets.length === 0 ? undefined : secrets,
@@ -587,4 +611,28 @@ const declareJob = <R>(
       outputs: Arr.append(state.outputs, { kind, id: resource.id, name: service.name }),
     };
     return next;
+  });
+
+/**
+ * A job's routes as the rendered job carries them: a public route that names a site-folder host
+ * gets the literal host the placement gives it. This runs in `compose`, not in `expand`, so a
+ * host the placement lacks fails the deploy with a named error.
+ */
+export const resolveRoutes = (
+  routes: ReadonlyArray<CartridgeRoute>,
+  hosts: Readonly<Record<string, string>>,
+): Effect.Effect<ReadonlyArray<Route>, ComposeError> =>
+  Effect.forEach(routes, (route): Effect.Effect<Route, ComposeError> =>
+    route.access === "tailnet"
+      ? Effect.succeed(route)
+      : typeof route.host === "string"
+        ? Effect.succeed({ ...route, host: route.host })
+        : Effect.map(siteHost(route.host.site, hosts), (host) => ({ ...route, host })),
+  );
+
+/** The host the site folder's placement names `site`. */
+const siteHost = (site: string, hosts: Readonly<Record<string, string>>) =>
+  Option.match(Option.fromNullishOr(hosts[site]), {
+    onNone: () => Effect.fail(new ComposeError({ message: `unresolved site host '${site}'` })),
+    onSome: Effect.succeed,
   });

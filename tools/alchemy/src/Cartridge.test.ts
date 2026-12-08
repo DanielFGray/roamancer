@@ -17,6 +17,7 @@ import {
 import { instanceDatabaseName } from "./DerivedInstance.ts";
 import * as Deployments from "./Deployments.ts";
 import { routeTags } from "./Job.ts";
+import { resolveRoutes } from "./Compose.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import type * as FileSystem from "effect/FileSystem";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -323,6 +324,17 @@ describe("cartridge v2", () => {
         });
         decode({ site: site(), ...route({ pathPrefixes: ["/api"] }) });
         decode({ site: site(), services: [job({ routes: [{ host: "api.shop.example" }] })] });
+      });
+
+      it("asks a whole-host route on a site-folder host for path prefixes, since its host is known only at deploy", () => {
+        const route = (extra: object) => ({
+          services: [job({ routes: [{ host: { site: "shop" }, ...extra }] })],
+        });
+        assert.throws(() => decode({ site: site(), ...route({}) }), {
+          message: /Service 'shop-web' routes the whole site-folder host 'shop'/,
+        });
+        decode({ site: site(), ...route({ pathPrefixes: ["/api"] }) });
+        decode(route({}));
       });
     });
 
@@ -788,7 +800,10 @@ describe("cartridge v2", () => {
     const service = resources.find((resource) => resource._tag === "NomadService");
     assert.ok(service && service._tag === "NomadService");
     assert.deepEqual(
-      routeTags({ ...service.service, environment: [], secrets: [], migrate: undefined }),
+      routeTags({
+        ...service.service,
+        routes: Effect.runSync(resolveRoutes(service.service.routes ?? [], {})),
+      }),
       [
         "traefik.enable=true",
         "traefik.http.routers.private-app-tailnet.rule=PathPrefix(`/_tailnet/private-app/`)",

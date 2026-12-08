@@ -42,18 +42,34 @@ export type HealthCheck = typeof HealthCheck.Type;
 
 // Public routes carry host routing details. A tailnet route carries none: Tailscale Serve gives it
 // an HTTPS port on the control host and Traefik finds the job by name (see `tailnetPath`).
-const RouteHost = S.String.check(
+export const RouteHost = S.String.check(
   S.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
 );
-const PublicRoute = S.Struct({
+// A host a cartridge names through the site folder rather than as a literal. `site` is the key
+// of the site folder's placement `hosts` (Placement.ts), so a platform cartridge keeps the
+// installation's own host out of this repository; code and tests use a placeholder.
+export const SiteHostName = S.String.check(S.isPattern(/^[a-z][a-z0-9-]{0,62}$/));
+const SiteHost = S.Struct({ site: SiteHostName });
+
+const publicRouteFields = {
   access: S.Literals(["public"]).pipe(S.withDecodingDefaultKey(Effect.succeed("public" as const))),
-  host: RouteHost,
   pathPrefixes: S.optionalKey(S.NonEmptyArray(S.String.check(S.isPattern(/^\/[A-Za-z0-9_./-]*$/)))),
   responseHeaders: S.optionalKey(
     S.Array(S.Struct({ name: S.String.check(S.isPattern(/^[A-Za-z0-9-]+$/)), value: S.String })),
   ),
+};
+
+// What a cartridge file may say: a public host is either a literal or a site-folder host. The
+// rendered job only ever sees a literal, which `compose` resolves.
+const CartridgePublicRoute = S.Struct({
+  ...publicRouteFields,
+  host: S.Union([RouteHost, SiteHost]),
 });
+const PublicRoute = S.Struct({ ...publicRouteFields, host: RouteHost });
+
 const TailnetRoute = S.Struct({ access: S.Literals(["tailnet"]) });
+export const CartridgeRoute = S.Union([CartridgePublicRoute, TailnetRoute]);
+export type CartridgeRoute = typeof CartridgeRoute.Type;
 export const Route = S.Union([PublicRoute, TailnetRoute]);
 export type Route = typeof Route.Type;
 
@@ -218,9 +234,12 @@ export const cartridgeArray = <A extends S.Constraint>(schema: A) =>
 
 /**
  * One entry of a cartridge job's `environment`: a literal value, a role of one of the
- * cartridge's databases, a tailnet route, or the cartridge's Valkey key prefix. A cartridge never
- * spells a role name or a key prefix; it names what it wants, and `Cartridge.expand` resolves
- * that to the value of that instance, so a staged copy gets its own.
+ * cartridge's databases, a tailnet route, the cartridge's Valkey key prefix, or a site-folder
+ * host. A cartridge never spells a role name or a key prefix; it names what it wants, and
+ * `Cartridge.expand` resolves that to the value of that instance, so a staged copy gets its own.
+ * A site-folder host (`site`, a key of the placement's `hosts`) becomes `https://<host>` in
+ * `compose`; in a staged copy of the job that serves that host it becomes the staged route, as
+ * a live root URL does.
  */
 export const CartridgeEnvironmentEntry = S.Union([
   S.Struct({ name: EnvironmentVariable, value: S.String }),
@@ -230,14 +249,16 @@ export const CartridgeEnvironmentEntry = S.Union([
     role: S.Literals(["owner", "visitor"]),
   }),
   S.Struct({ name: EnvironmentVariable, route: ResourceName }),
+  S.Struct({ name: EnvironmentVariable, site: SiteHostName }),
   S.Struct({ name: EnvironmentVariable, valkey: S.Literals(["keyPrefix"]) }),
 ]);
 export type CartridgeEnvironmentEntry = typeof CartridgeEnvironmentEntry.Type;
 
-/** One entry of a rendered job's `environment`: the name and value the task sees. */
+/** One entry of an expanded job's `environment`: a literal value, or a reference `compose` resolves. */
 const EnvironmentValue = S.Union([
   S.Struct({ name: EnvironmentVariable, value: S.String }),
   S.Struct({ name: EnvironmentVariable, route: ResourceName }),
+  S.Struct({ name: EnvironmentVariable, site: SiteHostName }),
 ]);
 
 const JobBaseFields = {
@@ -263,7 +284,6 @@ const JobBaseFields = {
   storage: S.optionalKey(Storage),
   readOnlyMounts: S.optionalKey(S.Array(Storage)),
   placement: S.optionalKey(Placement),
-  routes: S.optionalKey(S.Array(Route)),
   command: S.optionalKey(S.String),
   args: S.optionalKey(S.Array(S.String)),
   connections: S.Array(ServiceConnection),
@@ -321,7 +341,7 @@ const migrateStep = <S extends S.Constraint>(secrets: S) =>
     secrets,
   });
 
-const atMostOneTailnetRoute = S.makeFilter((job: { routes?: ReadonlyArray<Route> }) =>
+const atMostOneTailnetRoute = S.makeFilter((job: { routes?: ReadonlyArray<{ access: string }> }) =>
   (job.routes?.filter((route) => route.access === "tailnet").length ?? 0) > 1
     ? "a job may have at most one tailnet route"
     : undefined,
@@ -354,6 +374,7 @@ export const ExpandedJob = S.Struct({
   ...JobBaseFields,
   workload: Workload,
   environment: S.Array(EnvironmentValue),
+  routes: S.optionalKey(S.Array(CartridgeRoute)),
   secrets: S.optionalKey(S.Array(ExpandedSecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(ExpandedSecretReference)))),
 }).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
@@ -363,6 +384,7 @@ export const Job = S.Struct({
   ...JobBaseFields,
   workload: Workload,
   environment: S.Array(S.Struct({ name: EnvironmentVariable, value: S.String })),
+  routes: S.optionalKey(S.Array(Route)),
   secrets: S.optionalKey(S.Array(SecretReference)),
   migrate: S.optionalKey(migrateStep(S.optionalKey(S.Array(SecretReference)))),
 }).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
@@ -376,7 +398,7 @@ export type Job = typeof Job.Type;
 export const CartridgeJob = S.Struct({
   ...JobBaseFields,
   environment: S.Array(CartridgeEnvironmentEntry),
-  routes: cartridgeArray(Route),
+  routes: cartridgeArray(CartridgeRoute),
   secrets: cartridgeArray(CartridgeSecretReference),
   migrate: S.optionalKey(migrateStep(cartridgeArray(CartridgeSecretReference))),
 }).check(hostNetworkPorts, atMostOneTailnetRoute, reservationWithinMemory);
@@ -765,7 +787,9 @@ export const tailnetPath = (job: string) => `/_tailnet/${job}/`;
  * Nomad registers a service before it is ready, so a job with an HTTP check has Traefik
  * check the same path too.
  */
-export const routeTags = (job: Job): ReadonlyArray<string> => {
+export const routeTags = (
+  job: Pick<Job, "name" | "healthCheck" | "routes">,
+): ReadonlyArray<string> => {
   const routes = job.routes ?? [];
   if (routes.length === 0) return [];
   const service = job.name;

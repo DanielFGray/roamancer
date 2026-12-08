@@ -172,7 +172,8 @@ the Traefik routes for static sites. `nixos/site` holds placeholder values. Host
 2. Set `OPS_SITE` to that folder in your shell.
 
 The Alchemy runner reads two more things from the folder: `placement.json` (where each static site
-runs) and any `platform/<folder>/cartridge.json`, the platform cartridges that belong to your
+runs, and the public hosts that cartridges name by key, such as `hosts.forge` for Forgejo) and
+any `platform/<folder>/cartridge.json`, the platform cartridges that belong to your
 installation, such as its DNS records. `ops switch` sends them with the runner's code; see
 [runner switch](docs/design/runner-switch.md).
 

@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { expand, Cartridge } from "./Cartridge.ts";
 import { compose } from "./Compose.ts";
-import { Job } from "./Job.ts";
+import { Job, toJobSpec } from "./Job.ts";
 import { NodeFileSystem } from "@effect/platform-node";
 import * as PostgresMajor from "./PostgresMajor.ts";
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
@@ -475,11 +475,11 @@ describe("Compose", () => {
     }
   });
 
-  it("gives Forgejo its migration login, the Postgres server's address and its tailnet URL", async () => {
+  it("gives Forgejo its migration login, the Postgres server's address and its public and tailnet URLs", async () => {
     const cartridge = readCartridge("../platform/forge/cartridge.json");
     const { constructors, nomadJobCalls } = makeConstructors();
 
-    await Effect.runPromise(compose(expand(cartridge), constructors));
+    await Effect.runPromise(compose(expand(cartridge), constructors, { forge: "git.example.com" }));
 
     const forgejo = nomadJobCalls.find((call) => call.id === "forgejo");
     assert.ok(forgejo);
@@ -493,9 +493,41 @@ describe("Compose", () => {
     assert.ok(login.address?.server);
     assert.deepEqual(
       forgejo.props.environment.find((entry) => entry.name === "FORGEJO__server__ROOT_URL"),
-      // The fake Tailscale Serve resource's URL: the job learns its own tailnet address.
-      { name: "FORGEJO__server__ROOT_URL", value: "https://forgejo.tail.example" },
+      // The site folder's public host: correct clone URLs for anonymous visitors.
+      { name: "FORGEJO__server__ROOT_URL", value: "https://git.example.com" },
     );
+    assert.deepEqual(
+      forgejo.props.environment.find((entry) => entry.name === "FORGEJO_TAILNET_URL"),
+      // The fake Tailscale Serve resource's URL: SSH_DOMAIN derives from it.
+      { name: "FORGEJO_TAILNET_URL", value: "https://forgejo.tail.example" },
+    );
+    // The public route's site-folder host resolves to a literal, so the ingress Traefik serves
+    // Forgejo there; the tailnet router is the one every tailnet route gets.
+    assert.deepEqual(toJobSpec(forgejo.props, "o").TaskGroups[0].Services[0].Tags, [
+      "traefik.enable=true",
+      "traefik.http.services.forgejo.loadbalancer.healthcheck.path=/api/healthz",
+      "traefik.http.services.forgejo.loadbalancer.healthcheck.interval=5s",
+      "traefik.http.routers.forgejo-tailnet.rule=PathPrefix(`/_tailnet/forgejo/`)",
+      "traefik.http.routers.forgejo-tailnet.entrypoints=tailnet",
+      "traefik.http.routers.forgejo-tailnet.service=forgejo",
+      "traefik.http.middlewares.forgejo-tailnet-strip.stripprefix.prefixes=/_tailnet/forgejo",
+      "traefik.http.middlewares.forgejo-tailnet-unprefix.headers.customrequestheaders.X-Forwarded-Prefix=",
+      "traefik.http.routers.forgejo-tailnet.middlewares=forgejo-tailnet-strip,forgejo-tailnet-unprefix",
+      "traefik.http.routers.forgejo-1.rule=Host(`git.example.com`)",
+      "traefik.http.routers.forgejo-1.entrypoints=web",
+      "traefik.http.routers.forgejo-1.service=forgejo",
+    ]);
+  });
+
+  it("fails a cartridge whose site-folder host the placement does not name", async () => {
+    const cartridge = readCartridge("../platform/forge/cartridge.json");
+    const { constructors } = makeConstructors();
+
+    const error = await Effect.runPromise(
+      Effect.flip(compose(expand(cartridge), constructors, {})),
+    );
+
+    assert.equal(error.message, "unresolved site host 'forge'");
   });
 
   it("resolves otel-collector connection to openobserve resource id", async () => {

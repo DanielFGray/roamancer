@@ -1,7 +1,8 @@
 /**
- * Where each app's static site runs and whether a container app's DNS record goes through the
- * Cloudflare proxy cache: `placement.json` in the site folder that OPS_SITE names, which holds
- * the installation's facts (docs/design/static-site-placement.md). An app repository declares its
+ * Where each app's static site runs, whether a container app's DNS record goes through the
+ * Cloudflare proxy cache, and the public hosts that cartridges name by key: `placement.json` in
+ * the site folder that OPS_SITE names, which holds the installation's facts
+ * (docs/design/static-site-placement.md). An app repository declares its
  * site; this file, owned by the installation, places it. Moving a site is one edit there, which
  * reaches the runner with `ops switch`. nixos/site/placement.json is the placeholder.
  */
@@ -13,6 +14,7 @@ import * as S from "effect/Schema";
 import * as nodePath from "node:path";
 import { AppName } from "./Workload.ts";
 import { siteFolder } from "./Site.ts";
+import { RouteHost, SiteHostName } from "./Job.ts";
 
 export const SiteBackend = S.Literals(["cloudflare", "ingress"]);
 export type SiteBackend = typeof SiteBackend.Type;
@@ -20,6 +22,10 @@ export type SiteBackend = typeof SiteBackend.Type;
 export const Placement = S.Struct({
   sites: S.Record(AppName, SiteBackend),
   proxyCache: S.Record(AppName, S.Boolean),
+  // A public host the installation owns, keyed by the name a cartridge gives it (`{ "site": name }`
+  // as a public route's host or an environment entry). The host names one installation, so it
+  // lives here; the roamancer repository holds only placeholders.
+  hosts: S.Record(SiteHostName, RouteHost).pipe(S.withDecodingDefaultKey(Effect.succeed({}))),
 });
 export type Placement = typeof Placement.Type;
 
