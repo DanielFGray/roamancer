@@ -27,7 +27,7 @@ ops switch --rollback                      # back to the runner code before the 
 ops stage ../my-app                  # on a branch: sign off its pushed commit and have the control host deploy <app>--<slug>, a tailnet-only copy
 ops discard giglist-staged                 # destroy a staged copy; a branch stage is also forgotten
 ops signoff                          # in an app repository: run scripts/verify on HEAD's exported tree, build or find its images, and record the signoff
-ops signoff install                  # once per clone: verify and sign off each pushed main, develop, or recorded branch-stage tree first
+ops signoff install                  # once per clone: this repo's only pre-push check; verifies every pushed tree, signs off main, develop or a recorded branch stage
 ops signoff list giglist             # that app's signoffs on the control host, newest first
 ops promote                         # on a clean main: merge develop, commit the migration, sign off; print the push command
 ops promote release                 # promote another local branch
