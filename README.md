@@ -245,7 +245,7 @@ secrets, and staged releases work, is in [tools/alchemy/README.md](tools/alchemy
 ```sh
 cd tools/alchemy
 bun install
-bun test
+bun run test
 bun run typecheck
 bun run lint
 bun run format
