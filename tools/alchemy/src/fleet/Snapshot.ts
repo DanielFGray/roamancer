@@ -1,11 +1,12 @@
 /**
  * The fleet snapshot's shape: what the fleet service serves, `ops dash` prints and the
- * fleet page shows. FleetStatus.ts reads it. This module imports only Schema and the
+ * fleet page shows. FleetStatus.ts reads it. This module imports only Effect and the
  * queue's vocabularies, so the page can decode it in a browser.
  *
  * Each section is read on its own. A section whose source fails is Unavailable with the
  * reason, so a failing node-stats read still shows the jobs.
  */
+import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { JobState, MirrorStatus, ReconcileStatus } from "../queue/Kinds.ts";
 
@@ -22,6 +23,12 @@ export const JobStatus = S.Struct({
   running: S.Number,
   starting: S.Number,
   queued: S.Number,
+  // Task restarts in the last hour, across the job's running allocations: the signal a
+  // crash loop gives while health still reads clean between restarts. Nomad keeps only the
+  // latest ten events per task, so a count above zero proves a recent restart, and a task
+  // that restarted many times shows about three, not the total. A runner older than this
+  // field sends none, so decoding defaults it to zero.
+  restartsLastHour: S.Number.pipe(S.withDecodingDefaultKey(Effect.succeed(0))),
   checks: S.Array(S.Struct({ service: S.String, status: S.String })),
   // The jobs it connects to that are down or stopped. A job whose own state is healthy
   // is degraded while any is listed.
@@ -36,6 +43,20 @@ export type JobStatus = typeof JobStatus.Type;
 /** The job's page in Nomad's UI, at `<base>/ui/jobs/<job>`. */
 export const nomadJobUrl = (base: string, job: string): string =>
   new URL(`/ui/jobs/${encodeURIComponent(job)}`, base).toString();
+
+/**
+ * A job's allocations and recent restarts, in the words `ops dash`, `ops tui` and the fleet
+ * page print: the restarts appear only when there were any in the last hour.
+ */
+export const jobCounts = (job: JobStatus): string =>
+  [
+    `${job.running} running`,
+    ...(job.starting > 0 ? [`${job.starting} starting`] : []),
+    ...(job.queued > 0 ? [`${job.queued} queued`] : []),
+    ...(job.restartsLastHour > 0
+      ? [`${job.restartsLastHour} restart${job.restartsLastHour === 1 ? "" : "s"}`]
+      : []),
+  ].join(", ");
 
 const Usage = S.Struct({ used: S.Number, total: S.Number });
 

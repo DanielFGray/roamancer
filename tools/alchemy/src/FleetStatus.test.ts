@@ -6,11 +6,18 @@ import * as Option from "effect/Option";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { PlatformError } from "effect";
+import { TestClock } from "effect/testing";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { inMemoryState } from "alchemy/State";
 import * as S from "effect/Schema";
-import { Nomad, NodeSchema, NodeStatsSchema, PlacedAllocationSchema } from "./Nomad.ts";
+import {
+  Nomad,
+  NodeSchema,
+  NodeStatsSchema,
+  type PlacedAllocation,
+  PlacedAllocationSchema,
+} from "./Nomad.ts";
 import { Deployments } from "./Deployments.ts";
 import { Store } from "./queue/Store.ts";
 import {
@@ -23,10 +30,10 @@ import {
   withDependencies,
 } from "./FleetStatus.ts";
 import {
+  JobStatus,
   jobDashboard,
   jobDashboardUrl,
   nomadJobUrl,
-  type JobStatus,
   type ReconcileOutcome,
   type Snapshot,
 } from "./fleet/Snapshot.ts";
@@ -35,6 +42,11 @@ import { viewUrl } from "./OpenObserveDashboard.ts";
 import type { Job } from "./queue/Schema.ts";
 
 const job = { status: "running", type: "service", running: 1, starting: 0, queued: 0, checks: [] };
+
+const minute = 60_000;
+
+// The instant the test clock is set to before each snapshot read, so every event's age is exact.
+const now = Date.parse("2026-12-07T12:00:00.000Z");
 
 describe("health", () => {
   it("calls a registered job with nothing placed down, though Nomad calls it running", () => {
@@ -63,24 +75,30 @@ describe("nomadJobUrl", () => {
 
 describe("snapshot", () => {
   const base = "https://control.tail.example:4646";
-  // Nomad dies on every call except the four this snapshot makes, so a read the trim left
-  // behind fails the test.
-  const nomad = Nomad.of({
-    ...unusedNomad,
-    jobs: () =>
-      Effect.succeed([
-        {
-          ID: "giglist-api",
-          Type: "service",
-          Status: "running",
-          JobSummary: { Summary: { app: { Running: 0, Queued: 1 } } },
-          JobModifyIndex: 1,
-        },
-      ]),
-    placedAllocations: () => Effect.succeed([]),
-    job: () => Effect.succeed(Option.none()),
-    nodes: () => Effect.succeed([]),
-  });
+  // Nomad dies on every call except the four the snapshot makes, plus a check read for an
+  // allocation the test placed: a read the trim left behind, or a check read with nothing
+  // placed, fails the test.
+  const nomad = (allocations: ReadonlyArray<PlacedAllocation>) =>
+    Nomad.of({
+      ...unusedNomad,
+      jobs: () =>
+        Effect.succeed([
+          {
+            ID: "giglist-api",
+            Type: "service",
+            Status: "running",
+            JobSummary: { Summary: { app: { Running: 0, Queued: 1 } } },
+            JobModifyIndex: 1,
+          },
+        ]),
+      placedAllocations: () => Effect.succeed(allocations),
+      job: () => Effect.succeed(Option.none()),
+      allocationChecks: (id) =>
+        allocations.some((allocation) => allocation.ID === id)
+          ? Effect.succeed(Option.none())
+          : Effect.die(`Nomad.allocationChecks called for the unplaced ${id}`),
+      nodes: () => Effect.succeed([]),
+    });
   const deployments = Deployments.of({
     list: unused("Deployments", "list"),
     latest: unused("Deployments", "latest"),
@@ -167,16 +185,25 @@ describe("snapshot", () => {
       );
     });
 
-  const read = (spawner: Spawner.ChildProcessSpawner["Service"]) =>
+  const read = (
+    spawner: Spawner.ChildProcessSpawner["Service"],
+    allocations: ReadonlyArray<PlacedAllocation> = [],
+  ) =>
     Effect.runPromise(
-      snapshot().pipe(
+      Effect.gen(function* () {
+        // The snapshot reads its window from the Effect clock; the test clock puts that
+        // instant at `now`, so every event's age is exact.
+        yield* TestClock.setTime(now);
+        return yield* snapshot();
+      }).pipe(
         Effect.provide(
           Layer.mergeAll(
-            Layer.succeed(Nomad, nomad),
+            Layer.succeed(Nomad, nomad(allocations)),
             Layer.succeed(Deployments, deployments),
             Layer.succeed(Store, store),
             Layer.succeed(Spawner.ChildProcessSpawner, spawner),
             inMemoryState(),
+            TestClock.layer(),
           ),
         ),
       ),
@@ -196,7 +223,68 @@ describe("snapshot", () => {
     const shown = taken.jobs.items[0]!;
     assert.ok(!("allocations" in shown));
     assert.ok(!("blockedBy" in shown));
+    assert.equal(shown.restartsLastHour, 0);
+    assert.doesNotMatch(render(taken), /restart/);
     assert.doesNotMatch(render(taken), /waiting:/);
+  });
+
+  it("sums the Restarting events of every running allocation, and only those", async () => {
+    const taken = await read(tailscale("control.tail.example."), [
+      allocationOf({
+        id: "first",
+        job: "giglist-api",
+        status: "running",
+        tasks: {
+          app: [
+            { type: "Restarting", at: now - 5 * minute },
+            { type: "Started", at: now - 5 * minute + 1_000 },
+          ],
+        },
+      }),
+      allocationOf({
+        id: "second",
+        job: "giglist-api",
+        status: "running",
+        tasks: { app: [{ type: "Restarting", at: now - 50 * minute }] },
+      }),
+      allocationOf({
+        id: "stopped",
+        job: "giglist-api",
+        status: "complete",
+        tasks: { app: [{ type: "Restarting", at: now - 5 * minute }] },
+      }),
+      allocationOf({
+        id: "other-job",
+        job: "other-job",
+        status: "running",
+        tasks: { app: [{ type: "Restarting", at: now - 5 * minute }] },
+      }),
+    ]);
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    assert.equal(taken.jobs.items[0]?.restartsLastHour, 2);
+    assert.match(render(taken), /2 restarts/);
+  });
+
+  it("counts a restart only inside the hour, and not one stamped in the future", async () => {
+    const taken = await read(tailscale("control.tail.example."), [
+      allocationOf({
+        id: "bounds",
+        job: "giglist-api",
+        status: "running",
+        tasks: {
+          app: [
+            { type: "Restarting", at: now - 60 * minute },
+            { type: "Restarting", at: now - 60 * minute - 1 },
+            { type: "Restarting", at: now + minute },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(taken.jobs._tag, "Available");
+    if (taken.jobs._tag !== "Available") return;
+    assert.equal(taken.jobs.items[0]?.restartsLastHour, 1);
+    assert.match(render(taken), /1 restart\b/);
   });
 
   for (const failure of ["exits 1", "missing"] as const) {
@@ -260,6 +348,60 @@ const allocation = (NodeName: string, ClientStatus: string, MemoryMB: number) =>
       Tasks: { server: { Cpu: { CpuShares: 500 }, Memory: { MemoryMB, MemoryMaxMB: 0 } } },
     },
   });
+
+// One allocation on a node, its tasks carrying the given events at times in ms.
+const allocationOf = (props: {
+  readonly id: string;
+  readonly job: string;
+  readonly status: string;
+  readonly tasks: Readonly<Record<string, ReadonlyArray<{ type: string; at: number }>>>;
+}): PlacedAllocation =>
+  S.decodeUnknownSync(PlacedAllocationSchema)({
+    ID: props.id,
+    JobID: props.job,
+    TaskGroup: "app",
+    NodeName: "dev",
+    DesiredStatus: "run",
+    ClientStatus: props.status,
+    JobVersion: 1,
+    CreateTime: 1_000_000,
+    TaskStates: Object.fromEntries(
+      Object.entries(props.tasks).map(([name, events]) => [
+        name,
+        {
+          State: "running",
+          Failed: false,
+          Restarts: events.filter((event) => event.type === "Restarting").length,
+          Events: events.map((event) => ({
+            Type: event.type,
+            DisplayMessage: "task event",
+            Time: event.at * 1e6,
+            Details: null,
+          })),
+        },
+      ]),
+    ),
+    AllocatedResources: null,
+  });
+
+describe("JobStatus", () => {
+  it("decodes a job from a runner older than the restart count as a count of zero", () => {
+    const older = {
+      name: "giglist-api",
+      type: "service",
+      version: 1,
+      images: [],
+      health: "healthy" as const,
+      running: 1,
+      starting: 0,
+      queued: 0,
+      checks: [],
+      dependencies: [],
+      nomadUiUrl: null,
+    };
+    assert.equal(S.decodeUnknownSync(JobStatus)(older).restartsLastHour, 0);
+  });
+});
 
 describe("nodeStatus", () => {
   it("sums reservations of running allocations on the node, against capacity less the node's own reserve", () => {
@@ -462,6 +604,7 @@ describe("withDependencies", () => {
     queued: 0,
     checks: [],
     dependencies: [],
+    restartsLastHour: 0,
     nomadUiUrl: nomadJobUrl("https://control.tail.example:4646", name),
   });
 
