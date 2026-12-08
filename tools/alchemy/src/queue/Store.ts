@@ -971,14 +971,14 @@ const migrations: ReadonlyArray<
     )
   `,
 
-  // The timer queues a stage only when the refs its reconcile reads moved, so a run records
-  // those commits on its row (`refs_seen`, JSON). A row stored before the column existed has
-  // null, which queues it once more; that run records them.
-  (sql) => sql`ALTER TABLE reconciles ADD COLUMN refs_seen TEXT`,
-
-  // The develop copy also retires when the live stage's recorded release holds develop's head.
-  // That release can land with no ref moved (a login or a retry releases a pushed tree), so the
-  // develop copy's run records the release it compared (`release_seen`). A row stored before
-  // the column existed has null, so a develop copy with a release on record is queued once more.
-  (sql) => sql`ALTER TABLE reconciles ADD COLUMN release_seen TEXT`,
+  // The timer queues a stage only when an input its reconcile reads moved, so a run records
+  // those inputs on its row: the commits of the refs it watched (`refs_seen`, JSON) and, for the
+  // develop copy, the live stage's release it compared (`release_seen`), which a login or a
+  // retry can move with no push. A row stored before the columns existed has null refs, which
+  // queues it once more; that run records them.
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`ALTER TABLE reconciles ADD COLUMN refs_seen TEXT`;
+      yield* sql`ALTER TABLE reconciles ADD COLUMN release_seen TEXT`;
+    }),
 ];

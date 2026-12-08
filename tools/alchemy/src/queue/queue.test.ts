@@ -1776,7 +1776,7 @@ describe("queue reconcile jobs", () => {
     ...patch,
   });
 
-  it("migrations 6, 7, 13 and 14 add the reconciles table to an existing v5 database", async () => {
+  it("migrations 6, 7 and 13 add the reconciles table to an existing v5 database", async () => {
     const { root, paths } = tempRoot();
     try {
       await withStore(paths, fakeUnits().layer, Effect.void);
@@ -1787,7 +1787,7 @@ describe("queue reconcile jobs", () => {
           `
           const { Database } = require("bun:sqlite");
           const db = new Database(${JSON.stringify(paths.database)});
-          db.run("DELETE FROM schema_migrations WHERE version IN (6, 7, 11, 13, 14)");
+          db.run("DELETE FROM schema_migrations WHERE version IN (6, 7, 11, 13)");
           db.run("DROP TABLE mirrors");
           db.run("DROP TABLE reconciles");
           db.close();
@@ -1816,7 +1816,7 @@ describe("queue reconcile jobs", () => {
     }
   });
 
-  it("migrations 7, 11, 13 and 14 key an existing app's row and queued job by its live stage, rename no-main, keep a release's commit as deployed, and add refs_seen and release_seen", async () => {
+  it("migrations 7, 11 and 13 key an existing app's row and queued job by its live stage, rename no-main, keep a release's commit as deployed, and add refs_seen and release_seen", async () => {
     const { root, paths } = tempRoot();
     try {
       const id = await withStore(
@@ -1833,7 +1833,7 @@ describe("queue reconcile jobs", () => {
           `
           const { Database } = require("bun:sqlite");
           const db = new Database(${JSON.stringify(paths.database)});
-          db.run("DELETE FROM schema_migrations WHERE version IN (7, 11, 13, 14)");
+          db.run("DELETE FROM schema_migrations WHERE version IN (7, 11, 13)");
           db.run("DROP TABLE mirrors");
           db.run("UPDATE jobs SET payload = json_set(json_remove(payload, '$.stage'), '$.app', 'shop') WHERE id = ${id}");
           db.run("DROP TABLE reconciles");
@@ -1876,7 +1876,7 @@ describe("queue reconcile jobs", () => {
     }
   });
 
-  it("migrations 13 and 14 add refs_seen and release_seen with null for a row stored before them, so the timer queues it once", async () => {
+  it("migration 13 adds refs_seen and release_seen with null for a row stored before it, so the timer queues it once", async () => {
     const { root, paths } = tempRoot();
     try {
       await withStore(
@@ -1897,7 +1897,7 @@ describe("queue reconcile jobs", () => {
           const db = new Database(${JSON.stringify(paths.database)});
           db.run("ALTER TABLE reconciles DROP COLUMN release_seen");
           db.run("ALTER TABLE reconciles DROP COLUMN refs_seen");
-          db.run("DELETE FROM schema_migrations WHERE version IN (13, 14)");
+          db.run("DELETE FROM schema_migrations WHERE version = 13");
           db.close();
           `,
         ],
