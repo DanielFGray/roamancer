@@ -6,14 +6,17 @@
  * What verify checks is the project's own choice; the platform requires it to exit 0 and the
  * runner to have recorded an image for the tree.
  *
- * `ops signoff install` writes a git pre-push hook that runs `ops signoff pre-push`. Before a
- * push of `main` or `develop` to any remote, it runs verify on each pushed tree that has no
- * signoff yet and records it, so a tree whose verify fails never leaves the machine on those
- * branches. Main's current migrations are checked even when its tree has a signoff.
+ * `ops signoff install` writes a git pre-push hook that runs `ops signoff pre-push`. Before any
+ * push, it runs verify once on each pushed branch tree that this clone has not verified and that
+ * has no signoff, so a failing tree never leaves the machine. It records a signoff only for
+ * `main`, `develop` and a branch with a recorded stage, because those pushes deploy. The hook is
+ * the push's only check: an app's pre-push holds no other command. Main's current migrations are
+ * checked even when its tree has a signoff.
  */
 import { createHash } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { Console, Context, Effect, FileSystem, Layer, Option, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess } from "effect/process";
@@ -82,7 +85,7 @@ const signoff = Command.make(
       }),
     ).pipe(
       Command.withDescription(
-        "Write a pre-push hook in this repository that verifies and signs off each pushed main, develop and recorded branch-stage tree",
+        "Write this repository's only pre-push check: verify every pushed tree once and sign off main, develop and recorded branch-stage trees",
       ),
     ),
     Command.make(
@@ -105,16 +108,13 @@ const signoff = Command.make(
             (error) => new OpsError({ message: `read the hook's stdin: ${error.message}` }),
           ),
         );
-        // Check every main destination before looking up a reusable develop signoff.
+        // Check every main destination before any tree is verified or signed off.
         for (const commit of mainPushes(lines)) yield* checkProduction(folder, commit);
-        for (const commit of deployPushes(lines)) yield* ensureSignoff(folder, commit);
-        for (const push of branchPushes(lines)) {
-          yield* ensureBranchStageSignoff(folder, push.commit, push.branch);
-        }
+        yield* checkPushedTrees(folder, pushCommits(lines));
       }),
     ).pipe(
       Command.withDescription(
-        "Refuse current SQL on main; verify and sign off pushed main, develop and branch-stage trees with no signoff",
+        "Run scripts/verify once on every pushed tree, and sign off a pushed main, develop or recorded branch-stage tree that has none",
       ),
     ),
   ]),
@@ -125,16 +125,17 @@ export const commands = [signoff];
 
 /** Verify and record the prepared production commit without changing signoff identity. */
 export const record = Effect.fn("Signoff.record")(function* (folder: string, commit: string) {
-  yield* signOff(folder, commit);
+  const signoff = yield* signOff(folder, commit);
+  yield* markVerified(yield* verifiedCache(folder), signoff);
 });
 
-/**
- * Verify, find or build each image the cartridge releases (its service image, its site image,
- * or both), and record. The scope holds verify's archive until the builds have read it.
- */
-const signOff = Effect.fn("Signoff.signOff")(function* (folder: string, commit: string) {
-  const verified = yield* verify(folder, commit);
-  const images = yield* releaseImages(verified.cartridge, (yield* Site).registry).pipe(
+/** Build or find each image the cartridge releases (its service, its site, or both), then record. */
+const buildAndSend = Effect.fn("Signoff.buildAndSend")(function* (
+  record: SignoffSend,
+  archive: string,
+  cartridge: Cartridge.Cartridge,
+) {
+  const images = yield* releaseImages(cartridge, (yield* Site).registry).pipe(
     Effect.mapError((error) => new OpsError({ message: error.message })),
   );
   const builder = yield* Builder;
@@ -142,13 +143,39 @@ const signOff = Effect.fn("Signoff.signOff")(function* (folder: string, commit: 
     buildOrder(images),
     (image) =>
       builder.findOrBuild(
-        verified.archive,
-        { ...image, key: verified.record.tree },
-        verified.cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
+        archive,
+        { ...image, key: record.tree },
+        cartridge.build?.memoryMB ?? defaultBuildMemoryMB,
       ),
     { discard: true },
   );
-  yield* send(verified.record);
+  yield* send(record);
+});
+
+/** Verify `commit`'s tree, build or find its images, and record it. */
+const signOff = Effect.fn("Signoff.signOff")(function* (folder: string, commit: string) {
+  const verified = yield* verify(folder, commit);
+  yield* buildAndSend(verified.record, verified.archive, verified.cartridge);
+  return verified.record;
+}, Effect.scoped);
+
+/**
+ * Record the signoff of a tree this clone verified before: export the tree for the image build,
+ * without running verify again. The record's summary and hash come from that earlier verify.
+ */
+const signOffVerified = Effect.fn("Signoff.signOffVerified")(function* (
+  folder: string,
+  commit: string,
+  record: SignoffSend,
+) {
+  const exported = yield* exportTree(
+    folder,
+    commit,
+    "to sign off a tree this clone already verified",
+  );
+  const current = { ...record, commit: exported.sha };
+  yield* buildAndSend(current, exported.archive, exported.cartridge);
+  return record;
 }, Effect.scoped);
 
 const checkProduction = Effect.fn("Signoff.checkProduction")(function* (
@@ -169,37 +196,19 @@ const mainPushes = (stdin: string): ReadonlyArray<string> =>
       .join("\n"),
   );
 
-/**
- * The commits a push sends to `main` or `develop`, from the lines git gives a pre-push hook on stdin
- * (`<local ref> <local sha> <remote ref> <remote sha>`). A deletion sends no commit.
- */
-export const deployPushes = (stdin: string): ReadonlyArray<string> => {
-  const commits = stdin
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/))
-    .filter(
-      ([, local, remote]) =>
-        remote !== undefined &&
-        deployRefs.includes(remote) &&
-        local !== undefined &&
-        !/^0+$/.test(local),
-    )
-    .map(([, local]) => local!);
-  return [...new Set(commits)];
-};
-
-/** One branch a push sends, other than `main` and `develop`. */
+/** One branch a push sends, from git's pre-push stdin. */
 export interface BranchPush {
   readonly commit: string;
   readonly branch: string;
 }
 
 /**
- * The branches a push sends, other than `main` and `develop`, from git's pre-push stdin. A
- * branch is named whole, such as `feat/rocks`, because the stage it may have names only its slug.
- * A deletion and a tag send no branch.
+ * The branch commits a push sends, from the lines git gives a pre-push hook on stdin
+ * (`<local ref> <local sha> <remote ref> <remote sha>`). A branch is named whole, such as
+ * `feat/rocks`, because the stage it may have names only its slug. A deletion and a tag send no
+ * branch; the same branch listed twice is returned once.
  */
-export const branchPushes = (stdin: string): ReadonlyArray<BranchPush> => {
+export const pushCommits = (stdin: string): ReadonlyArray<BranchPush> => {
   const pushes = stdin
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
@@ -207,7 +216,6 @@ export const branchPushes = (stdin: string): ReadonlyArray<BranchPush> => {
       ([, local, remote]) =>
         remote !== undefined &&
         remote.startsWith("refs/heads/") &&
-        !deployRefs.includes(remote) &&
         local !== undefined &&
         !/^0+$/.test(local),
     )
@@ -222,6 +230,15 @@ export const branchPushes = (stdin: string): ReadonlyArray<BranchPush> => {
   );
 };
 
+/** The commits a push sends to `main` or `develop`. A deletion sends no commit. */
+export const deployPushes = (stdin: string): ReadonlyArray<string> => [
+  ...new Set(
+    pushCommits(stdin)
+      .filter(({ branch }) => deployRefs.includes(`refs/heads/${branch}`))
+      .map(({ commit }) => commit),
+  ),
+];
+
 /** Last 20 lines of `text`, ANSI removed, at most 4096 bytes (the end of that slice when longer). */
 export const summarizeLog = (text: string): string => {
   const cleaned = text.replace(ansi, "");
@@ -234,13 +251,16 @@ export const summarizeLog = (text: string): string => {
 };
 
 /**
- * Export `commit`'s tree once, run its `scripts/worktree-setup` (when present) and
- * `scripts/verify` there, and return the signoff record and build archive. The export holds only committed files, so uncommitted edits,
- * ignored files such as `.env`, and the checkout's `node_modules` cannot change the result:
- * the record says exactly which tree passed. The export has no `.git`. The export and the
- * archive live in the caller's scope, so the archive is still there for the image build.
+ * Export `commit`'s tree into a temporary folder and return it with the cartridge and a build
+ * archive. The export holds only committed files, so uncommitted edits, ignored files such as
+ * `.env`, and the checkout's `node_modules` cannot reach a check or an image. The export has no
+ * `.git`. The caller's scope holds both folders, so the archive is still there for a build.
  */
-const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: string) {
+const exportTree = Effect.fn("Signoff.exportTree")(function* (
+  folder: string,
+  commit: string,
+  purpose: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const sha = (yield* output("git", [
     "-C",
@@ -253,11 +273,25 @@ const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: st
   yield* requireFreeSpace(tmpdir());
   const exported = yield* fs.makeTempDirectoryScoped();
   const archive = `${yield* fs.makeTempDirectoryScoped()}/tree.tar`;
-  yield* Git.exportArchive(folder, sha, archive, "to verify");
+  yield* Git.exportArchive(folder, sha, archive, purpose);
   yield* Git.unpack(archive, exported);
   const cartridge = yield* Cartridge.decodeFile(
     `${exported}/cartridge.json`,
     Cartridge.AppCartridge,
+  );
+  return { sha, tree, exported, archive, cartridge };
+});
+
+/**
+ * Run `scripts/worktree-setup` (when present) and `scripts/verify` in `commit`'s exported tree,
+ * and return the signoff record with the archive the image build reads.
+ */
+const verify = Effect.fn("Signoff.verify")(function* (folder: string, commit: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const { sha, tree, exported, archive, cartridge } = yield* exportTree(
+    folder,
+    commit,
+    "to verify",
   );
   if (!(yield* fs.exists(`${exported}/scripts/verify`))) {
     return yield* new OpsError({
@@ -444,74 +478,191 @@ const script = Effect.fn("Signoff.script")(function* (directory: string, path: s
   return text;
 }, Effect.scoped);
 
-/**
- * Give `commit`'s tree a signoff unless the control host has one: run verify, ensure its image
- * exists, and record the result, so a failing verify or build refuses the push. Commits with the same tree are
- * verified once, because the second finds the first's record. A host that does not answer
- * only warns and lets the push through: afterwards reconcile still waits for a signoff.
- */
-const ensureSignoff = Effect.fn("Signoff.ensureSignoff")(function* (
+/** One pushed tree, with every branch this push sends it to. */
+interface PushedTree {
+  readonly commit: string;
+  readonly branches: Array<string>;
+}
+
+/** Group a push's commits by tree, so two refs that send one tree are checked once. */
+const pushedTrees = Effect.fn("Signoff.pushedTrees")(function* (
   folder: string,
-  commit: string,
+  pushes: ReadonlyArray<BranchPush>,
 ) {
-  const cartridge = yield* Cartridge.decodeText(
-    yield* output("git", ["-C", folder, "show", `${commit}:cartridge.json`]),
-    Cartridge.AppCartridge,
-  );
-  const tree = (yield* output("git", ["-C", folder, "rev-parse", `${commit}^{tree}`])).trim();
-  const signoffs = yield* (yield* Remote).listSignoffs(cartridge.name).pipe(
-    Effect.map(Option.some),
-    Effect.catchTag("OpsError", (error) =>
-      Console.error(
-        `ops signoff: ${error.message}\nThe push continues: the control host did not answer, so tree ${tree.slice(0, 12)} was not checked. Reconcile deploys it only after a signoff.`,
-      ).pipe(Effect.as(Option.none<ReadonlyArray<{ readonly tree: string }>>())),
-    ),
-  );
-  if (Option.isNone(signoffs) || signoffs.value.some((row) => row.tree === tree)) return;
-  yield* Console.error(
-    `${cartridge.name} tree ${tree.slice(0, 12)} has no signoff; running scripts/verify before the push`,
-  );
-  yield* signOff(folder, commit);
+  const trees = new Map<string, PushedTree>();
+  for (const push of pushes) {
+    const tree = (yield* output("git", [
+      "-C",
+      folder,
+      "rev-parse",
+      `${push.commit}^{tree}`,
+    ])).trim();
+    const entry = trees.get(tree);
+    if (entry === undefined) trees.set(tree, { commit: push.commit, branches: [push.branch] });
+    else if (!entry.branches.includes(push.branch)) entry.branches.push(push.branch);
+  }
+  return trees;
+});
+
+/** The clone's record of the trees it verified, under its git common directory. */
+interface VerifiedCache {
+  readonly root: string;
+}
+
+/**
+ * The folder holding this clone's verified trees. `--git-common-dir` is the main checkout's
+ * `.git` even from a linked worktree, so every worktree of the clone shares the record.
+ */
+const verifiedCache = Effect.fn("Signoff.verifiedCache")(function* (folder: string) {
+  const common = (yield* output("git", ["-C", folder, "rev-parse", "--git-common-dir"])).trim();
+  const base = common.startsWith("/") ? common : resolve(folder, common);
+  return { root: join(base, "ops-signoff", "verified") };
+});
+
+/** The signoff a cached verify would have sent; the cache stores it so a later push can record it. */
+const VerifiedRecord = S.Struct({
+  app: S.String,
+  tree: S.String,
+  commit: S.String,
+  summary: S.String,
+  logSha256: S.String,
 });
 
 /**
- * Sign off a pushed branch that has a recorded branch stage, so the reconcile that follows the
- * branch deploys this commit. A branch with no recorded stage is left alone: it may be an
- * ordinary push, and nothing would deploy it.
+ * The record of a tree this clone verified, or none when the cache lost it. The file holds the
+ * record verify produced, so a tree pushed later to a deploy branch can be signed off without
+ * running verify again.
  */
-const ensureBranchStageSignoff = Effect.fn("Signoff.ensureBranchStageSignoff")(function* (
-  folder: string,
-  commit: string,
-  branch: string,
+const verifiedRecord = Effect.fn("Signoff.verifiedRecord")(function* (
+  cache: VerifiedCache,
+  tree: string,
 ) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(join(cache.root, tree)).pipe(Effect.option);
+  if (Option.isNone(text)) return Option.none<SignoffSend>();
+  const record = S.decodeUnknownOption(S.fromJsonString(VerifiedRecord))(text.value);
+  if (Option.isNone(record) || record.value.tree !== tree) return Option.none<SignoffSend>();
+  return record;
+});
+
+/** Write the record only after the tree's check has passed; a lost record only costs a rerun. */
+const markVerified = Effect.fn("Signoff.markVerified")(function* (
+  cache: VerifiedCache,
+  record: SignoffSend,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(cache.root, { recursive: true });
+  yield* fs.writeFileString(join(cache.root, record.tree), `${JSON.stringify(record)}\n`);
+});
+
+/** The cartridge's name at `commit`, or none when that tree has no readable cartridge. */
+const appName = Effect.fn("Signoff.appName")(function* (folder: string, commit: string) {
   const text = yield* output("git", ["-C", folder, "show", `${commit}:cartridge.json`]).pipe(
     Effect.option,
   );
-  if (Option.isNone(text)) return;
+  if (Option.isNone(text)) return Option.none<string>();
   const cartridge = yield* Cartridge.decodeText(text.value, Cartridge.AppCartridge).pipe(
     Effect.option,
   );
-  if (Option.isNone(cartridge)) return;
-  const stages = yield* (yield* Remote).branchStages(cartridge.value.name).pipe(
+  return Option.map(cartridge, (value) => value.name);
+});
+
+const hostSignoffs = Effect.fn("Signoff.hostSignoffs")(function* (app: string, tree: string) {
+  return yield* (yield* Remote).listSignoffs(app).pipe(
     Effect.map(Option.some),
     Effect.catchTag("OpsError", (error) =>
       Console.error(
-        `ops signoff: ${error.message}\nThe push continues: the control host did not answer, so branch ${branch} was not checked for a stage.`,
+        `ops signoff: ${error.message}\nThe push continues: the control host did not answer, so tree ${tree.slice(0, 12)} was not checked for a signoff. Reconcile deploys it only after a signoff.`,
+      ).pipe(Effect.as(Option.none<ReadonlyArray<{ readonly tree: string }>>())),
+    ),
+  );
+});
+
+const hostBranchStages = Effect.fn("Signoff.hostBranchStages")(function* (
+  app: string,
+  branches: ReadonlyArray<string>,
+) {
+  return yield* (yield* Remote).branchStages(app).pipe(
+    Effect.map(Option.some),
+    Effect.catchTag("OpsError", (error) =>
+      Console.error(
+        `ops signoff: ${error.message}\nThe push continues: the control host did not answer, so branch ${branches.join(", ")} was not checked for a stage.`,
       ).pipe(Effect.as(Option.none<ReadonlyArray<{ readonly branch: string }>>())),
     ),
   );
-  if (Option.isNone(stages) || !stages.value.some((row) => row.branch === branch)) return;
-  yield* ensureSignoff(folder, commit);
+});
+
+/**
+ * Check each tree this push sends once, then record a signoff for a tree that a deploy follows:
+ * `main`, `develop`, or a branch with a recorded stage. A tree with a signoff on the control
+ * host, or one this clone verified before, needs no verify. A push whose trees all have one
+ * runs nothing and says so in one line.
+ */
+const checkPushedTrees = Effect.fn("Signoff.checkPushedTrees")(function* (
+  folder: string,
+  pushes: ReadonlyArray<BranchPush>,
+) {
+  const trees = yield* pushedTrees(folder, pushes);
+  const cache = yield* verifiedCache(folder);
+  let checked = 0;
+  for (const [tree, { commit, branches }] of trees) {
+    const cached = yield* verifiedRecord(cache, tree);
+    const app = yield* appName(folder, commit);
+    if (Option.isNone(app)) {
+      // verify reports the missing or unreadable cartridge.
+      if (Option.isSome(cached)) continue;
+      const verified = yield* Effect.scoped(verify(folder, commit));
+      yield* markVerified(cache, verified.record);
+      checked += 1;
+      continue;
+    }
+    const signoffs = yield* hostSignoffs(app.value, tree);
+    if (Option.isSome(signoffs) && signoffs.value.some((row) => row.tree === tree)) continue;
+    let record = branches.some((branch) => deployRefs.includes(`refs/heads/${branch}`));
+    if (!record && Option.isSome(signoffs)) {
+      const stages = yield* hostBranchStages(app.value, branches);
+      record =
+        Option.isSome(stages) &&
+        branches.some((branch) => stages.value.some((row) => row.branch === branch));
+    }
+    if (record && Option.isSome(signoffs)) {
+      if (Option.isSome(cached)) {
+        yield* Console.error(
+          `${app.value} tree ${tree.slice(0, 12)} has no signoff; recording the tree this clone already verified`,
+        );
+        yield* signOffVerified(folder, commit, cached.value);
+      } else {
+        yield* Console.error(
+          `${app.value} tree ${tree.slice(0, 12)} has no signoff; running scripts/verify before the push`,
+        );
+        yield* markVerified(cache, yield* signOff(folder, commit));
+      }
+      checked += 1;
+    } else if (Option.isSome(cached)) {
+      continue;
+    } else {
+      yield* Console.error(
+        `${app.value} tree ${tree.slice(0, 12)} has not been verified here; running scripts/verify before the push`,
+      );
+      const verified = yield* Effect.scoped(verify(folder, commit));
+      yield* markVerified(cache, verified.record);
+      checked += 1;
+    }
+  }
+  if (pushes.length > 0 && checked === 0) {
+    yield* Console.error("ops signoff: every pushed tree is already verified; nothing to run");
+  }
 });
 
 /** The hook `install` writes; the marker line lets `install` replace its own hook only. */
 const hookMarker = "# Written by `ops signoff install`.";
 const hook = `#!/bin/sh
-${hookMarker} Before a push of main, develop, or a branch with a recorded
-# stage, it runs scripts/verify on each pushed tree with no signoff on the control host, builds
-# or finds its image, and records the signoff, so a failing verify or build refuses the push. It
-# passes git's arguments (remote name and URL) on unchanged, so the check can change without a
-# new hook. \`git push --no-verify\` skips it, and reconcile still waits for a signoff.
+${hookMarker} It is this repository's only pre-push check: before a push it
+# runs scripts/verify once on each branch tree this clone has not verified, then builds or finds
+# the image and records a signoff for main, develop, and a branch with a recorded stage, so a
+# failing verify or build refuses the push. It passes git's arguments (remote name and URL) on
+# unchanged, so the check can change without a new hook. \`git push --no-verify\` skips it, and
+# reconcile still waits for a signoff.
 exec ops signoff pre-push "$@"
 `;
 

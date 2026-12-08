@@ -35,9 +35,9 @@ import { Remote } from "./Remote.ts";
 import { type FakeHost, fakeFrontEnd, fakeOperator } from "./testing/fakeFrontEnd.ts";
 import {
   commands as signoffCommands,
-  branchPushes,
   deployPushes,
   ExportFloor,
+  pushCommits,
   requireFreeSpace,
   summarizeLog,
 } from "./Signoff.ts";
@@ -125,7 +125,7 @@ describe("deployPushes", () => {
   }
 });
 
-describe("branchPushes", () => {
+describe("pushCommits", () => {
   const zero = "0".repeat(40);
   const a = "a".repeat(40);
   const b = "b".repeat(40);
@@ -140,9 +140,12 @@ describe("branchPushes", () => {
       want: [{ commit: a, branch: "feat/rocks" }],
     },
     {
-      name: "main and develop, which have their own rule",
+      name: "main and develop",
       stdin: `refs/heads/main ${a} refs/heads/main ${zero}\nrefs/heads/develop ${b} refs/heads/develop ${zero}\n`,
-      want: [],
+      want: [
+        { commit: a, branch: "main" },
+        { commit: b, branch: "develop" },
+      ],
     },
     {
       name: "a local branch pushed under another name",
@@ -162,7 +165,7 @@ describe("branchPushes", () => {
   ];
   for (const { name, stdin, want } of cases) {
     it(name, () => {
-      assert.deepEqual(branchPushes(stdin), want);
+      assert.deepEqual(pushCommits(stdin), want);
     });
   }
 });
@@ -364,6 +367,27 @@ describe("ops signoff", () => {
     }
   });
 
+  it("keeps the verified tree so a later push of it runs no verify", async () => {
+    const repo = gitFixture("#!/bin/sh\necho pass\n");
+    const zero = "0".repeat(40);
+    try {
+      assert.equal((await execute(run(repo))).error, undefined);
+      const tree = git(repo, "rev-parse", "HEAD^{tree}").trim();
+      assert.ok(existsSync(join(repo, ".git/ops-signoff/verified", tree)));
+
+      const commit = git(repo, "rev-parse", "HEAD").trim();
+      const push = await execute(run("pre-push", "origin", "local", repo), {
+        stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+        signoffs: [],
+        branchStages: [],
+      });
+      assert.equal(push.error, undefined);
+      assert.ok(!push.log.some((line) => line.includes("scripts/verify")));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
   it("does not build an image when verify fails", async () => {
     const repo = gitFixture("#!/bin/sh\nexit 1\n");
     try {
@@ -529,6 +553,201 @@ describe("ops signoff", () => {
         assert.ok(error instanceof OpsError);
         assert.match(error.message, /scripts\/verify exited 1/);
         assert.ok(!sent(inputs));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("verifies a feature branch's tree and records no signoff", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const { error, log, inputs } = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+        assert.equal(error, undefined);
+        assert.equal(log.filter((line) => line === "./scripts/verify").length, 1);
+        assert.ok(!sent(inputs), "a branch with no stage is verified but not signed off");
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("signs off a pushed develop tree with no signoff, as it did before", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const { error, inputs } = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/develop ${commit} refs/heads/develop ${zero}\n`,
+          signoffs: [],
+        });
+        assert.equal(error, undefined);
+        assert.ok(sent(inputs));
+        assert.equal(
+          JSON.parse(inputs.find((input) => input.startsWith('{"operation":"signoff"'))!).payload
+            .tree,
+          git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        );
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("runs nothing on a second push of a tree this clone verified, and says so in one line", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      const branchPush = () => {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        return execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+      };
+      try {
+        const first = await branchPush();
+        assert.equal(first.error, undefined);
+        assert.equal(first.log.filter((line) => line === "./scripts/verify").length, 1);
+        const second = await branchPush();
+        assert.equal(second.error, undefined);
+        assert.ok(!second.log.some((line) => line.includes("scripts/verify")));
+        assert.deepEqual(second.consoleErrors, [
+          "ops signoff: every pushed tree is already verified; nothing to run",
+        ]);
+        git(
+          repo,
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@t",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "same tree",
+        );
+        const third = await branchPush();
+        assert.equal(third.error, undefined);
+        assert.ok(!third.log.some((line) => line.includes("scripts/verify")));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("signs off a tree this clone verified without running verify again", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const feature = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+        assert.equal(feature.error, undefined);
+        assert.equal(feature.log.filter((line) => line === "./scripts/verify").length, 1);
+
+        const main = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/main ${commit} refs/heads/main ${zero}\n`,
+          signoffs: [],
+        });
+        assert.equal(main.error, undefined);
+        assert.ok(!main.log.some((line) => line.includes("scripts/verify")));
+        const signoff = main.inputs.find((input) => input.startsWith('{"operation":"signoff"'));
+        assert.ok(signoff, "the tree this clone verified is signed off");
+        assert.equal(
+          JSON.parse(signoff).payload.tree,
+          git(repo, "rev-parse", "HEAD^{tree}").trim(),
+        );
+        assert.equal(JSON.parse(signoff).payload.commit, commit);
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("shares the verified tree record with the clone's linked worktrees", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const linked = join(repo, "..", "linked");
+      const zero = "0".repeat(40);
+      const branchPush = (folder: string) => {
+        const commit = git(folder, "rev-parse", "HEAD").trim();
+        return execute(run("pre-push", "origin", "local", folder), {
+          stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+      };
+      try {
+        assert.equal((await branchPush(repo)).error, undefined);
+        git(repo, "worktree", "add", "-q", linked);
+        const { error, log } = await branchPush(linked);
+        assert.equal(error, undefined);
+        assert.ok(!log.some((line) => line.includes("scripts/verify")));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("verifies one tree once when two refs send it", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const { error, log, inputs } = await execute(run("pre-push", "origin", "local", repo), {
+          stdin:
+            `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n` +
+            `refs/heads/main ${commit} refs/heads/main ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+        assert.equal(error, undefined);
+        assert.equal(log.filter((line) => line === "./scripts/verify").length, 1);
+        assert.equal(
+          inputs.filter((input) => input.startsWith('{"operation":"signoff"')).length,
+          1,
+        );
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("refuses a failing feature-branch tree and writes no verified record", async () => {
+      const repo = gitFixture("#!/bin/sh\necho 1 fail\nexit 1\n");
+      const zero = "0".repeat(40);
+      try {
+        const commit = git(repo, "rev-parse", "HEAD").trim();
+        const tree = git(repo, "rev-parse", "HEAD^{tree}").trim();
+        const { error, inputs } = await execute(run("pre-push", "origin", "local", repo), {
+          stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+          signoffs: [],
+          branchStages: [],
+        });
+        assert.ok(error instanceof OpsError);
+        assert.match(error.message, /scripts\/verify exited 1/);
+        assert.ok(!sent(inputs));
+        assert.ok(!existsSync(join(repo, ".git/ops-signoff/verified", tree)));
+      } finally {
+        rmSync(join(repo, ".."), { recursive: true, force: true });
+      }
+    });
+
+    it("runs nothing for a deletion", async () => {
+      const repo = gitFixture("#!/bin/sh\necho pass\n");
+      try {
+        const { error, log, inputs, consoleErrors } = await execute(
+          run("pre-push", "origin", "local", repo),
+          {
+            stdin: `(delete) ${"0".repeat(40)} refs/heads/feat/rocks ${"b".repeat(40)}\n`,
+            signoffs: [],
+          },
+        );
+        assert.equal(error, undefined);
+        assert.ok(!log.some((line) => line.includes("scripts/verify")));
+        assert.ok(!sent(inputs));
+        assert.ok(!consoleErrors.some((line) => String(line).includes("already verified")));
       } finally {
         rmSync(join(repo, ".."), { recursive: true, force: true });
       }

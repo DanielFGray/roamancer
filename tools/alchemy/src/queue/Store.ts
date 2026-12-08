@@ -83,8 +83,13 @@ const ReconcileRow = S.Struct({
   deployed_commit: S.NullOr(S.String),
   status: ReconcileStatus,
   detail: S.String,
+  refs_seen: S.NullOr(S.String),
+  release_seen: S.NullOr(S.String),
   checked_at: S.String,
 });
+
+/** The refs a run recorded, as JSON: each watched ref and its commit then. */
+const RefsSeen = S.fromJsonString(S.Record(S.String, S.String));
 
 const MirrorRow = S.Struct({
   stage: S.String,
@@ -131,6 +136,20 @@ export type Reconcile = {
   /** The last outcome of any kind, with the sentence `ops dash` shows for it. */
   readonly status: ReconcileStatus;
   readonly detail: string;
+  /**
+   * The commits of the refs this stage's reconcile watches (Reconcile.ts `watchedRefs`) as the
+   * last run found them, by ref; null when no run could read them yet. The timer queues a stage
+   * only when one of these moved, so a row stored before the column existed has null and is
+   * queued once more, and that run records them.
+   */
+  readonly refsSeen: Readonly<Record<string, string>> | null;
+  /**
+   * The live stage's last release (`deployedCommit`) as this stage's last run found it; null for
+   * a stage that does not compare one, and before any release. Only the develop copy compares
+   * it (Reconcile.ts `comparesRelease`): a release can land with no push, after a login or a
+   * retry, and it retires the copy.
+   */
+  readonly releaseSeen: string | null;
   readonly checkedAt: string;
 };
 
@@ -144,6 +163,12 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
   deployedCommit: row.deployed_commit,
   status: row.status,
   detail: row.detail,
+  refsSeen: Option.getOrNull(
+    Option.flatMap(Option.fromNullishOr(row.refs_seen), (text) =>
+      S.decodeUnknownOption(RefsSeen)(text),
+    ),
+  ),
+  releaseSeen: row.release_seen,
   checkedAt: row.checked_at,
 });
 
@@ -562,11 +587,13 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       yield* sql`
         INSERT INTO reconciles (
           stage, seen_commit, seen_tree, tried_tree, tried_commit, tried_job, deployed_commit,
-          status, detail, checked_at
+          status, detail, refs_seen, release_seen, checked_at
         ) VALUES (
           ${next.stage}, ${next.seenCommit}, ${next.seenTree}, ${next.triedTree},
           ${next.triedCommit}, ${next.triedJob}, ${next.deployedCommit},
-          ${next.status}, ${next.detail}, ${sql.literal(nowSql)}
+          ${next.status}, ${next.detail},
+          ${next.refsSeen === null ? null : JSON.stringify(next.refsSeen)}, ${next.releaseSeen},
+          ${sql.literal(nowSql)}
         )
         ON CONFLICT (stage) DO UPDATE SET
           seen_commit = excluded.seen_commit,
@@ -577,6 +604,8 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           deployed_commit = excluded.deployed_commit,
           status = excluded.status,
           detail = excluded.detail,
+          refs_seen = excluded.refs_seen,
+          release_seen = excluded.release_seen,
           checked_at = excluded.checked_at
       `;
     });
@@ -941,4 +970,15 @@ const migrations: ReadonlyArray<
       created_at TEXT NOT NULL
     )
   `,
+
+  // The timer queues a stage only when an input its reconcile reads moved, so a run records
+  // those inputs on its row: the commits of the refs it watched (`refs_seen`, JSON) and, for the
+  // develop copy, the live stage's release it compared (`release_seen`), which a login or a
+  // retry can move with no push. A row stored before the columns existed has null refs, which
+  // queues it once more; that run records them.
+  (sql) =>
+    Effect.gen(function* () {
+      yield* sql`ALTER TABLE reconciles ADD COLUMN refs_seen TEXT`;
+      yield* sql`ALTER TABLE reconciles ADD COLUMN release_seen TEXT`;
+    }),
 ];
