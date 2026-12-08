@@ -33,6 +33,18 @@
         {
           "name": "ZO_MAX_FILE_SIZE_IN_MEMORY",
           "value": "32"
+        },
+        {
+          "name": "ZO_MEM_TABLE_MAX_SIZE",
+          "value": "192"
+        },
+        {
+          "name": "ZO_FILE_MERGE_THREAD_NUM",
+          "value": "1"
+        },
+        {
+          "name": "ZO_COMPACT_MAX_FILE_SIZE",
+          "value": "128"
         }
       ],
       "connections": [],
