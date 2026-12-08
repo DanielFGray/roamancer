@@ -35,44 +35,45 @@ the `forks` pool. Do not split the suite across two runtimes.
   `node:assert/strict`, as the rest of the suite does.
 - Do not call `Effect.runPromise` in a test. Return the Effect from `it.effect`
   or `it.live`.
-- `it.effect` runs the test with `TestClock`. Use `it.live` when the test waits on
-  real time, spawns a process or mounts the terminal renderer: a fake clock
-  never advances the real work those wait for.
+- `it.effect` runs the test with `TestClock`. Use `it.live` when Effect timers
+  must run alongside real I/O, such as the operator's polling and timeout.
 - Both helpers give each test a fresh `Scope`. Acquire scoped resources in the
   test body and let the runner close them: `makeTempDirectoryScoped`,
-  `forkScoped`, `Effect.acquireRelease`. Do not wrap the body in `Effect.scoped`.
+  `forkScoped`, `Effect.acquireRelease`. Use an inner scope when a resource must
+  close before the test can check a result.
 - A timeout goes after the Effect: `it.live(name, effect, { timeout: 20_000 })`.
 
 ## Shared test layers
 
 A layer that more than one test file needs lives in its own module under
-`src/testing/`, next to the plain helpers already there, and is exported as an
-ordinary `Layer`. A file provides it with `it.layer`:
-
-```ts
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { it } from "@effect/vitest";
-
-it.layer(BunServices.layer)("my subject", (it) => {
-  it.effect("does the thing", () => /* Effect with FileSystem and ChildProcessSpawner */);
-});
-```
+`src/testing/`, next to the plain helpers already there. Export it as a
+`Layer` and share it within a suite with `it.layer`.
 
 `it.layer` builds the layer once per suite; pass `{ buildPerTest: true }` when a
 test leaves state behind in it. Nested layers add services to the tests in their
 block.
+
+When a suite needs both a shared layer and a live clock, use
+`it.layer(BunServices.layer, { excludeTestServices: true })`. Call `it.effect`
+inside the layer block.
 
 ## A temp folder
 
 Ask the test's own scope for it, so the runner removes it:
 
 ```ts
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { Effect, FileSystem } from "effect";
+import assert from "node:assert/strict";
+
 it.layer(BunServices.layer)("temp folders", (it) => {
   it.effect("writes a file", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const folder = yield* fs.makeTempDirectoryScoped();
       yield* fs.writeFileString(`${folder}/note.txt`, "hello\n");
+      assert.equal(yield* fs.readFileString(`${folder}/note.txt`), "hello\n");
     }),
   );
 });
@@ -80,9 +81,9 @@ it.layer(BunServices.layer)("temp folders", (it) => {
 
 ## Running git
 
-Use the platform's `Exec.run`, which inherits the terminal and fails the test on
-a non-zero exit. Name the identity and the repository on the command line, so no
-test reads the user's git config:
+Use `Exec.run`, which inherits the terminal and fails the test on a non-zero
+exit. Pass the repository path and a fixture identity on the command line so
+the commit author is predictable.
 
 ```ts
 const git = (...args: ReadonlyArray<string>) =>
