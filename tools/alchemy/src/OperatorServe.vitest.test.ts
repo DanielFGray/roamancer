@@ -1,9 +1,12 @@
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { describe, it } from "@effect/vitest";
+import { BunHttpServer } from "@effect/platform-bun";
+import { it } from "@effect/vitest";
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { Deferred, Duration, Effect, Fiber, Option, Stream } from "effect";
+import { Deferred, Duration, Effect, Fiber, Option, Ref, Stream } from "effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Socket from "effect/socket/Socket";
 import { RpcClient, RpcGroup } from "effect/rpc";
 import * as FleetApi from "./fleet/Api.ts";
@@ -43,57 +46,27 @@ const emptySnapshot = (takenAt: string): Snapshot => {
 };
 
 /**
- * A fake fleet service on a loopback port: each `/api/snapshot` read records when it arrived
- * and answers with a snapshot naming that time. A listen error rejects the acquisition; a
- * listener that bound before a later failure is closed. The scope closes a started listener.
+ * A fake fleet service on a free loopback port: each `/api/snapshot` read records when it
+ * arrived and answers with a snapshot naming that time. The scope stops the listener, and a
+ * port that cannot be bound fails the suite while it is built.
  */
-const startFakeFleet = Effect.promise(async () => {
-  const reads: Array<number> = [];
-  const server: Server = createServer((request, response) => {
-    if (request.url !== "/api/snapshot") {
-      response.writeHead(404).end();
-      return;
-    }
-    const readAt = Date.now();
-    reads.push(readAt);
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(emptySnapshot(new Date(readAt).toISOString())));
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const failed = (cause: Error) => reject(cause);
-      server.once("error", failed);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", failed);
-        resolve();
-      });
-    });
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error("the fake fleet has no port");
-    return {
-      url: `http://127.0.0.1:${address.port}`,
-      reads,
-      close: () =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-          server.closeAllConnections();
-        }),
-    };
-  } catch (cause) {
-    // The release does not run when the acquisition fails, so close here. A server that never
-    // listened reports the failure to the callback instead of throwing.
-    server.close(() => {});
-    throw cause;
-  }
+const fakeFleet = Effect.gen(function* () {
+  const reads = yield* Ref.make<ReadonlyArray<number>>([]);
+  const server = yield* BunHttpServer.make({ hostname: "127.0.0.1", port: 0 });
+  yield* server.serve(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (request.url !== "/api/snapshot") return HttpServerResponse.empty({ status: 404 });
+      const readAt = Date.now();
+      yield* Ref.update(reads, (previous) => [...previous, readAt]);
+      return yield* HttpServerResponse.json(emptySnapshot(new Date(readAt).toISOString()));
+    }),
+  );
+  return { url: NetAddress.formatUrlUnsafe(server.address), reads };
 });
 
-const fakeFleet = Effect.acquireRelease(startFakeFleet, (fleet) =>
-  Effect.promise(() => fleet.close()),
-);
-
-describe("alchemy-runner operator", () => {
-  it.live("answers on stdout with rpc frames only: its list, then the runner's revisions", () =>
+it.layer(BunServices.layer, { excludeTestServices: true })("alchemy-runner operator", (it) => {
+  it.effect("answers on stdout with rpc frames only: its list, then the runner's revisions", () =>
     Effect.gen(function* () {
       const context = yield* protocolOver(operator);
       const [listing, client] = yield* Effect.all([
@@ -108,10 +81,10 @@ describe("alchemy-runner operator", () => {
         listed.map(({ name }) => name),
         operations.filter(({ executor }) => executor === "operator").map(({ name }) => name),
       );
-    }).pipe(Effect.provide(BunServices.layer)),
+    }),
   );
 
-  it.live(
+  it.effect(
     "streams typed snapshots at the fleet cache interval and stops polling when stdin ends",
     () =>
       Effect.gen(function* () {
@@ -154,7 +127,8 @@ describe("alchemy-runner operator", () => {
         assert.match(snapshots[0]?.takenAt ?? "", /^\d{4}-\d{2}-\d{2}T/);
 
         // Polling waits for the fleet service's cache window, and stops at the EOF.
-        const [first, second] = fleet.reads;
+        const reads = yield* Ref.get(fleet.reads);
+        const [first, second] = reads;
         assert.ok(
           first !== undefined &&
             second !== undefined &&
@@ -162,8 +136,8 @@ describe("alchemy-runner operator", () => {
           `the second read came ${(second ?? 0) - (first ?? 0)} ms after the first`,
         );
         assert.ok(ended, "the operator kept reading after its client closed stdin");
-        assert.equal(fleet.reads.length, 2);
-      }).pipe(Effect.provide(BunServices.layer)),
+        assert.equal(reads.length, 2);
+      }),
     { timeout: 20_000 },
   );
 });
