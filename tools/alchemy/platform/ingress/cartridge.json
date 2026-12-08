@@ -28,6 +28,7 @@
         "--accesslog=true",
         "--accesslog.format=json",
         "--accesslog.filepath=/var/lib/traefik-acme/access.log",
+        "--accesslog.fields.queryparameters.defaultmode=drop",
         "--entrypoints.web.address=:443",
         "--entrypoints.web.http.tls.certresolver=letsencrypt",
         "--entrypoints.web.asDefault=true",

@@ -16,12 +16,14 @@ in
 
     # Repeat bans grow; `overalljails` searches a client's earlier bans in either jail, so
     # a bot that moves from sign-in posts to a general flood does not start again at the
-    # first rung. The longest is one week.
+    # first rung. Both jails use the same base (`bantime`) because fail2ban multiplies
+    # the current jail's base: a shorter base in the rate jail would make a repeat ban
+    # there shorter than the login ban it followed. The longest is one week.
     bantime = "1h";
     maxretry = 10;
     bantime-increment = {
       enable = true;
-      multipliers = "1 2 4 8 16 32 64 128";
+      multipliers = "1 2 4 8 16 32 64 128 256";
       maxtime = "1w";
       overalljails = true;
     };
@@ -71,7 +73,9 @@ in
           port = "80,443";
           maxretry = 120;
           findtime = "1m";
-          bantime = "10m";
+          # The same base as the login jail: `bantime.increment` multiplies the current
+          # jail's base, so a smaller number here would shorten a repeat ban.
+          bantime = "1h";
         };
       };
     };
@@ -88,7 +92,9 @@ in
   systemd.tmpfiles.rules = [ "f ${logFile} 0640 nomad nomad -" ];
 
   # Traefik holds the file descriptor while it runs, so copytruncate is the rotation
-  # that leaves it writing. fail2ban reopens a log whose size shrank.
+  # that leaves it writing. fail2ban reopens a log whose size shrank. The folder is
+  # 0770 nomad:nomad, and logrotate's security check refuses a parent it does not own
+  # unless `su` names the rotation identity; rotate as the folder's owner.
   services.logrotate.settings.traefik-access = {
     files = [ logFile ];
     frequency = "daily";
@@ -98,5 +104,6 @@ in
     missingok = true;
     notifempty = true;
     compress = true;
+    su = "nomad nomad";
   };
 }
