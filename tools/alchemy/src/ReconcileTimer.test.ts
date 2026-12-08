@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Context, Effect, type FileSystem, Layer } from "effect";
+import { TestConsole } from "effect/testing";
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
 import { enqueue } from "./ReconcileTimer.ts";
 import { Operations } from "./queue/Operations.ts";
@@ -67,21 +68,28 @@ const harness = () => {
   const run = <A, E>(
     effect: Effect.Effect<A, E, Store | FileSystem.FileSystem | ChildProcessSpawner>,
   ) => Effect.runPromise(effect.pipe(Effect.provide(services)));
-  /** One tick: what the timer queues, by stage, in order. */
-  const tick = async () => {
+  /** One tick, with what the timer queued and what it printed to the journal. */
+  const tickLogged = async () => {
     submitted.length = 0;
-    await run(
-      enqueue({
-        repositories: repo.repositories,
-        submit: (stage) =>
-          Effect.sync(() => {
-            submitted.push(stage);
-            return submitted.length;
-          }),
-      }),
+    return run(
+      Effect.gen(function* () {
+        yield* enqueue({
+          repositories: repo.repositories,
+          submit: (stage) =>
+            Effect.sync(() => {
+              submitted.push(stage);
+              return submitted.length;
+            }),
+        });
+        return {
+          queued: [...submitted],
+          errors: (yield* TestConsole.errorLines).map(String),
+        };
+      }).pipe(Effect.provide(TestConsole.layer)),
     );
-    return [...submitted];
   };
+  /** One tick: what the timer queues, by stage, in order. */
+  const tick = async () => (await tickLogged()).queued;
   /** Record a stage's last reconcile run, with the inputs that run compared. */
   const lastRun = (
     stage: string,
@@ -112,6 +120,7 @@ const harness = () => {
   return {
     repo,
     tick,
+    tickLogged,
     lastRun,
     store,
     cleanup: () => rmSync(repo.root, { recursive: true, force: true }),
@@ -270,14 +279,21 @@ describe("reconcile timer", () => {
     }
   });
 
-  it("queues a stage whose repository git cannot read, so its run records why", async () => {
+  it("names an app whose refs git cannot list, and queues its stages anyway", async () => {
     const h = harness();
     try {
       await shopWithBranches(h);
       // The folder names an app, but is no git repository, as a broken repository is.
       rmSync(h.repo.repositories + "/shop.git", { recursive: true, force: true });
       mkdirSync(h.repo.repositories + "/shop.git");
-      assert.deepEqual(await h.tick(), ["shop", "shop-staged", "shop--feat-rocks"]);
+      const { queued, errors } = await h.tickLogged();
+      assert.deepEqual(queued, ["shop", "shop-staged", "shop--feat-rocks"]);
+      assert.ok(
+        errors.some(
+          (line) => line.startsWith("shop: git cannot list its refs (") && line.includes("exited"),
+        ),
+        `the journal names the app and the reason: ${JSON.stringify(errors)}`,
+      );
     } finally {
       h.cleanup();
     }

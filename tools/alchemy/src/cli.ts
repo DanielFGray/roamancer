@@ -212,9 +212,10 @@ export const executeQueuedJob =
 
 const reconcileEnqueue = Command.make("enqueue", {}, () =>
   Effect.gen(function* () {
-    // One job per stage whose refs moved, or that waits on something outside git, of each app
-    // with a repository on this host. The front end hands back the job a stage already has
-    // waiting or running, so a slow deploy is not queued twice.
+    // One job per stage of each app with a repository on this host that is due: a watched ref
+    // moved, the live release a develop copy compares moved, its last run waits outside git, or
+    // its mirror push failed (ReconcileTimer.ts). The front end hands back the job a stage
+    // already has waiting or running, so a slow deploy is not queued twice.
     yield* ReconcileTimer.enqueue({
       repositories: QueuePaths.production.repositories,
       submit: (stage) =>
@@ -227,7 +228,7 @@ const reconcileEnqueue = Command.make("enqueue", {}, () =>
   }).pipe(Effect.provide(queueStoreLayer(QueuePaths.production.database))),
 ).pipe(
   Command.withDescription(
-    "Queue a reconcile job for each stage of each app on this host whose refs moved",
+    "Queue a reconcile job for each stage of each app on this host that is due",
   ),
 );
 

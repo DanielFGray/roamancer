@@ -84,9 +84,16 @@ export const enqueue = Effect.fn("ReconcileTimer.enqueue")(function* (deps: Time
       onSome: () => Effect.succeed(targets(app, branches)),
     });
     // One read of the app's refs answers every stage of it. A repository git cannot list leaves
-    // its stages' refs unknown, so they are queued, and each run says why in `ops dash`.
+    // its stages' refs unknown, so they are queued, and each run says why in `ops dash`. The
+    // line named here is what the timer's journal shows when git is missing or broken.
     const refs = yield* readRefs(repositoryOf(deps.repositories, app)).pipe(
-      Effect.orElseSucceed(() => Option.none<Readonly<Record<string, string>>>()),
+      Effect.matchEffect({
+        onFailure: (error) =>
+          Console.error(
+            `${app}: git cannot list its refs (${error.message}); queueing every stage`,
+          ).pipe(Effect.as(Option.none<Readonly<Record<string, string>>>())),
+        onSuccess: Effect.succeed,
+      }),
     );
     const rowOf = (stage: string) => Option.fromNullishOr(rows.get(stage));
 
