@@ -44,22 +44,30 @@ const emptySnapshot = (takenAt: string): Snapshot => {
 
 /**
  * A fake fleet service on a loopback port: each `/api/snapshot` read records when it arrived
- * and answers with a snapshot naming that time. The scope closes the listener.
+ * and answers with a snapshot naming that time. A listen error rejects the acquisition; a
+ * listener that bound before a later failure is closed. The scope closes a started listener.
  */
-const fakeFleet = Effect.acquireRelease(
-  Effect.promise(async () => {
-    const reads: Array<number> = [];
-    const server: Server = createServer((request, response) => {
-      if (request.url !== "/api/snapshot") {
-        response.writeHead(404).end();
-        return;
-      }
-      const readAt = Date.now();
-      reads.push(readAt);
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(emptySnapshot(new Date(readAt).toISOString())));
+const startFakeFleet = Effect.promise(async () => {
+  const reads: Array<number> = [];
+  const server: Server = createServer((request, response) => {
+    if (request.url !== "/api/snapshot") {
+      response.writeHead(404).end();
+      return;
+    }
+    const readAt = Date.now();
+    reads.push(readAt);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(emptySnapshot(new Date(readAt).toISOString())));
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const failed = (cause: Error) => reject(cause);
+      server.once("error", failed);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", failed);
+        resolve();
+      });
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (address === null || typeof address === "string")
       throw new Error("the fake fleet has no port");
@@ -72,8 +80,16 @@ const fakeFleet = Effect.acquireRelease(
           server.closeAllConnections();
         }),
     };
-  }),
-  (fleet) => Effect.promise(() => fleet.close()),
+  } catch (cause) {
+    // The release does not run when the acquisition fails, so close here. A server that never
+    // listened reports the failure to the callback instead of throwing.
+    server.close(() => {});
+    throw cause;
+  }
+});
+
+const fakeFleet = Effect.acquireRelease(startFakeFleet, (fleet) =>
+  Effect.promise(() => fleet.close()),
 );
 
 describe("alchemy-runner operator", () => {
@@ -100,6 +116,8 @@ describe("alchemy-runner operator", () => {
     () =>
       Effect.gen(function* () {
         const fleet = yield* fakeFleet;
+        // The operator and its stream are closed before the read count is checked, so the count
+        // also covers any read the child makes while it shuts down.
         const { snapshots, ended } = yield* Effect.gen(function* () {
           const socket = yield* stdioSocket("env", [
             `ALCHEMY_TEST_FLEET_URL=${fleet.url}`,
@@ -128,7 +146,7 @@ describe("alchemy-runner operator", () => {
           yield* writer.write(new Socket.CloseEvent());
           const ended = yield* Fiber.await(reading).pipe(Effect.timeoutOption("5 seconds"));
           return { snapshots, ended: Option.isSome(ended) };
-        });
+        }).pipe(Effect.scoped);
 
         // The rpc carries the decoded struct, not the fleet service's JSON text.
         assert.equal(snapshots.length, 2);
