@@ -1,8 +1,8 @@
 import * as BunServices from "@effect/platform-bun/BunServices";
+import { describe, it } from "@effect/vitest";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { describe, it } from "node:test";
 import { Deferred, Duration, Effect, Fiber, Option, Stream } from "effect";
 import * as Socket from "effect/socket/Socket";
 import { RpcClient, RpcGroup } from "effect/rpc";
@@ -44,38 +44,41 @@ const emptySnapshot = (takenAt: string): Snapshot => {
 
 /**
  * A fake fleet service on a loopback port: each `/api/snapshot` read records when it arrived
- * and answers with a snapshot naming that time.
+ * and answers with a snapshot naming that time. The scope closes the listener.
  */
-const fakeFleet = async () => {
-  const reads: Array<number> = [];
-  const server: Server = createServer((request, response) => {
-    if (request.url !== "/api/snapshot") {
-      response.writeHead(404).end();
-      return;
-    }
-    const readAt = Date.now();
-    reads.push(readAt);
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(emptySnapshot(new Date(readAt).toISOString())));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the fake fleet has no port");
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    reads,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }),
-  };
-};
+const fakeFleet = Effect.acquireRelease(
+  Effect.promise(async () => {
+    const reads: Array<number> = [];
+    const server: Server = createServer((request, response) => {
+      if (request.url !== "/api/snapshot") {
+        response.writeHead(404).end();
+        return;
+      }
+      const readAt = Date.now();
+      reads.push(readAt);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(emptySnapshot(new Date(readAt).toISOString())));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the fake fleet has no port");
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      reads,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
+    };
+  }),
+  (fleet) => Effect.promise(() => fleet.close()),
+);
 
 describe("alchemy-runner operator", () => {
-  it("answers on stdout with rpc frames only: its list, then the runner's revisions", async () => {
-    const { listed, revision, site } = await Effect.gen(function* () {
+  it.live("answers on stdout with rpc frames only: its list, then the runner's revisions", () =>
+    Effect.gen(function* () {
       const context = yield* protocolOver(operator);
       const [listing, client] = yield* Effect.all([
         RpcClient.make(Listing, { flatten: true }),
@@ -84,22 +87,20 @@ describe("alchemy-runner operator", () => {
       const listed = yield* listing("operations", undefined);
       const revision = yield* client("version", {});
       const site = yield* client("site-revision", {});
-      return { listed, revision, site };
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
-    assert.deepEqual([revision, site], ["abc123", "def456"]);
-    assert.deepEqual(
-      listed.map(({ name }) => name),
-      operations.filter(({ executor }) => executor === "operator").map(({ name }) => name),
-    );
-  });
+      assert.deepEqual([revision, site], ["abc123", "def456"]);
+      assert.deepEqual(
+        listed.map(({ name }) => name),
+        operations.filter(({ executor }) => executor === "operator").map(({ name }) => name),
+      );
+    }).pipe(Effect.provide(BunServices.layer)),
+  );
 
-  it(
+  it.live(
     "streams typed snapshots at the fleet cache interval and stops polling when stdin ends",
-    { timeout: 20_000 },
-    async () => {
-      const fleet = await fakeFleet();
-      try {
-        const { snapshots, ended } = await Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
+        const fleet = yield* fakeFleet;
+        const { snapshots, ended } = yield* Effect.gen(function* () {
           const socket = yield* stdioSocket("env", [
             `ALCHEMY_TEST_FLEET_URL=${fleet.url}`,
             "bun",
@@ -127,7 +128,7 @@ describe("alchemy-runner operator", () => {
           yield* writer.write(new Socket.CloseEvent());
           const ended = yield* Fiber.await(reading).pipe(Effect.timeoutOption("5 seconds"));
           return { snapshots, ended: Option.isSome(ended) };
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
+        });
 
         // The rpc carries the decoded struct, not the fleet service's JSON text.
         assert.equal(snapshots.length, 2);
@@ -144,9 +145,7 @@ describe("alchemy-runner operator", () => {
         );
         assert.ok(ended, "the operator kept reading after its client closed stdin");
         assert.equal(fleet.reads.length, 2);
-      } finally {
-        await fleet.close();
-      }
-    },
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 20_000 },
   );
 });
