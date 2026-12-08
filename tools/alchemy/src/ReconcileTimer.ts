@@ -5,7 +5,9 @@
  * held behind a pass of idle stages. A stage is due when it has no reconcile row yet (a new app,
  * or a branch stage `ops stage` just recorded), when a ref its reconcile reads moved since that
  * stage's last run, when its last status waits on something outside git (a signoff, a login, an
- * unreadable repository), or when its last GitHub mirror push failed, which the next run retries.
+ * unreadable repository), when its last GitHub mirror push failed, which the next run retries, or
+ * — for the develop copy — when the live stage's recorded release moved, which retires the copy
+ * and can happen with no push (a login or a retry releases a tree pushed earlier).
  *
  * This process holds no OpenBao token and runs no Nomad command: one `git for-each-ref` per app
  * and the queue's store answer everything.
@@ -13,7 +15,14 @@
 import { Console, Effect, Option } from "effect";
 import { repositoryOf } from "./queue/Paths.ts";
 import { Store, type Reconcile } from "./queue/Store.ts";
-import { readRefs, targets, waitsForTimer, watchedRefs } from "./Reconcile.ts";
+import {
+  comparesRelease,
+  deployedRelease,
+  readRefs,
+  targets,
+  waitsForTimer,
+  watchedRefs,
+} from "./Reconcile.ts";
 import * as Repositories from "./Repositories.ts";
 import * as Stage from "./StageName.ts";
 
@@ -30,13 +39,16 @@ export interface TimerDeps {
 /**
  * Whether the timer queues a stage now. `row` is the stage's last reconcile, none before its
  * first run; `refs` is every branch's commit as git lists them now; `watched` is
- * {@link watchedRefs} of its target. A row that recorded no refs is queued once more, so a row
- * stored before the column existed, or by a run that could not read git, is picked up again.
+ * {@link watchedRefs} of its target; `release` is the live stage's recorded release for a stage
+ * that compares it ({@link comparesRelease}), else null. A row that recorded no refs is queued
+ * once more, so a row stored before the column existed, or by a run that could not read git, is
+ * picked up again.
  */
 export const due = (input: {
   readonly row: Option.Option<Reconcile>;
   readonly watched: ReadonlyArray<string>;
   readonly refs: Readonly<Record<string, string>>;
+  readonly release: string | null;
   readonly mirrorFailed: boolean;
 }): boolean =>
   input.mirrorFailed ||
@@ -44,6 +56,7 @@ export const due = (input: {
     onNone: () => true,
     onSome: (row) => {
       if (waitsForTimer[row.status] || row.refsSeen === null) return true;
+      if (row.releaseSeen !== input.release) return true;
       const seen = row.refsSeen;
       return input.watched.some((ref) => seen[ref] !== input.refs[ref]);
     },
@@ -75,15 +88,18 @@ export const enqueue = Effect.fn("ReconcileTimer.enqueue")(function* (deps: Time
     const refs = yield* readRefs(repositoryOf(deps.repositories, app)).pipe(
       Effect.orElseSucceed(() => Option.none<Readonly<Record<string, string>>>()),
     );
+    const rowOf = (stage: string) => Option.fromNullishOr(rows.get(stage));
+
     for (const target of stages) {
       const stage = Stage.deriveIn(target.copy, app);
       const isDue = Option.match(refs, {
         onNone: () => true,
         onSome: (refs) =>
           due({
-            row: Option.fromNullishOr(rows.get(stage)),
+            row: rowOf(stage),
             watched: watchedRefs(target),
             refs,
+            release: comparesRelease(target) ? deployedRelease(rowOf(app)) : null,
             mirrorFailed: failedMirrors.has(stage),
           }),
       });

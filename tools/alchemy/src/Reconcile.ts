@@ -44,10 +44,11 @@ export interface Target {
 
 /**
  * The refs whose movement can change this stage's outcome: its own branch head, and the branch
- * whose push retires its copy. A release on `main` retires the develop copy
- * (`retireMerged`), and reaching `develop` retires a branch stage (`retireBranch`). The live
- * stage has no copy, so it watches only `main`. The timer compares these refs with the ones a
- * stage's last run recorded (docs/design/continuous-deployment.md, "Watched apps and timer").
+ * whose push retires its copy. Reaching `develop` retires a branch stage (`retireBranch`), and
+ * the develop copy also compares the live stage's release, which is no ref (see
+ * {@link comparesRelease}). The live stage has no copy, so it watches only `main`. The timer
+ * compares these refs with the ones a stage's last run recorded
+ * (docs/design/continuous-deployment.md, "Watched apps and timer").
  */
 export const watchedRefs = (target: Target): ReadonlyArray<string> =>
   target.branch !== null
@@ -55,6 +56,19 @@ export const watchedRefs = (target: Target): ReadonlyArray<string> =>
     : Option.isSome(target.copy)
       ? [target.ref, liveRef]
       : [target.ref];
+
+/**
+ * Whether this stage's reconcile compares the live stage's recorded release: only the develop
+ * copy does, and it retires once a release holds develop's head (`releaseHolding`). That commit
+ * is a store value, not a ref, so it can change with no push: a login or a retry releases a
+ * tree that was already pushed. The run records it (`releaseSeen`) for the timer to compare.
+ */
+export const comparesRelease = (target: Target): boolean =>
+  target.branch === null && Option.isSome(target.copy);
+
+/** The commit the live stage's reconcile row records as its last release; none before one. */
+export const deployedRelease = (live: Option.Option<ReconcileState>): string | null =>
+  Option.match(live, { onNone: () => null, onSome: (row) => row.deployedCommit });
 
 /**
  * The commits of every branch in the repository `repository`, by ref; none when git cannot list
@@ -295,19 +309,25 @@ const reconcileTarget = Effect.fn("Reconcile.reconcileTarget")(function* (
     status: "no-branch" as const,
     detail: "",
     refsSeen: null,
+    releaseSeen: null,
   }));
   // What the timer compares after this run: the commits of the refs that can change this
-  // stage. A repository git cannot list leaves the earlier snapshot, so the timer queues the
-  // stage again and this run's "unreachable" outcome says why.
-  const state: Saved = Option.match(
-    yield* readRefs(repositoryOf(deps.repositories, app)).pipe(
-      Effect.orElseSucceed(() => Option.none<Readonly<Record<string, string>>>()),
+  // stage, and for the develop copy the live stage's release. A repository git cannot list
+  // leaves the earlier ref snapshot, so the timer queues the stage again and this run's
+  // "unreachable" outcome says why.
+  const release = comparesRelease(target) ? deployedRelease(yield* store.getReconcile(app)) : null;
+  const state: Saved = {
+    ...Option.match(
+      yield* readRefs(repositoryOf(deps.repositories, app)).pipe(
+        Effect.orElseSucceed(() => Option.none<Readonly<Record<string, string>>>()),
+      ),
+      {
+        onNone: () => recorded,
+        onSome: (refs) => ({ ...recorded, refsSeen: watchedIn(target, refs) }),
+      },
     ),
-    {
-      onNone: () => recorded,
-      onSome: (refs) => ({ ...recorded, refsSeen: watchedIn(target, refs) }),
-    },
-  );
+    releaseSeen: release,
+  };
   // A repository that cannot be read is an outcome on show in `ops dash`, not a failed job: the
   // timer queues it again while it stays unreadable, and the row should say why each time.
   yield* readHead(repositoryOf(deps.repositories, app), target.ref).pipe(

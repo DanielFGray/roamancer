@@ -82,11 +82,12 @@ const harness = () => {
     );
     return [...submitted];
   };
-  /** Record a stage's last reconcile run, with the refs that run watched. */
+  /** Record a stage's last reconcile run, with the inputs that run compared. */
   const lastRun = (
     stage: string,
     refsSeen: Readonly<Record<string, string>> | null,
     status: Reconcile["status"] = "released",
+    patch: Partial<Omit<Reconcile, "checkedAt" | "stage" | "status" | "refsSeen">> = {},
   ) =>
     run(
       Effect.flatMap(Store, (store) =>
@@ -101,6 +102,8 @@ const harness = () => {
           status,
           detail: "",
           refsSeen,
+          releaseSeen: null,
+          ...patch,
         }),
       ),
     );
@@ -197,6 +200,29 @@ describe("reconcile timer", () => {
         ["shop", "shop-staged"],
         "a branch stage reads its own branch and develop, so a release leaves it",
       );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("queues the develop copy when the live stage records a release with no ref moved", async () => {
+    const h = harness();
+    try {
+      const { refs } = await shopWithBranches(h);
+      // A tree pushed earlier is released later, as a login or a retry does: main has not moved.
+      await h.lastRun("shop", refs.main, "waiting-login");
+      await h.lastRun("shop-staged", refs.develop, "staged");
+      assert.deepEqual(await h.tick(), ["shop"]);
+
+      await h.lastRun("shop", refs.main, "released", {
+        deployedCommit: refs.main["refs/heads/main"],
+      });
+      assert.deepEqual(await h.tick(), ["shop-staged"], "the release can retire the copy");
+
+      await h.lastRun("shop-staged", refs.develop, "merged", {
+        releaseSeen: refs.main["refs/heads/main"],
+      });
+      assert.deepEqual(await h.tick(), [], "the develop run recorded the release it compared");
     } finally {
       h.cleanup();
     }

@@ -417,6 +417,30 @@ describe("the refs a run records", () => {
       h.cleanup();
     }
   });
+
+  it("records the live release the develop copy compares, which can land with no push", async () => {
+    const h = harness();
+    try {
+      const main = h.repo.push("one", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      await h.signOff(main.tree, main.commit);
+      await h.reconcile();
+      assert.equal((await h.status()).releaseSeen, null, "the live stage compares no release");
+
+      const develop = h.repo.push("two", { "a.txt": "2" }, "develop");
+      await h.signOff(develop.tree, develop.commit);
+      await h.reconcile({}, "shop-staged");
+      assert.equal((await h.status("shop-staged")).status, "staged");
+      assert.equal(
+        (await h.status("shop-staged")).releaseSeen,
+        main.commit,
+        "the run compared the live stage's release, not develop's head",
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe("reconcileStage", () => {

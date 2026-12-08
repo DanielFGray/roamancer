@@ -84,6 +84,7 @@ const ReconcileRow = S.Struct({
   status: ReconcileStatus,
   detail: S.String,
   refs_seen: S.NullOr(S.String),
+  release_seen: S.NullOr(S.String),
   checked_at: S.String,
 });
 
@@ -142,6 +143,13 @@ export type Reconcile = {
    * queued once more, and that run records them.
    */
   readonly refsSeen: Readonly<Record<string, string>> | null;
+  /**
+   * The live stage's last release (`deployedCommit`) as this stage's last run found it; null for
+   * a stage that does not compare one, and before any release. Only the develop copy compares
+   * it (Reconcile.ts `comparesRelease`): a release can land with no push, after a login or a
+   * retry, and it retires the copy.
+   */
+  readonly releaseSeen: string | null;
   readonly checkedAt: string;
 };
 
@@ -160,6 +168,7 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
       S.decodeUnknownOption(RefsSeen)(text),
     ),
   ),
+  releaseSeen: row.release_seen,
   checkedAt: row.checked_at,
 });
 
@@ -578,12 +587,13 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       yield* sql`
         INSERT INTO reconciles (
           stage, seen_commit, seen_tree, tried_tree, tried_commit, tried_job, deployed_commit,
-          status, detail, refs_seen, checked_at
+          status, detail, refs_seen, release_seen, checked_at
         ) VALUES (
           ${next.stage}, ${next.seenCommit}, ${next.seenTree}, ${next.triedTree},
           ${next.triedCommit}, ${next.triedJob}, ${next.deployedCommit},
           ${next.status}, ${next.detail},
-          ${next.refsSeen === null ? null : JSON.stringify(next.refsSeen)}, ${sql.literal(nowSql)}
+          ${next.refsSeen === null ? null : JSON.stringify(next.refsSeen)}, ${next.releaseSeen},
+          ${sql.literal(nowSql)}
         )
         ON CONFLICT (stage) DO UPDATE SET
           seen_commit = excluded.seen_commit,
@@ -595,6 +605,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           status = excluded.status,
           detail = excluded.detail,
           refs_seen = excluded.refs_seen,
+          release_seen = excluded.release_seen,
           checked_at = excluded.checked_at
       `;
     });
@@ -964,4 +975,10 @@ const migrations: ReadonlyArray<
   // those commits on its row (`refs_seen`, JSON). A row stored before the column existed has
   // null, which queues it once more; that run records them.
   (sql) => sql`ALTER TABLE reconciles ADD COLUMN refs_seen TEXT`,
+
+  // The develop copy also retires when the live stage's recorded release holds develop's head.
+  // That release can land with no ref moved (a login or a retry releases a pushed tree), so the
+  // develop copy's run records the release it compared (`release_seen`). A row stored before
+  // the column existed has null, so a develop copy with a release on record is queued once more.
+  (sql) => sql`ALTER TABLE reconciles ADD COLUMN release_seen TEXT`,
 ];
