@@ -414,6 +414,9 @@ describe("repo mirror", () => {
             value: "git@github.com:o/shop.git",
           },
         },
+        // The timer would queue these only when a ref moves, so the target's first push comes now.
+        { operation: "reconcile", payload: { stage: "shop", retry: false } },
+        { operation: "reconcile", payload: { stage: "shop-staged", retry: false } },
       ],
     );
     assert.ok(log.every((line) => !line.includes("PRIVATE")));

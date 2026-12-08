@@ -1,8 +1,9 @@
 /**
  * The reconcile job: release the head of a stage's branch when its tree is signed off
  * (Reconcile.ts decides and acts). The minute timer (`alchemy-runner reconcile enqueue`) queues
- * one per stage, and `ops reconcile` queues a retry. It runs without a login: a missing one is
- * its outcome, "run ops login", so the timer does not fill the queue with failed rows.
+ * a stage whose inputs moved or whose last outcome waits on something outside git, and
+ * `ops reconcile` queues a retry. It runs without a login: a missing one is its outcome, "run
+ * ops login", so the timer does not fill the queue with failed rows.
  */
 import { Effect, Option, Schema as S } from "effect";
 import { siteFromEnv } from "./BuildJob.ts";
