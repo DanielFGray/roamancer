@@ -11,7 +11,7 @@
         "type": "tcp"
       },
       "cpu": 500,
-      "memoryMB": 768,
+      "memoryMB": 1536,
       "networkMode": "bridge",
       "storage": {
         "volume": "openobserve-data",
@@ -45,6 +45,10 @@
         {
           "name": "ZO_COMPACT_MAX_FILE_SIZE",
           "value": "128"
+        },
+        {
+          "name": "ZO_MEMORY_CACHE_DATAFUSION_MAX_SIZE",
+          "value": "256"
         }
       ],
       "connections": [],
