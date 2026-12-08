@@ -580,11 +580,10 @@ const declareJob = <R>(
       "value" in entry
         ? Effect.succeed(entry)
         : "site" in entry
-          ? Option.match(Option.fromNullishOr(hosts[entry.site]), {
-              onNone: () =>
-                Effect.fail(new ComposeError({ message: `unresolved site host '${entry.site}'` })),
-              onSome: (host) => Effect.succeed({ name: entry.name, value: `https://${host}` }),
-            })
+          ? Effect.map(siteHost(entry.site, hosts), (host) => ({
+              name: entry.name,
+              value: `https://${host}`,
+            }))
           : Option.match(
               Arr.findFirst(state.tailnetServes, (serve) => serve.name === entry.route),
               {
@@ -596,12 +595,11 @@ const declareJob = <R>(
               },
             ),
     );
-    const routes = yield* Effect.forEach(service.routes ?? [], (route) =>
-      resolveRoute(route, hosts),
-    );
+    const routes =
+      service.routes === undefined ? undefined : yield* resolveRoutes(service.routes, hosts);
     const resource = yield* constructors.NomadJob(service.name, {
       ...service,
-      routes: routes.length === 0 ? undefined : routes,
+      routes,
       environment,
       connections,
       secrets: secrets.length === 0 ? undefined : secrets,
@@ -615,19 +613,26 @@ const declareJob = <R>(
     return next;
   });
 
-// A public route whose host is a site-folder host resolves to that host's literal name; every
-// other route stands as it is. The resolution is here, not in `expand`, so a missing host fails
-// the deploy with a named error instead of a silent `https://undefined`.
-const resolveRoute = (
-  route: CartridgeRoute,
+/**
+ * A job's routes as the rendered job carries them: a public route that names a site-folder host
+ * gets the literal host the placement gives it. This runs in `compose`, not in `expand`, so a
+ * host the placement lacks fails the deploy with a named error.
+ */
+export const resolveRoutes = (
+  routes: ReadonlyArray<CartridgeRoute>,
   hosts: Readonly<Record<string, string>>,
-): Effect.Effect<Route, ComposeError> => {
-  if (route.access !== "public" || typeof route.host === "string") {
-    return Effect.succeed(route as Route);
-  }
-  const site = route.host.site;
-  return Option.match(Option.fromNullishOr(hosts[site]), {
+): Effect.Effect<ReadonlyArray<Route>, ComposeError> =>
+  Effect.forEach(routes, (route): Effect.Effect<Route, ComposeError> =>
+    route.access === "tailnet"
+      ? Effect.succeed(route)
+      : typeof route.host === "string"
+        ? Effect.succeed({ ...route, host: route.host })
+        : Effect.map(siteHost(route.host.site, hosts), (host) => ({ ...route, host })),
+  );
+
+/** The host the site folder's placement names `site`. */
+const siteHost = (site: string, hosts: Readonly<Record<string, string>>) =>
+  Option.match(Option.fromNullishOr(hosts[site]), {
     onNone: () => Effect.fail(new ComposeError({ message: `unresolved site host '${site}'` })),
-    onSome: (host) => Effect.succeed<Route>({ ...route, host }),
+    onSome: Effect.succeed,
   });
-};

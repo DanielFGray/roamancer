@@ -7,11 +7,7 @@
  * This module is not `Site.ts`: that one holds the installation's site.toml.
  */
 import * as S from "effect/Schema";
-
-/** A DNS name with at least two labels, as Job.ts's route host. */
-const HostName = S.String.check(
-  S.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
-);
+import { RouteHost } from "./Job.ts";
 
 /**
  * A path inside a tree: relative, with no `..` segment and no empty one. A `.` segment is
@@ -43,7 +39,7 @@ export const SiteBuild = S.Struct({
 export type SiteBuild = typeof SiteBuild.Type;
 
 export const SiteEntry = S.Struct({
-  host: HostName,
+  host: RouteHost,
   build: SiteBuild,
   // The file, relative to `output`, that a path with no file gets: a single-page app's index.
   // Without it such a path is a 404.
