@@ -498,69 +498,36 @@ describe("Compose", () => {
     );
     assert.deepEqual(
       forgejo.props.environment.find((entry) => entry.name === "FORGEJO_TAILNET_URL"),
-      // The fake Tailscale Serve resource's URL: DOMAIN and SSH_DOMAIN derive from it.
+      // The fake Tailscale Serve resource's URL: SSH_DOMAIN derives from it.
       { name: "FORGEJO_TAILNET_URL", value: "https://forgejo.tail.example" },
     );
-    // The tailnet route stays as it was, and the public route resolves its site-folder host to a
-    // literal and keeps the read-only path block: browsing works, sign-in and pushes are refused.
-    assert.deepEqual(forgejo.props.routes, [
-      { access: "tailnet" },
-      {
-        access: "public",
-        host: "git.example.com",
-        blocked: [
-          { path: "/user/login" },
-          { path: "/user/sign_up" },
-          { path: "/user/forgot_password" },
-          { path: "/user/oauth2" },
-          { path: "/login/oauth" },
-          { path: "/user/settings" },
-          { path: "/api/v1", methods: ["POST", "PUT", "PATCH", "DELETE"] },
-          { regexp: "^/.*\\.git/git-receive-pack$" },
-          { header: "Authorization" },
-          { queryParam: "token" },
-          { queryParam: "access_token" },
-        ],
-      },
+    // The public route's site-folder host resolves to a literal, so the ingress Traefik serves
+    // Forgejo there; the tailnet router is the one every tailnet route gets.
+    assert.deepEqual(toJobSpec(forgejo.props, "o").TaskGroups[0].Services[0].Tags, [
+      "traefik.enable=true",
+      "traefik.http.services.forgejo.loadbalancer.healthcheck.path=/api/healthz",
+      "traefik.http.services.forgejo.loadbalancer.healthcheck.interval=5s",
+      "traefik.http.routers.forgejo-tailnet.rule=PathPrefix(`/_tailnet/forgejo/`)",
+      "traefik.http.routers.forgejo-tailnet.entrypoints=tailnet",
+      "traefik.http.routers.forgejo-tailnet.service=forgejo",
+      "traefik.http.middlewares.forgejo-tailnet-strip.stripprefix.prefixes=/_tailnet/forgejo",
+      "traefik.http.middlewares.forgejo-tailnet-unprefix.headers.customrequestheaders.X-Forwarded-Prefix=",
+      "traefik.http.routers.forgejo-tailnet.middlewares=forgejo-tailnet-strip,forgejo-tailnet-unprefix",
+      "traefik.http.routers.forgejo-1.rule=Host(`git.example.com`)",
+      "traefik.http.routers.forgejo-1.entrypoints=web",
+      "traefik.http.routers.forgejo-1.service=forgejo",
     ]);
   });
 
-  it("renders the forge cartridge's public rule as a read-only, credential-free route and leaves the tailnet route whole", async () => {
+  it("fails a cartridge whose site-folder host the placement does not name", async () => {
     const cartridge = readCartridge("../platform/forge/cartridge.json");
-    const { constructors, nomadJobCalls } = makeConstructors();
-    await Effect.runPromise(compose(expand(cartridge), constructors, { forge: "git.example.com" }));
-    const forgejo = nomadJobCalls.find((call) => call.id === "forgejo");
-    assert.ok(forgejo);
+    const { constructors } = makeConstructors();
 
-    const tags = toJobSpec(forgejo.props, "o").TaskGroups[0].Services[0].Tags;
-    const rule = (router: string) =>
-      tags.find((tag) => tag.startsWith(`traefik.http.routers.${router}.rule=`));
-    const publicRule = rule("forgejo-1");
-    assert.ok(publicRule);
-    assert.ok(publicRule.includes("Host(`git.example.com`) && !("));
-    for (const refused of [
-      "PathPrefix(`/user/login`)",
-      "PathPrefix(`/user/sign_up`)",
-      "PathPrefix(`/user/forgot_password`)",
-      "PathPrefix(`/user/oauth2`)",
-      "PathPrefix(`/login/oauth`)",
-      "PathPrefix(`/user/settings`)",
-      "(Method(`POST`) || Method(`PUT`) || Method(`PATCH`) || Method(`DELETE`)) && PathPrefix(`/api/v1`)",
-      "PathRegexp(`^/.*\\.git/git-receive-pack$`)",
-      "HeaderRegexp(`Authorization`, `.+`)",
-      "QueryRegexp(`token`, `.*`)",
-      "QueryRegexp(`access_token`, `.*`)",
-    ]) {
-      assert.ok(publicRule.includes(refused), `public rule lacks ${refused}`);
-    }
-    // The tailnet router carries no block: sign-in and pushes stay reachable there.
-    assert.ok(
-      tags.some((tag) => tag === "traefik.http.routers.forgejo-tailnet.entrypoints=tailnet"),
+    const error = await Effect.runPromise(
+      Effect.flip(compose(expand(cartridge), constructors, {})),
     );
-    assert.equal(
-      tags.filter((tag) => tag.includes("forgejo-tailnet") && tag.includes("!(")).length,
-      0,
-    );
+
+    assert.equal(error.message, "unresolved site host 'forge'");
   });
 
   it("resolves otel-collector connection to openobserve resource id", async () => {

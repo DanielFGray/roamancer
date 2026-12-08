@@ -14,7 +14,7 @@ signoff, the build job, the queue, deploys and the GitHub mirror stay as they ar
 `platform-forge` (`tools/alchemy/platform/forge/cartridge.json`) runs Forgejo 17 from the
 rootless image as a Nomad job, the same way `platform-observability` runs OpenObserve: one host
 volume, `forgejo-data`, a database in `platform-data`, an HTTPS route on the tailnet, and a
-read-only public route for the repositories the operator marks public. The operator deploys it
+public route at the installation's public host. The operator deploys it
 with `ops deploy --stage platform-forge`, from this repository.
 Reconcile never deploys it. So a broken Forgejo stops app releases but not its own repair.
 
@@ -26,9 +26,9 @@ Reconcile never deploys it. So a broken Forgejo stops app releases but not its o
 - Forgejo needs its database's host and port apart from its login, so PostgreSQL credentials
   take `addressEnv`, which gets the database server's `host:port`.
 - Its `ROOT_URL` is its public address, from the site folder's placement `hosts` (`forge`, for
-  example `https://git.example.com`), so anonymous visitors get clone URLs they can resolve. The
-  start command derives `DOMAIN` and `SSH_DOMAIN` from the tailnet route URL instead, so ssh
-  clone URLs name the control host: Nomad's node name
+  example `https://git.example.com`), so anonymous visitors get clone URLs they can resolve.
+  Forgejo takes `DOMAIN` from `ROOT_URL`. The start command sets `SSH_DOMAIN` from the tailnet
+  route URL (`FORGEJO_TAILNET_URL`), so ssh clone URLs name the control host: Nomad's node name
   plus the tailnet (`tailnet-routes.md`).
 - `SECRET_KEY` and `INTERNAL_TOKEN` are generated secrets in OpenBao. Forgejo makes its JWT and
   ssh host keys in its volume, which the nightly backup holds.
@@ -40,33 +40,45 @@ Reconcile never deploys it. So a broken Forgejo stops app releases but not its o
   cookie. The cartridge names them `forgejo_session` and `forgejo_persistent`. Each route now
   has its own host name (`tailnet-routes.md`), so the names only guard against a shared host.
 
-### The public address is read-only
+### Forgejo is public
 
-The forge service has two routes. The tailnet route keeps full access as today. A second, public
-route serves the same Forgejo on the installation's public host (the site folder's placement
-`hosts.forge`, for example `git.example.com`), reached the way any public app route is: a Traefik
-router on the `web` entrypoint, rendered from the job's service tags by `publicRouterTags`.
+The forge service has two routes to the same Forgejo, and both give full access. The tailnet
+route is as before. The public route serves the installation's public host (the site folder's
+placement `hosts.forge`, for example `git.example.com`) the way any public app route does: a
+Traefik router on the ingress host's `web` entrypoint, rendered from the job's service tags. The
+cartridge names the host as `{ "site": "forge" }`, so this repository holds no installation's
+host; `compose` resolves it, and a placement without the key fails the deploy with
+"unresolved site host 'forge'".
 
-The public route refuses sign-in and every write at the route, so no login form faces the
-internet. `blocked` on the route names the refused paths, rendered as a negated Traefik rule:
-login, sign-up, password reset, OAuth and user settings pages; the API's write methods (POST, PUT,
-PATCH, DELETE on `/api/v1`); `git-receive-pack`, so a push is refused; and any request that
-carries credentials: an `Authorization` header or a `token` or `access_token` query parameter.
-Forgejo accepts those on every request, so without this rule the public host would still be a
-sign-in surface (password guessing, authenticated reads of private repositories). Browsing, raw
-files, archives and anonymous clone (`git-upload-pack`) stay reachable. A git client therefore
-clones a public repository anonymously; a credential helper that sends basic auth gets refused.
+Anyone on the internet can browse and clone the repositories the operator marks public in
+Forgejo's repository settings; there is no `ops` command for visibility. The operator can also
+sign in at the public address. That is acceptable because:
 
-Why sign-in stays on the tailnet and not on a shared host:
+- Nobody else can get an account. Registration is off (`DISABLE_REGISTRATION`), and Forgejo
+  answers 403 to a sign-up and to OpenID sign-in and registration (measured on 17.0.2).
+  `ops repo create` keeps making private repositories, and Forgejo hides them from anonymous
+  visitors.
+- The ingress host bans a client that hammers sign-in (`ingress-ban.md`). Forgejo's sign-in
+  form posts to `/user/login`, which the login jail counts. A wrong password in HTTP basic auth
+  on a git or API URL is a `GET` with no sign-in path, so only the rate jail covers it (120
+  requests a minute).
+- Forgejo logs a failed sign-in with the client's address ("Failed authentication attempt
+  for <user> from <address>"). Forgejo takes the client from `X-Real-Ip` only when the peer is
+  a trusted proxy, and its default trusts only loopback, which would log the ingress host's
+  address. `REVERSE_PROXY_TRUSTED_PROXIES` adds the private IPv4 ranges, where the ingress
+  host reaches Forgejo over the LAN. The ingress Traefik sets `X-Real-Ip` to the socket
+  address on `web` and drops a client's value (`platform/ingress/README.md`). A tailnet
+  device that connects to port 3000 directly is outside those ranges and cannot choose the
+  logged address. A wrong basic-auth password logs no such line, only the router's 401 with
+  the client's address.
 
-- Forgejo 17 builds every absolute link from one `ROOT_URL`, and has no request-based URL
-  detection (`PUBLIC_URL_DETECTION` is Gitea-only; upstream forgejo/forgejo#15329 tracks serving
-  multiple domains). `ROOT_URL` is the public address, so clone URLs a public visitor copies are
-  correct. On the tailnet the HTTPS clone box then advertises the public address, which the route
-  refuses to push to. Sign-in, push over ssh and the existing remotes still work: Forgejo's
-  relative links keep a tailnet browser on the tailnet host, and the ssh clone URL (shown to
-  signed-in users only, `SSH_EXPOSE_ANONYMOUS` is off) names the tailnet host.
-- Visibility is changed in Forgejo's own repository settings; there is no `ops` command for it.
+The tailnet address shows public links. Forgejo 17 builds every absolute link from one
+`ROOT_URL` and has no request-based URL detection (`PUBLIC_URL_DETECTION` is Gitea's;
+forgejo/forgejo#15329 tracks serving several domains). So on the tailnet, the HTTPS clone URL
+and page metadata name the public address. Navigation links are relative, so a tailnet browser
+stays on the tailnet host, and sign-in works there (measured: the session works on the host
+that is not `ROOT_URL`). Ssh clone URLs, shown to signed-in users only (`SSH_EXPOSE_ANONYMOUS`
+is off), name the tailnet host, and existing remotes keep working.
 
 ### Reconcile reads the repositories in Forgejo's volume
 
@@ -160,8 +172,8 @@ Forgejo's CI could verify and build. It costs more than it saves:
 | Part | Change |
 | --- | --- |
 | `tools/alchemy/platform/forge/cartridge.json` | new: Forgejo 17 rootless, one host volume, tailnet route, a Postgres database |
-| `tools/alchemy/platform/forge/cartridge.json` | public read-only route, `ROOT_URL` from the site-folder host, `REQUIRE_SIGNIN_VIEW` false |
-| `Job.ts`, `Placement.ts`, `Compose.ts` | public routes may block paths and name a site-folder host (`hosts` in `placement.json`) |
+| `tools/alchemy/platform/forge/cartridge.json` | public route, `ROOT_URL` from the site-folder host, `REQUIRE_SIGNIN_VIEW` false, trusted proxies |
+| `Job.ts`, `Placement.ts`, `Compose.ts`, `StagedCartridge.ts` | a public route host and an environment entry may name a site-folder host (`hosts` in `placement.json`) |
 | `Job.ts`, `Cartridge.ts`, `Compose.ts`, `devdb/Declaration.ts` | PostgreSQL credentials take `addressEnv` |
 | `nixos/cynic/nomad.nix`, `nomad-acl.nix` | the `forgejo-data` host volume, the guarded parent folder, port 2222 on the tailnet |
 | `nixos/modules/alchemy-runner.nix` | `forgeData` and `repositories` name the volume; the `/srv/git` folder is gone |

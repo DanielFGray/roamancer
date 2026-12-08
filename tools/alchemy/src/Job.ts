@@ -42,38 +42,18 @@ export type HealthCheck = typeof HealthCheck.Type;
 
 // Public routes carry host routing details. A tailnet route carries none: Tailscale Serve gives it
 // an HTTPS port on the control host and Traefik finds the job by name (see `tailnetPath`).
-const RouteHost = S.String.check(
+export const RouteHost = S.String.check(
   S.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
 );
 // A host a cartridge names through the site folder rather than as a literal. `site` is the key
 // of the site folder's placement `hosts` (Placement.ts), so a platform cartridge keeps the
 // installation's own host out of this repository; code and tests use a placeholder.
-const SiteHostName = S.String.check(S.isPattern(/^[a-z][a-z0-9-]{0,62}$/));
+export const SiteHostName = S.String.check(S.isPattern(/^[a-z][a-z0-9-]{0,62}$/));
 const SiteHost = S.Struct({ site: SiteHostName });
-
-const PathPrefix = S.String.check(S.isPattern(/^\/[A-Za-z0-9_./-]*$/));
-const HttpMethod = S.Literals(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
-
-// One request a public route refuses. `header` and `queryParam` refuse any request that carries
-// that header or query parameter, so a public host takes no credentials even where the app accepts
-// them on every request (an Authorization header, a token in the query string). `path` is a prefix, refused for every method unless `methods`
-// narrows it; `regexp` is a Go regular expression matched against the whole path, for an endpoint
-// that sits at the end of a repository path and so has no fixed prefix (git-receive-pack). The
-// method-narrowed shape comes first, so a prefix with methods does not match the wider prefix shape
-// and lose its methods.
-const BlockedPath = S.Union([
-  S.Struct({ path: PathPrefix, methods: S.NonEmptyArray(HttpMethod) }),
-  S.Struct({ path: PathPrefix }),
-  S.Struct({ regexp: S.String }),
-  S.Struct({ header: S.String.check(S.isPattern(/^[A-Za-z0-9-]+$/)) }),
-  S.Struct({ queryParam: S.String.check(S.isPattern(/^[A-Za-z0-9_-]+$/)) }),
-]);
-export type BlockedPath = typeof BlockedPath.Type;
 
 const publicRouteFields = {
   access: S.Literals(["public"]).pipe(S.withDecodingDefaultKey(Effect.succeed("public" as const))),
-  pathPrefixes: S.optionalKey(S.NonEmptyArray(PathPrefix)),
-  blocked: S.optionalKey(S.NonEmptyArray(BlockedPath)),
+  pathPrefixes: S.optionalKey(S.NonEmptyArray(S.String.check(S.isPattern(/^\/[A-Za-z0-9_./-]*$/)))),
   responseHeaders: S.optionalKey(
     S.Array(S.Struct({ name: S.String.check(S.isPattern(/^[A-Za-z0-9-]+$/)), value: S.String })),
   ),
@@ -254,10 +234,12 @@ export const cartridgeArray = <A extends S.Constraint>(schema: A) =>
 
 /**
  * One entry of a cartridge job's `environment`: a literal value, a role of one of the
- * cartridge's databases, a tailnet route, a site-folder public host, or the cartridge's Valkey
- * key prefix. A cartridge never spells a role name, a key prefix, or a host; it names what it
- * wants, and `Cartridge.expand` resolves that to the value of that instance, so a staged copy
- * gets its own.
+ * cartridge's databases, a tailnet route, the cartridge's Valkey key prefix, or a site-folder
+ * host. A cartridge never spells a role name or a key prefix; it names what it wants, and
+ * `Cartridge.expand` resolves that to the value of that instance, so a staged copy gets its own.
+ * A site-folder host (`site`, a key of the placement's `hosts`) becomes `https://<host>` in
+ * `compose`; in a staged copy of the job that serves that host it becomes the staged route, as
+ * a live root URL does.
  */
 export const CartridgeEnvironmentEntry = S.Union([
   S.Struct({ name: EnvironmentVariable, value: S.String }),
@@ -805,7 +787,9 @@ export const tailnetPath = (job: string) => `/_tailnet/${job}/`;
  * Nomad registers a service before it is ready, so a job with an HTTP check has Traefik
  * check the same path too.
  */
-export const routeTags = (job: Job): ReadonlyArray<string> => {
+export const routeTags = (
+  job: Pick<Job, "name" | "healthCheck" | "routes">,
+): ReadonlyArray<string> => {
   const routes = job.routes ?? [];
   if (routes.length === 0) return [];
   const service = job.name;
@@ -830,10 +814,10 @@ const publicRouterTags = (
   route: Extract<Route, { access: "public" }>,
 ) => {
   const paths = route.pathPrefixes?.map((prefix) => `PathPrefix(\`${prefix}\`)`) ?? [];
-  const blocked = route.blocked?.map(blockedRule) ?? [];
-  const allow = paths.length === 0 ? [] : [`(${paths.join(" || ")})`];
-  const deny = blocked.length === 0 ? [] : [`!(${blocked.join(" || ")})`];
-  const rule = [`Host(\`${route.host}\`)`, ...allow, ...deny].join(" && ");
+  const rule =
+    paths.length === 0
+      ? `Host(\`${route.host}\`)`
+      : `Host(\`${route.host}\`) && (${paths.join(" || ")})`;
   const headers = route.responseHeaders ?? [];
   const middlewares = headers.length === 0 ? [] : [`${router}-headers`];
   return [
@@ -849,19 +833,6 @@ const publicRouterTags = (
       : [`traefik.http.routers.${router}.middlewares=${middlewares.join(",")}`]),
   ];
 };
-
-// One refused path of a public route, as a Traefik matcher. A prefix alone refuses every method;
-// a prefix with `methods` refuses only those; a regexp matches the whole path.
-const blockedRule = (entry: BlockedPath): string =>
-  "regexp" in entry
-    ? `PathRegexp(\`${entry.regexp}\`)`
-    : "header" in entry
-      ? `HeaderRegexp(\`${entry.header}\`, \`.+\`)`
-      : "queryParam" in entry
-        ? `QueryRegexp(\`${entry.queryParam}\`, \`.*\`)`
-        : "methods" in entry
-          ? `(${entry.methods.map((method) => `Method(\`${method}\`)`).join(" || ")}) && PathPrefix(\`${entry.path}\`)`
-          : `PathPrefix(\`${entry.path}\`)`;
 
 // StripPrefix records the removed path in X-Forwarded-Prefix. The job never sees the path,
 // so a second middleware removes that header: an app that honours it would build wrong links.

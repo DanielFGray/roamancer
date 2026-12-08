@@ -55,8 +55,9 @@ reasons:
 - It covers one app. The ingress bans hammering on every public route, including form
   endpoints of apps that have no such log.
 - Forgejo runs as a Nomad job on its own node. Its log would need a shipper to the ingress
-  host, and the trust setup that makes Forgejo record the real client, before a ban could
-  use it. The ingress log is already local to the banning host.
+  host before a ban could use it. The ingress log is already local to the banning host.
+  Forgejo does record the real client (`forge-releases.md`), so the log can become a feed
+  later.
 - The proxy's blindness costs little with a threshold a person cannot reach: a person
   sends one or two sign-in posts, and the jail needs ten in ten minutes. A credential
   stuffing run sends far more.

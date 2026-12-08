@@ -140,38 +140,6 @@ describe("Nomad workload rendering", () => {
       "None",
     );
   });
-  it("refuses a public route's blocked paths and methods by negation", () => {
-    const job = S.decodeUnknownSync(Job)({
-      workload,
-      name: "forgejo",
-      image: "registry.cluster:5000/forge@sha256:0",
-      hostPort: "dynamic",
-      containerPort: 3000,
-      cpu: 100,
-      memoryMB: 128,
-      networkMode: "bridge",
-      environment: [],
-      connections: [],
-      routes: [
-        {
-          host: "git.example.com",
-          blocked: [
-            { path: "/user/login" },
-            { path: "/api/v1", methods: ["POST", "PUT", "PATCH", "DELETE"] },
-            { regexp: "^/.*\\.git/git-receive-pack$" },
-            { header: "Authorization" },
-            { queryParam: "token" },
-          ],
-        },
-      ],
-    });
-    assert.deepEqual(toJobSpec(job, "o").TaskGroups[0].Services[0].Tags, [
-      "traefik.enable=true",
-      "traefik.http.routers.forgejo-0.rule=Host(`git.example.com`) && !(PathPrefix(`/user/login`) || (Method(`POST`) || Method(`PUT`) || Method(`PATCH`) || Method(`DELETE`)) && PathPrefix(`/api/v1`) || PathRegexp(`^/.*\\.git/git-receive-pack$`) || HeaderRegexp(`Authorization`, `.+`) || QueryRegexp(`token`, `.*`))",
-      "traefik.http.routers.forgejo-0.entrypoints=web",
-      "traefik.http.routers.forgejo-0.service=forgejo",
-    ]);
-  });
   it("does not send tailnet routes to public Traefik", () => {
     const job = S.decodeUnknownSync(Job)({
       workload,

@@ -77,8 +77,8 @@ The control host has the tag `tag:server`.
 
 A Service forwards only the ports it declares, so Forgejo's ssh server (port 2222) stays on the
 control host's own name. The cartridge sets `SSH_DOMAIN` to `<node>.<tailnet>.ts.net`, where
-`<node>` is Nomad's `${node.unique.name}` and the tailnet comes from the tailnet route URL the
-job reads (not from `ROOT_URL`, which names the public address). This needs the
+`<node>` is Nomad's `${node.unique.name}` and the tailnet comes from the tailnet route URL,
+which the job reads as `FORGEJO_TAILNET_URL` (`ROOT_URL` names the public address). This needs the
 host's Nomad node name, OS host name and Tailscale name to be the same. On cynic all three are
 `cynic`.
 

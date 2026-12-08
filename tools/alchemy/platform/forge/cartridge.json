@@ -28,7 +28,7 @@
       "command": "sh",
       "args": [
         "-ec",
-        "domain=$(printf '%s' \"$FORGEJO_TAILNET_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); tailnet=$(printf '%s' \"$domain\" | sed -e 's#^[^.]*[.]##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$FORGEJO_NODE.$tailnet\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
+        "tailnet=$(printf '%s' \"$FORGEJO_TAILNET_URL\" | sed -e 's#^https://[^.]*[.]##' -e 's#[:/].*##'); export FORGEJO__server__SSH_DOMAIN=\"$FORGEJO_NODE.$tailnet\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
       ],
       "environment": [
         { "name": "FORGEJO__server__ROOT_URL", "site": "forge" },
@@ -43,6 +43,10 @@
         { "name": "FORGEJO__database__NAME", "value": "platform_forge" },
         { "name": "FORGEJO__database__SSL_MODE", "value": "disable" },
         { "name": "FORGEJO__security__INSTALL_LOCK", "value": "true" },
+        {
+          "name": "FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES",
+          "value": "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+        },
         { "name": "FORGEJO__service__DISABLE_REGISTRATION", "value": "true" },
         { "name": "FORGEJO__service__REQUIRE_SIGNIN_VIEW", "value": "false" },
         { "name": "FORGEJO__session__COOKIE_NAME", "value": "forgejo_session" },
@@ -82,20 +86,7 @@
         },
         {
           "access": "public",
-          "host": { "site": "forge" },
-          "blocked": [
-            { "path": "/user/login" },
-            { "path": "/user/sign_up" },
-            { "path": "/user/forgot_password" },
-            { "path": "/user/oauth2" },
-            { "path": "/login/oauth" },
-            { "path": "/user/settings" },
-            { "path": "/api/v1", "methods": ["POST", "PUT", "PATCH", "DELETE"] },
-            { "regexp": "^/.*\\.git/git-receive-pack$" },
-            { "header": "Authorization" },
-            { "queryParam": "token" },
-            { "queryParam": "access_token" }
-          ]
+          "host": { "site": "forge" }
         }
       ]
     }
