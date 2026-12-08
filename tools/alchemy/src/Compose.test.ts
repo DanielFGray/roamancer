@@ -475,11 +475,11 @@ describe("Compose", () => {
     }
   });
 
-  it("gives Forgejo its migration login, the Postgres server's address and its tailnet URL", async () => {
+  it("gives Forgejo its migration login, the Postgres server's address and its public and tailnet URLs", async () => {
     const cartridge = readCartridge("../platform/forge/cartridge.json");
     const { constructors, nomadJobCalls } = makeConstructors();
 
-    await Effect.runPromise(compose(expand(cartridge), constructors));
+    await Effect.runPromise(compose(expand(cartridge), constructors, { forge: "git.example.com" }));
 
     const forgejo = nomadJobCalls.find((call) => call.id === "forgejo");
     assert.ok(forgejo);
@@ -493,9 +493,33 @@ describe("Compose", () => {
     assert.ok(login.address?.server);
     assert.deepEqual(
       forgejo.props.environment.find((entry) => entry.name === "FORGEJO__server__ROOT_URL"),
-      // The fake Tailscale Serve resource's URL: the job learns its own tailnet address.
-      { name: "FORGEJO__server__ROOT_URL", value: "https://forgejo.tail.example" },
+      // The site folder's public host: correct clone URLs for anonymous visitors.
+      { name: "FORGEJO__server__ROOT_URL", value: "https://git.example.com" },
     );
+    assert.deepEqual(
+      forgejo.props.environment.find((entry) => entry.name === "FORGEJO_TAILNET_URL"),
+      // The fake Tailscale Serve resource's URL: DOMAIN and SSH_DOMAIN derive from it.
+      { name: "FORGEJO_TAILNET_URL", value: "https://forgejo.tail.example" },
+    );
+    // The tailnet route stays as it was, and the public route resolves its site-folder host to a
+    // literal and keeps the read-only path block: browsing works, sign-in and pushes are refused.
+    assert.deepEqual(forgejo.props.routes, [
+      { access: "tailnet" },
+      {
+        access: "public",
+        host: "git.example.com",
+        blocked: [
+          { path: "/user/login" },
+          { path: "/user/sign_up" },
+          { path: "/user/forgot_password" },
+          { path: "/user/oauth2" },
+          { path: "/login/oauth" },
+          { path: "/user/settings" },
+          { path: "/api/v1", methods: ["POST", "PUT", "PATCH", "DELETE"] },
+          { regexp: "^/.*\\.git/git-receive-pack$" },
+        ],
+      },
+    ]);
   });
 
   it("resolves otel-collector connection to openobserve resource id", async () => {

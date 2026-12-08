@@ -22,6 +22,7 @@ import { compose } from "./src/Compose.ts";
 import { declareRecord } from "./src/Dns.ts";
 import * as SiteWorker from "./src/SiteWorker.ts";
 import * as SiteServing from "./src/SiteServing.ts";
+import * as Placement from "./src/Placement.ts";
 import { IngressSite } from "./src/IngressSite.ts";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 
@@ -120,21 +121,25 @@ const stack = Alchemy.Stack(
       | Alchemy.Provider<GarageBucket>
       | Alchemy.Provider<IngressSite>
       | Cloudflare.Providers
-    >(resources, {
-      NomadJob,
-      PostgresDatabase,
-      ValkeyAccess,
-      GeneratedSecret,
-      TailscaleServe,
-      OpenObserveDashboard,
-      OpenObserveDestination,
-      OpenObserveAlert,
-      OpenObserveIngest,
-      GarageBucket,
-      IngressSite,
-      DnsRecord: declareRecord,
-      SiteWorker: SiteWorker.declareSiteWorker,
-    }).pipe(
+    >(
+      resources,
+      {
+        NomadJob,
+        PostgresDatabase,
+        ValkeyAccess,
+        GeneratedSecret,
+        TailscaleServe,
+        OpenObserveDashboard,
+        OpenObserveDestination,
+        OpenObserveAlert,
+        OpenObserveIngest,
+        GarageBucket,
+        IngressSite,
+        DnsRecord: declareRecord,
+        SiteWorker: SiteWorker.declareSiteWorker,
+      },
+      (yield* Placement.readPlacement()).hosts,
+    ).pipe(
       // The stack fails only with ConfigError; an unresolved route reference is one.
       Effect.mapError(
         (error) =>

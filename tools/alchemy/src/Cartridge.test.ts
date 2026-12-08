@@ -16,7 +16,7 @@ import {
 } from "./Cartridge.ts";
 import { instanceDatabaseName } from "./DerivedInstance.ts";
 import * as Deployments from "./Deployments.ts";
-import { routeTags } from "./Job.ts";
+import { routeTags, type Job } from "./Job.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import type * as FileSystem from "effect/FileSystem";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -788,7 +788,7 @@ describe("cartridge v2", () => {
     const service = resources.find((resource) => resource._tag === "NomadService");
     assert.ok(service && service._tag === "NomadService");
     assert.deepEqual(
-      routeTags({ ...service.service, environment: [], secrets: [], migrate: undefined }),
+      routeTags({ ...service.service, environment: [], secrets: [], migrate: undefined } as Job),
       [
         "traefik.enable=true",
         "traefik.http.routers.private-app-tailnet.rule=PathPrefix(`/_tailnet/private-app/`)",

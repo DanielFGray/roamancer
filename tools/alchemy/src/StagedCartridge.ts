@@ -110,7 +110,9 @@ export const staged = (
       liveHosts: new Map(
         jobs.flatMap((job) =>
           job.routes.flatMap((route) =>
-            route.access === "public" ? [[route.host, derive(copy, job.name)] as const] : [],
+            route.access === "public" && typeof route.host === "string"
+              ? [[route.host, derive(copy, job.name)] as const]
+              : [],
           ),
         ),
       ),
@@ -216,6 +218,8 @@ const stagedMigrate = (
 const stagedEnvironment = (entry: CartridgeEnvironmentEntry, derived: DerivedNames) => {
   if ("database" in entry) return { ...entry, database: derived.database(entry.database) };
   if ("valkey" in entry) return entry;
+  // A site-folder host is a placement fact, not a service name, so a staged copy keeps it.
+  if ("site" in entry) return entry;
   if ("route" in entry) {
     return derived.ownServices.has(entry.route)
       ? { ...entry, route: derived.derive(entry.route) }

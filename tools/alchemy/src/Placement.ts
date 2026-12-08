@@ -17,9 +17,18 @@ import { siteFolder } from "./Site.ts";
 export const SiteBackend = S.Literals(["cloudflare", "ingress"]);
 export type SiteBackend = typeof SiteBackend.Type;
 
+// A public host the installation owns, keyed by a name a cartridge references (`site` in a
+// public route host or environment entry). The host stays here because it names one installation;
+// the roamancer repository holds only placeholders.
+const HostName = S.String.check(S.isPattern(/^[a-z][a-z0-9-]{0,62}$/));
+const Host = S.String.check(
+  S.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
+);
+
 export const Placement = S.Struct({
   sites: S.Record(AppName, SiteBackend),
   proxyCache: S.Record(AppName, S.Boolean),
+  hosts: S.Record(HostName, Host).pipe(S.withDecodingDefaultKey(Effect.succeed({}))),
 });
 export type Placement = typeof Placement.Type;
 

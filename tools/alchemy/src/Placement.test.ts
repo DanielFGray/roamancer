@@ -32,6 +32,15 @@ describe("placement", () => {
     }
   });
 
+  it("reads a public host by name, and defaults hosts to empty when absent", async () => {
+    const placement = await Effect.runPromise(
+      decodePlacement('{"sites":{},"proxyCache":{},"hosts":{"forge":"git.example.com"}}'),
+    );
+    assert.equal(placement.hosts.forge, "git.example.com");
+    const none = await Effect.runPromise(decodePlacement('{"sites":{},"proxyCache":{}}'));
+    assert.deepEqual(none.hosts, {});
+  });
+
   const readFrom = (site: string) =>
     run(
       readPlacement().pipe(

@@ -28,10 +28,11 @@
       "command": "sh",
       "args": [
         "-ec",
-        "domain=$(printf '%s' \"$FORGEJO__server__ROOT_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); tailnet=$(printf '%s' \"$domain\" | sed -e 's#^[^.]*[.]##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$FORGEJO_NODE.$tailnet\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
+        "domain=$(printf '%s' \"$FORGEJO_TAILNET_URL\" | sed -e 's#^https://##' -e 's#[:/].*##'); tailnet=$(printf '%s' \"$domain\" | sed -e 's#^[^.]*[.]##'); export FORGEJO__server__DOMAIN=\"$domain\" FORGEJO__server__SSH_DOMAIN=\"$FORGEJO_NODE.$tailnet\"; /usr/local/bin/docker-setup.sh; exec /usr/local/bin/gitea -c \"$GITEA_APP_INI\" web"
       ],
       "environment": [
-        { "name": "FORGEJO__server__ROOT_URL", "route": "forgejo" },
+        { "name": "FORGEJO__server__ROOT_URL", "site": "forge" },
+        { "name": "FORGEJO_TAILNET_URL", "route": "forgejo" },
         { "name": "FORGEJO_NODE", "value": "${node.unique.name}" },
         { "name": "FORGEJO__server__HTTP_PORT", "value": "3000" },
         { "name": "FORGEJO__server__START_SSH_SERVER", "value": "true" },
@@ -43,7 +44,7 @@
         { "name": "FORGEJO__database__SSL_MODE", "value": "disable" },
         { "name": "FORGEJO__security__INSTALL_LOCK", "value": "true" },
         { "name": "FORGEJO__service__DISABLE_REGISTRATION", "value": "true" },
-        { "name": "FORGEJO__service__REQUIRE_SIGNIN_VIEW", "value": "true" },
+        { "name": "FORGEJO__service__REQUIRE_SIGNIN_VIEW", "value": "false" },
         { "name": "FORGEJO__session__COOKIE_NAME", "value": "forgejo_session" },
         { "name": "FORGEJO__security__COOKIE_REMEMBER_NAME", "value": "forgejo_persistent" },
         { "name": "FORGEJO__repository__DEFAULT_BRANCH", "value": "main" },
@@ -78,6 +79,20 @@
       "routes": [
         {
           "access": "tailnet"
+        },
+        {
+          "access": "public",
+          "host": { "site": "forge" },
+          "blocked": [
+            { "path": "/user/login" },
+            { "path": "/user/sign_up" },
+            { "path": "/user/forgot_password" },
+            { "path": "/user/oauth2" },
+            { "path": "/login/oauth" },
+            { "path": "/user/settings" },
+            { "path": "/api/v1", "methods": ["POST", "PUT", "PATCH", "DELETE"] },
+            { "regexp": "^/.*\\.git/git-receive-pack$" }
+          ]
         }
       ]
     }

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { AppCartridge, Cartridge, decodeFile, expand } from "./Cartridge.ts";
 import { branch, develop, type StagedCopy } from "./StageName.ts";
 import { ImagesNotShared, NoCandidateImage, WritableStorage, staged } from "./StagedCartridge.ts";
-import { routeTags, tailnetPath } from "./Job.ts";
+import { routeTags, tailnetPath, type Job } from "./Job.ts";
 
 const candidate = "registry.cluster:5000/candidate:abc123@sha256:staged";
 
@@ -90,7 +90,12 @@ describe("staged cartridge", () => {
       (resource) => resource._tag === "NomadService" && resource.service.name === serve.serviceName,
     );
     assert.ok(job && job._tag === "NomadService");
-    const tags = routeTags({ ...job.service, environment: [], secrets: [], migrate: undefined });
+    const tags = routeTags({
+      ...job.service,
+      environment: [],
+      secrets: [],
+      migrate: undefined,
+    } as Job);
     assert.ok(
       tags.includes(
         `traefik.http.routers.giglist-api-staged-tailnet.rule=PathPrefix(\`${tailnetPath(serve.serviceName)}\`)`,
@@ -590,7 +595,12 @@ describe("staged cartridge", () => {
     );
     assert.ok(job && job._tag === "NomadService");
     assert.ok(
-      routeTags({ ...job.service, environment: [], secrets: [], migrate: undefined }).includes(
+      routeTags({
+        ...job.service,
+        environment: [],
+        secrets: [],
+        migrate: undefined,
+      } as Job).includes(
         `traefik.http.routers.giglist-api--feat-rocks-tailnet.rule=PathPrefix(\`${tailnetPath(serve.serviceName)}\`)`,
       ),
     );
