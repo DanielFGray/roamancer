@@ -67,10 +67,13 @@ sign in at the public address. That is acceptable because:
   a trusted proxy, and its default trusts only loopback, which would log the ingress host's
   address. `REVERSE_PROXY_TRUSTED_PROXIES` adds the private IPv4 ranges, where the ingress
   host reaches Forgejo over the LAN. The ingress Traefik sets `X-Real-Ip` to the socket
-  address on `web` and drops a client's value (`platform/ingress/README.md`). A tailnet
-  device that connects to port 3000 directly is outside those ranges and cannot choose the
-  logged address. A wrong basic-auth password logs no such line, only the router's 401 with
-  the client's address.
+  address on `web` and drops a client's value (`platform/ingress/README.md`), so a public
+  client cannot choose the logged address. Two paths can: the tailnet route's Traefik keeps
+  forwarding headers a client sends (`forwardedHeaders.insecure` on its `tailnet` entrypoint),
+  and a job on a cluster node is inside the trusted ranges. Both are the operator's own
+  devices and jobs, so the log is exact for the public address, which is the one the ban
+  protects. A wrong basic-auth password logs no such line, only the router's 401 with the
+  client's address.
 
 The tailnet address shows public links. Forgejo 17 builds every absolute link from one
 `ROOT_URL` and has no request-based URL detection (`PUBLIC_URL_DETECTION` is Gitea's;
