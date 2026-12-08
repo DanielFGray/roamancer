@@ -367,6 +367,27 @@ describe("ops signoff", () => {
     }
   });
 
+  it("keeps the verified tree so a later push of it runs no verify", async () => {
+    const repo = gitFixture("#!/bin/sh\necho pass\n");
+    const zero = "0".repeat(40);
+    try {
+      assert.equal((await execute(run(repo))).error, undefined);
+      const tree = git(repo, "rev-parse", "HEAD^{tree}").trim();
+      assert.ok(existsSync(join(repo, ".git/ops-signoff/verified", tree)));
+
+      const commit = git(repo, "rev-parse", "HEAD").trim();
+      const push = await execute(run("pre-push", "origin", "local", repo), {
+        stdin: `refs/heads/feat/rocks ${commit} refs/heads/feat/rocks ${zero}\n`,
+        signoffs: [],
+        branchStages: [],
+      });
+      assert.equal(push.error, undefined);
+      assert.ok(!push.log.some((line) => line.includes("scripts/verify")));
+    } finally {
+      rmSync(join(repo, ".."), { recursive: true, force: true });
+    }
+  });
+
   it("does not build an image when verify fails", async () => {
     const repo = gitFixture("#!/bin/sh\nexit 1\n");
     try {
