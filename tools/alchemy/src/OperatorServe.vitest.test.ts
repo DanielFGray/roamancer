@@ -47,8 +47,8 @@ const emptySnapshot = (takenAt: string): Snapshot => {
 
 /**
  * A fake fleet service on a free loopback port: each `/api/snapshot` read records when it
- * arrived and answers with a snapshot naming that time. The scope stops the listener, and a
- * port that cannot be bound fails the suite while it is built.
+ * arrived and answers with a snapshot naming that time. The test scope keeps the listener
+ * open until after the child shuts down and the test checks the request count.
  */
 const fakeFleet = Effect.gen(function* () {
   const reads = yield* Ref.make<ReadonlyArray<number>>([]);
