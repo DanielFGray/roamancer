@@ -24,8 +24,9 @@ in
     "z ${key} 0600 root root -"
     "z ${cluster.registryCaDir} 0755 root root -"
     "z ${cluster.registryCaDir}/ca.crt 0644 root root -"
-    # Traefik's Let's Encrypt account and certificates. Losing them means asking for
-    # every certificate again, which Let's Encrypt rate-limits.
+    # Traefik's Let's Encrypt account and certificates, and the access log that the
+    # host's fail2ban jail reads (docs/design/ingress-ban.md). Losing the certificates
+    # means asking for every certificate again, which Let's Encrypt rate-limits.
     "d /var/lib/nomad/traefik-acme 0770 nomad nomad -"
     # Volumes of jobs that fit here and not on cynic, whose memory holds the shared
     # PostgreSQL and Valkey.

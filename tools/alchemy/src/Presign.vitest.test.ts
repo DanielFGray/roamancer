@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it } from "@effect/vitest";
 import * as assert from "node:assert/strict";
 import { presign } from "./Presign.ts";
 

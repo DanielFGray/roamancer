@@ -42,7 +42,7 @@ Unverified until the first proof: a static-assets Worker attached by a route ser
 
 A container app opts in through the placement file. Its DNS record becomes proxied, and Cloudflare caches the hashed assets by the app's `Cache-Control`. Two conditions come with it:
 
-- Traefik trusts the forwarded client address only from Cloudflare's published IP ranges. The page-view country lookup and any rate limit depend on the real client address.
+- Traefik trusts the forwarded client address only from Cloudflare's published IP ranges. The page-view country lookup, the ingress ban (`docs/design/ingress-ban.md`) and any rate limit depend on the real client address.
 - Cloudflare's TLS mode is Full (strict), so the origin keeps its own certificate.
 
 ### Alchemy owns every DNS record in the installation's zones
