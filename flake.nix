@@ -116,11 +116,18 @@
       };
 
       # VM tests; they need KVM: `nix build .#checks.x86_64-linux.runner-switch`.
-      checks.${system}.runner-switch = import ./nixos/tests/runner-switch.nix {
-        inherit pkgs;
-        site = siteConfig;
-        inherit postgres;
-        package = self.packages.${system}.alchemy-runner;
+      checks.${system} = {
+        runner-switch = import ./nixos/tests/runner-switch.nix {
+          inherit pkgs;
+          site = siteConfig;
+          inherit postgres;
+          package = self.packages.${system}.alchemy-runner;
+        };
+
+        ingress-ban = import ./nixos/tests/ingress-ban.nix {
+          inherit pkgs;
+          site = siteConfig;
+        };
       };
 
       nixosConfigurations.cynic = host ./nixos/cynic/configuration.nix;
