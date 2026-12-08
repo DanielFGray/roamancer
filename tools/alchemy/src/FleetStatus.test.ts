@@ -488,6 +488,7 @@ describe("reconcileOutcome", () => {
     deployedCommit: null,
     status: "staged" as const,
     detail: "commit abc staged as img@sha",
+    refsSeen: null,
     checkedAt: "2026-12-07T10:00:00.000Z",
   };
 

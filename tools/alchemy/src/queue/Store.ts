@@ -83,8 +83,12 @@ const ReconcileRow = S.Struct({
   deployed_commit: S.NullOr(S.String),
   status: ReconcileStatus,
   detail: S.String,
+  refs_seen: S.NullOr(S.String),
   checked_at: S.String,
 });
+
+/** The refs a run recorded, as JSON: each watched ref and its commit then. */
+const RefsSeen = S.fromJsonString(S.Record(S.String, S.String));
 
 const MirrorRow = S.Struct({
   stage: S.String,
@@ -131,6 +135,13 @@ export type Reconcile = {
   /** The last outcome of any kind, with the sentence `ops dash` shows for it. */
   readonly status: ReconcileStatus;
   readonly detail: string;
+  /**
+   * The commits of the refs this stage's reconcile watches (Reconcile.ts `watchedRefs`) as the
+   * last run found them, by ref; null when no run could read them yet. The timer queues a stage
+   * only when one of these moved, so a row stored before the column existed has null and is
+   * queued once more, and that run records them.
+   */
+  readonly refsSeen: Readonly<Record<string, string>> | null;
   readonly checkedAt: string;
 };
 
@@ -144,6 +155,11 @@ const toReconcile = (row: typeof ReconcileRow.Type): Reconcile => ({
   deployedCommit: row.deployed_commit,
   status: row.status,
   detail: row.detail,
+  refsSeen: Option.getOrNull(
+    Option.flatMap(Option.fromNullishOr(row.refs_seen), (text) =>
+      S.decodeUnknownOption(RefsSeen)(text),
+    ),
+  ),
   checkedAt: row.checked_at,
 });
 
@@ -562,11 +578,12 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
       yield* sql`
         INSERT INTO reconciles (
           stage, seen_commit, seen_tree, tried_tree, tried_commit, tried_job, deployed_commit,
-          status, detail, checked_at
+          status, detail, refs_seen, checked_at
         ) VALUES (
           ${next.stage}, ${next.seenCommit}, ${next.seenTree}, ${next.triedTree},
           ${next.triedCommit}, ${next.triedJob}, ${next.deployedCommit},
-          ${next.status}, ${next.detail}, ${sql.literal(nowSql)}
+          ${next.status}, ${next.detail},
+          ${next.refsSeen === null ? null : JSON.stringify(next.refsSeen)}, ${sql.literal(nowSql)}
         )
         ON CONFLICT (stage) DO UPDATE SET
           seen_commit = excluded.seen_commit,
@@ -577,6 +594,7 @@ export class Store extends Context.Service<Store>()("alchemy/queue/Store", {
           deployed_commit = excluded.deployed_commit,
           status = excluded.status,
           detail = excluded.detail,
+          refs_seen = excluded.refs_seen,
           checked_at = excluded.checked_at
       `;
     });
@@ -941,4 +959,9 @@ const migrations: ReadonlyArray<
       created_at TEXT NOT NULL
     )
   `,
+
+  // The timer queues a stage only when the refs its reconcile reads moved, so a run records
+  // those commits on its row (`refs_seen`, JSON). A row stored before the column existed has
+  // null, which queues it once more; that run records them.
+  (sql) => sql`ALTER TABLE reconciles ADD COLUMN refs_seen TEXT`,
 ];

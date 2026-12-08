@@ -16,6 +16,7 @@ import {
   readHead,
   reconcileStage,
   targets,
+  watchedRefs,
   type ReconcileDeps,
 } from "./Reconcile.ts";
 import * as Mirror from "./Mirror.ts";
@@ -371,6 +372,50 @@ describe("targets", () => {
       targets("shop", [foreign, wrong]).map((target) => target.ref),
       ["refs/heads/main", "refs/heads/develop"],
     );
+  });
+
+  it("watches the branch whose movement retires each copy", () => {
+    assert.deepEqual(
+      targets("shop", [row("feat/rocks")]).map(watchedRefs),
+      [
+        ["refs/heads/main"],
+        ["refs/heads/develop", "refs/heads/main"],
+        ["refs/heads/feat/rocks", "refs/heads/develop"],
+      ],
+      "a release on main retires the develop copy; reaching develop retires a branch stage",
+    );
+  });
+});
+
+describe("the refs a run records", () => {
+  it("records the commits of the refs its target watches, so the timer can tell what moved", async () => {
+    const h = harness();
+    try {
+      const main = h.repo.push("one", {
+        "cartridge.json": cartridge("registry.cluster:5000/shop"),
+      });
+      h.repo.git("push", "--quiet", "origin", "HEAD:refs/heads/develop");
+      h.repo.git("checkout", "--quiet", "-b", "feat/rocks");
+      const branch = h.repo.push("on the branch", { "b.txt": "1" }, "feat/rocks");
+      await h.recordBranchStage("feat/rocks", "shop--feat-rocks");
+
+      await h.reconcile();
+      assert.deepEqual((await h.status()).refsSeen, { "refs/heads/main": main.commit });
+
+      await h.reconcile({}, "shop-staged");
+      assert.deepEqual((await h.status("shop-staged")).refsSeen, {
+        "refs/heads/develop": main.commit,
+        "refs/heads/main": main.commit,
+      });
+
+      await h.reconcile({}, "shop--feat-rocks");
+      assert.deepEqual((await h.status("shop--feat-rocks")).refsSeen, {
+        "refs/heads/feat/rocks": branch.commit,
+        "refs/heads/develop": main.commit,
+      });
+    } finally {
+      h.cleanup();
+    }
   });
 });
 
