@@ -325,6 +325,17 @@ describe("cartridge v2", () => {
         decode({ site: site(), ...route({ pathPrefixes: ["/api"] }) });
         decode({ site: site(), services: [job({ routes: [{ host: "api.shop.example" }] })] });
       });
+
+      it("asks a whole-host route on a site-folder host for path prefixes, since its host is known only at deploy", () => {
+        const route = (extra: object) => ({
+          services: [job({ routes: [{ host: { site: "shop" }, ...extra }] })],
+        });
+        assert.throws(() => decode({ site: site(), ...route({}) }), {
+          message: /Service 'shop-web' routes the whole site-folder host 'shop'/,
+        });
+        decode({ site: site(), ...route({ pathPrefixes: ["/api"] }) });
+        decode(route({}));
+      });
     });
 
     describe("a platform cartridge with a dns entry", () => {
