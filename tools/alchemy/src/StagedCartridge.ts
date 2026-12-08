@@ -102,18 +102,23 @@ export const staged = (
         Effect.fail(new WritableStorage({ cartridge: cartridge.name, ...writable })),
     });
 
+    // Each public host, as the cartridge writes it, with the staged job that serves it.
+    const served = jobs.flatMap((job) =>
+      job.routes.flatMap((route) =>
+        route.access === "public" ? [{ host: route.host, job: derive(copy, job.name) }] : [],
+      ),
+    );
     const derived: DerivedNames = {
       ownServices: new Set(jobs.map((job) => job.name)),
       databases: databaseNames(cartridge),
       derive: (liveName) => derive(copy, liveName),
       database: (liveDatabase) => database(copy, liveDatabase),
       liveHosts: new Map(
-        jobs.flatMap((job) =>
-          job.routes.flatMap((route) =>
-            route.access === "public" && typeof route.host === "string"
-              ? [[route.host, derive(copy, job.name)] as const]
-              : [],
-          ),
+        served.flatMap(({ host, job }) => (typeof host === "string" ? [[host, job] as const] : [])),
+      ),
+      liveSites: new Map(
+        served.flatMap(({ host, job }) =>
+          typeof host === "string" ? [] : [[host.site, job] as const],
         ),
       ),
     };
@@ -156,7 +161,10 @@ type DerivedNames = {
   readonly databases: ReadonlySet<string>;
   readonly derive: (liveName: string) => string;
   readonly database: (liveDatabase: string) => string;
+  /** The staged job that serves each live public host, by its literal name. */
   readonly liveHosts: ReadonlyMap<string, string>;
+  /** The same, for a public host the cartridge names by its site-folder key. */
+  readonly liveSites: ReadonlyMap<string, string>;
 };
 
 /** Every job of the cartridge, the servers' services first, in declaration order. */
@@ -218,8 +226,11 @@ const stagedMigrate = (
 const stagedEnvironment = (entry: CartridgeEnvironmentEntry, derived: DerivedNames) => {
   if ("database" in entry) return { ...entry, database: derived.database(entry.database) };
   if ("valkey" in entry) return entry;
-  // A site-folder host is a placement fact, not a service name, so a staged copy keeps it.
-  if ("site" in entry) return entry;
+  // A site-folder host the cartridge serves becomes the staged host, as a live root URL does.
+  if ("site" in entry) {
+    const servingJob = derived.liveSites.get(entry.site);
+    return servingJob === undefined ? entry : { name: entry.name, route: servingJob };
+  }
   if ("route" in entry) {
     return derived.ownServices.has(entry.route)
       ? { ...entry, route: derived.derive(entry.route) }
