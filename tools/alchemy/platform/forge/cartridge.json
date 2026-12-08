@@ -91,7 +91,10 @@
             { "path": "/login/oauth" },
             { "path": "/user/settings" },
             { "path": "/api/v1", "methods": ["POST", "PUT", "PATCH", "DELETE"] },
-            { "regexp": "^/.*\\.git/git-receive-pack$" }
+            { "regexp": "^/.*\\.git/git-receive-pack$" },
+            { "header": "Authorization" },
+            { "queryParam": "token" },
+            { "queryParam": "access_token" }
           ]
         }
       ]

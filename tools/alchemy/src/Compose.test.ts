@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { expand, Cartridge } from "./Cartridge.ts";
 import { compose } from "./Compose.ts";
-import { Job } from "./Job.ts";
+import { Job, toJobSpec } from "./Job.ts";
 import { NodeFileSystem } from "@effect/platform-node";
 import * as PostgresMajor from "./PostgresMajor.ts";
 import { PostgresDatabaseProps } from "./PostgresDatabase.ts";
@@ -517,9 +517,50 @@ describe("Compose", () => {
           { path: "/user/settings" },
           { path: "/api/v1", methods: ["POST", "PUT", "PATCH", "DELETE"] },
           { regexp: "^/.*\\.git/git-receive-pack$" },
+          { header: "Authorization" },
+          { queryParam: "token" },
+          { queryParam: "access_token" },
         ],
       },
     ]);
+  });
+
+  it("renders the forge cartridge's public rule as a read-only, credential-free route and leaves the tailnet route whole", async () => {
+    const cartridge = readCartridge("../platform/forge/cartridge.json");
+    const { constructors, nomadJobCalls } = makeConstructors();
+    await Effect.runPromise(compose(expand(cartridge), constructors, { forge: "git.example.com" }));
+    const forgejo = nomadJobCalls.find((call) => call.id === "forgejo");
+    assert.ok(forgejo);
+
+    const tags = toJobSpec(forgejo.props, "o").TaskGroups[0].Services[0].Tags;
+    const rule = (router: string) =>
+      tags.find((tag) => tag.startsWith(`traefik.http.routers.${router}.rule=`));
+    const publicRule = rule("forgejo-1");
+    assert.ok(publicRule);
+    assert.ok(publicRule.includes("Host(`git.example.com`) && !("));
+    for (const refused of [
+      "PathPrefix(`/user/login`)",
+      "PathPrefix(`/user/sign_up`)",
+      "PathPrefix(`/user/forgot_password`)",
+      "PathPrefix(`/user/oauth2`)",
+      "PathPrefix(`/login/oauth`)",
+      "PathPrefix(`/user/settings`)",
+      "(Method(`POST`) || Method(`PUT`) || Method(`PATCH`) || Method(`DELETE`)) && PathPrefix(`/api/v1`)",
+      "PathRegexp(`^/.*\\.git/git-receive-pack$`)",
+      "HeaderRegexp(`Authorization`, `.+`)",
+      "QueryRegexp(`token`, `.*`)",
+      "QueryRegexp(`access_token`, `.*`)",
+    ]) {
+      assert.ok(publicRule.includes(refused), `public rule lacks ${refused}`);
+    }
+    // The tailnet router carries no block: sign-in and pushes stay reachable there.
+    assert.ok(
+      tags.some((tag) => tag === "traefik.http.routers.forgejo-tailnet.entrypoints=tailnet"),
+    );
+    assert.equal(
+      tags.filter((tag) => tag.includes("forgejo-tailnet") && tag.includes("!(")).length,
+      0,
+    );
   });
 
   it("resolves otel-collector connection to openobserve resource id", async () => {

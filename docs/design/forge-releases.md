@@ -27,8 +27,8 @@ Reconcile never deploys it. So a broken Forgejo stops app releases but not its o
   take `addressEnv`, which gets the database server's `host:port`.
 - Its `ROOT_URL` is its public address, from the site folder's placement `hosts` (`forge`, for
   example `https://git.example.com`), so anonymous visitors get clone URLs they can resolve. The
-  start command derives `DOMAIN` and `SSH_DOMAIN` from the tailnet route URL instead, so sign-in
-  cookies stay scoped to the tailnet and ssh clone URLs name the control host: Nomad's node name
+  start command derives `DOMAIN` and `SSH_DOMAIN` from the tailnet route URL instead, so ssh
+  clone URLs name the control host: Nomad's node name
   plus the tailnet (`tailnet-routes.md`).
 - `SECRET_KEY` and `INTERNAL_TOKEN` are generated secrets in OpenBao. Forgejo makes its JWT and
   ssh host keys in its volume, which the nightly backup holds.
@@ -50,18 +50,22 @@ router on the `web` entrypoint, rendered from the job's service tags by `publicR
 The public route refuses sign-in and every write at the route, so no login form faces the
 internet. `blocked` on the route names the refused paths, rendered as a negated Traefik rule:
 login, sign-up, password reset, OAuth and user settings pages; the API's write methods (POST, PUT,
-PATCH, DELETE on `/api/v1`); and `git-receive-pack`, so a push is refused. Browsing, raw files,
-archives and anonymous clone (`git-upload-pack`) stay reachable.
+PATCH, DELETE on `/api/v1`); `git-receive-pack`, so a push is refused; and any request that
+carries credentials: an `Authorization` header or a `token` or `access_token` query parameter.
+Forgejo accepts those on every request, so without this rule the public host would still be a
+sign-in surface (password guessing, authenticated reads of private repositories). Browsing, raw
+files, archives and anonymous clone (`git-upload-pack`) stay reachable. A git client therefore
+clones a public repository anonymously; a credential helper that sends basic auth gets refused.
 
 Why sign-in stays on the tailnet and not on a shared host:
 
 - Forgejo 17 builds every absolute link from one `ROOT_URL`, and has no request-based URL
   detection (`PUBLIC_URL_DETECTION` is Gitea-only; upstream forgejo/forgejo#15329 tracks serving
   multiple domains). `ROOT_URL` is the public address, so clone URLs a public visitor copies are
-  correct. On the tailnet the HTTPS clone box then advertises the public address, but sign-in,
-  push over ssh and the existing remotes still work: cookies are scoped to the tailnet because
-  `DOMAIN` and `SSH_DOMAIN` derive from the tailnet URL, and Forgejo hides the ssh clone URL from
-  anonymous visitors by default.
+  correct. On the tailnet the HTTPS clone box then advertises the public address, which the route
+  refuses to push to. Sign-in, push over ssh and the existing remotes still work: Forgejo's
+  relative links keep a tailnet browser on the tailnet host, and the ssh clone URL (shown to
+  signed-in users only, `SSH_EXPOSE_ANONYMOUS` is off) names the tailnet host.
 - Visibility is changed in Forgejo's own repository settings; there is no `ops` command for it.
 
 ### Reconcile reads the repositories in Forgejo's volume

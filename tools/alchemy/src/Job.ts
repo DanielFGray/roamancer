@@ -54,7 +54,9 @@ const SiteHost = S.Struct({ site: SiteHostName });
 const PathPrefix = S.String.check(S.isPattern(/^\/[A-Za-z0-9_./-]*$/));
 const HttpMethod = S.Literals(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
-// One path a public route refuses. `path` is a prefix, refused for every method unless `methods`
+// One request a public route refuses. `header` and `queryParam` refuse any request that carries
+// that header or query parameter, so a public host takes no credentials even where the app accepts
+// them on every request (an Authorization header, a token in the query string). `path` is a prefix, refused for every method unless `methods`
 // narrows it; `regexp` is a Go regular expression matched against the whole path, for an endpoint
 // that sits at the end of a repository path and so has no fixed prefix (git-receive-pack). The
 // method-narrowed shape comes first, so a prefix with methods does not match the wider prefix shape
@@ -63,6 +65,8 @@ const BlockedPath = S.Union([
   S.Struct({ path: PathPrefix, methods: S.NonEmptyArray(HttpMethod) }),
   S.Struct({ path: PathPrefix }),
   S.Struct({ regexp: S.String }),
+  S.Struct({ header: S.String.check(S.isPattern(/^[A-Za-z0-9-]+$/)) }),
+  S.Struct({ queryParam: S.String.check(S.isPattern(/^[A-Za-z0-9_-]+$/)) }),
 ]);
 export type BlockedPath = typeof BlockedPath.Type;
 
@@ -851,9 +855,13 @@ const publicRouterTags = (
 const blockedRule = (entry: BlockedPath): string =>
   "regexp" in entry
     ? `PathRegexp(\`${entry.regexp}\`)`
-    : "methods" in entry
-      ? `(${entry.methods.map((method) => `Method(\`${method}\`)`).join(" || ")}) && PathPrefix(\`${entry.path}\`)`
-      : `PathPrefix(\`${entry.path}\`)`;
+    : "header" in entry
+      ? `HeaderRegexp(\`${entry.header}\`, \`.+\`)`
+      : "queryParam" in entry
+        ? `QueryRegexp(\`${entry.queryParam}\`, \`.*\`)`
+        : "methods" in entry
+          ? `(${entry.methods.map((method) => `Method(\`${method}\`)`).join(" || ")}) && PathPrefix(\`${entry.path}\`)`
+          : `PathPrefix(\`${entry.path}\`)`;
 
 // StripPrefix records the removed path in X-Forwarded-Prefix. The job never sees the path,
 // so a second middleware removes that header: an app that honours it would build wrong links.

@@ -159,13 +159,15 @@ describe("Nomad workload rendering", () => {
             { path: "/user/login" },
             { path: "/api/v1", methods: ["POST", "PUT", "PATCH", "DELETE"] },
             { regexp: "^/.*\\.git/git-receive-pack$" },
+            { header: "Authorization" },
+            { queryParam: "token" },
           ],
         },
       ],
     });
     assert.deepEqual(toJobSpec(job, "o").TaskGroups[0].Services[0].Tags, [
       "traefik.enable=true",
-      "traefik.http.routers.forgejo-0.rule=Host(`git.example.com`) && !(PathPrefix(`/user/login`) || (Method(`POST`) || Method(`PUT`) || Method(`PATCH`) || Method(`DELETE`)) && PathPrefix(`/api/v1`) || PathRegexp(`^/.*\\.git/git-receive-pack$`))",
+      "traefik.http.routers.forgejo-0.rule=Host(`git.example.com`) && !(PathPrefix(`/user/login`) || (Method(`POST`) || Method(`PUT`) || Method(`PATCH`) || Method(`DELETE`)) && PathPrefix(`/api/v1`) || PathRegexp(`^/.*\\.git/git-receive-pack$`) || HeaderRegexp(`Authorization`, `.+`) || QueryRegexp(`token`, `.*`))",
       "traefik.http.routers.forgejo-0.entrypoints=web",
       "traefik.http.routers.forgejo-0.service=forgejo",
     ]);
