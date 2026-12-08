@@ -8,7 +8,7 @@
 import * as Alchemy from "alchemy";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Config, Console, Effect, Layer, Option, Stdio } from "effect";
+import { Config, Console, Effect, Layer, Stdio } from "effect";
 import { Argument, Command } from "effect/cli";
 import {
   controllerEnvPath,
@@ -17,10 +17,8 @@ import {
   readOnlyNomad,
 } from "./NomadEnv.ts";
 import * as OperatorServe from "./OperatorServe.ts";
-import * as Repositories from "./Repositories.ts";
-import * as Reconcile from "./Reconcile.ts";
-import * as Stage from "./StageName.ts";
 import { ReconcileStage } from "./ReconcileOperation.ts";
+import * as ReconcileTimer from "./ReconcileTimer.ts";
 import { submitOperation } from "./Remote.ts";
 import { dial } from "./gate/Dial.ts";
 import * as Deployments from "./Deployments.ts";
@@ -38,7 +36,7 @@ import { KvSecrets, LoginToken } from "./queue/Secrets.ts";
 import { Forge } from "./Forge.ts";
 import { Operations } from "./queue/Operations.ts";
 import { Spool } from "./queue/Spool.ts";
-import { layer as storeLayer, Store as QueueStore } from "./queue/Store.ts";
+import { layer as storeLayer } from "./queue/Store.ts";
 import * as QueueUnits from "./queue/Units.ts";
 
 /**
@@ -214,39 +212,22 @@ export const executeQueuedJob =
 
 const reconcileEnqueue = Command.make("enqueue", {}, () =>
   Effect.gen(function* () {
-    // One job per stage of each app with a repository on this host, live before staged, then
-    // each branch stage the app recorded. The front end hands back the job a stage already has
+    // One job per stage whose refs moved, or that waits on something outside git, of each app
+    // with a repository on this host. The front end hands back the job a stage already has
     // waiting or running, so a slow deploy is not queued twice.
-    const apps = yield* Repositories.listApps(QueuePaths.production.repositories).pipe(
-      Effect.mapError((error) => new CliError({ message: `repositories: ${error.message}` })),
-    );
-    const branches = yield* (yield* QueueStore).listBranchStages();
-    const stages = yield* Effect.forEach(apps, (app) =>
-      Option.match(Stage.develop(app), {
-        onNone: () => Effect.fail(new CliError({ message: `'${app}' is not an app name` })),
-        onSome: () =>
-          Effect.succeed(
-            Reconcile.targets(app, branches).map((target) => Stage.deriveIn(target.copy, app)),
-          ),
-      }),
-    );
-    yield* Effect.forEach(
-      stages.flat(),
-      (stage) =>
+    yield* ReconcileTimer.enqueue({
+      repositories: QueuePaths.production.repositories,
+      submit: (stage) =>
         submitOperation(
           ReconcileStage,
           { stage, retry: false },
           dial(QueuePaths.production.rpcSocket),
-        ).pipe(
-          Effect.flatMap((id) => Console.log(`${stage}: job ${id}`)),
-          Effect.mapError((error) => new CliError({ message: `${stage}: ${error.message}` })),
-        ),
-      { discard: true },
-    );
+        ).pipe(Effect.mapError((error) => ({ message: error.message }))),
+    }).pipe(Effect.mapError((error) => new CliError({ message: error.message })));
   }).pipe(Effect.provide(queueStoreLayer(QueuePaths.production.database))),
 ).pipe(
   Command.withDescription(
-    "Queue one reconcile job for each stage of each app with a repository on this host",
+    "Queue a reconcile job for each stage of each app on this host whose refs moved",
   ),
 );
 

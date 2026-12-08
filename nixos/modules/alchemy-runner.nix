@@ -169,8 +169,8 @@ in
       };
     };
 
-    # Once a minute, queue a reconcile job for each app with a repository (src/Repositories.ts).
-    # The front end queues none for an app that has one waiting or running.
+    # Once a minute, queue a reconcile job for each stage whose refs moved (src/ReconcileTimer.ts).
+    # The front end queues none for a stage that has one waiting or running.
     systemd.services.alchemy-reconcile = {
       description = "Queue Alchemy reconcile jobs";
       serviceConfig = {
