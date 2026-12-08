@@ -126,8 +126,7 @@ Signoffs are keyed by tree.
 - A merge commit after `main` moved makes a new tree. It waits for `ops signoff <commit>`.
 - `ops promote` works as before and pushes to Forgejo.
 
-The pre-push hook already runs for a push of `main` or `develop` to any remote, so it covers a
-push to Forgejo.
+The pre-push hook runs for every push to any remote, so it covers a push to Forgejo.
 
 ### The runner keeps the GitHub mirror
 
