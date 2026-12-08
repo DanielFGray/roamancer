@@ -13,9 +13,11 @@ import { OpsError, output, run } from "./Exec.ts";
 import * as Forge from "./Forge.ts";
 import { confirm } from "./Jobs.ts";
 import * as Mirror from "./Mirror.ts";
+import { ReconcileStage } from "./ReconcileOperation.ts";
 import { Remote } from "./Remote.ts";
 import { readValue } from "./secrets.ts";
 import { installHook, liveRef } from "./Signoff.ts";
+import * as StageName from "./StageName.ts";
 import { Site } from "./Site.ts";
 
 const folder = Argument.String("folder").pipe(
@@ -163,8 +165,22 @@ const mirror = Command.make(
     );
     // The target goes in after its key, so reconcile never finds a target without a key.
     yield* remote.setSecret(Mirror.keyPath(app), Mirror.targetName, Redacted.make(github.url));
+    // The timer queues a stage only when a ref moves, so ask now for the push the new target
+    // enables; a retry of an already tried tree deploys nothing.
+    yield* Effect.forEach(
+      [app, ...Option.toArray(Option.map(StageName.develop(app), StageName.name))],
+      (stage) =>
+        remote
+          .call(ReconcileStage, { stage, retry: false })
+          .pipe(
+            Effect.catch((error) =>
+              Console.error(`${stage}: ${error.message}; its next reconcile pushes the mirror`),
+            ),
+          ),
+      { discard: true },
+    );
     yield* Console.log(
-      `${app}: mirrors to ${github.url}. The next reconcile run pushes the deployed commits; \`ops dash\` shows how it went.`,
+      `${app}: mirrors to ${github.url}. The deployed commits are being pushed; \`ops dash\` shows how it went.`,
     );
   }),
 ).pipe(

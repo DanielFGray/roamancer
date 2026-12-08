@@ -48,9 +48,10 @@ stage; a later failed try leaves it. The `mirrors` table holds one row per mirro
 | `pushed_commit` | The last commit that reached GitHub; null before the first push. |
 | `status`, `detail` | `pushed` or `failed`, and the sentence `ops dash` shows. |
 
-A deploy sets `deployed_commit`. Each reconcile run, which the timer queues every minute, then
-pushes when `deployed_commit` differs from `pushed_commit` and the target exists. So a failed
-push is tried again each minute, and an app that gets its target later catches up without a new
+A deploy sets `deployed_commit`. Each reconcile run then pushes when `deployed_commit` differs
+from `pushed_commit` and the target exists. The timer queues a stage whose last mirror push
+failed, so such a push is tried again each minute; `ops repo mirror` queues a reconcile of the
+live stage and the develop copy, so an app that gets its target later catches up without a new
 deploy. A failed push, or a failed read of the target, is a status, not a failed job, as an
 unreachable repository is.
 
