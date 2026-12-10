@@ -181,8 +181,9 @@ const run = <A, E>(use: (client: ReturnType<typeof alertClient>) => Effect.Effec
 const alertNames = () => [...fake.alerts.values()].map((saved) => saved.name);
 
 describe("OpenObserve alerts", () => {
-  it("creates the alert on the first deploy and updates the same one after", async () => {
+  it("creates the alert enabled on the first deploy and updates the same one after", async () => {
     const first = await run((client) => saveAlert(client, Option.none(), rule()));
+    assert.equal(fake.alerts.get(first.alertId)!.enabled, true);
     const second = await run((client) =>
       saveAlert(client, Option.some(first), rule({ silence: 60 })),
     );

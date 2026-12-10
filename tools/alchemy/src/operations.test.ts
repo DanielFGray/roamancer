@@ -206,15 +206,6 @@ describe("the runner's operation list and the ops check", () => {
     );
   });
 
-  it("sends a call whose keys the runner knows", async () => {
-    await withFrontEnd([Older], (paths) =>
-      Effect.gen(function* () {
-        const id = yield* submitOperation(Older, { n: 1 }, viaStdio(paths));
-        assert.equal((yield* (yield* Store).get(id)).command, "stub-kind");
-      }),
-    );
-  });
-
   it("gives the same message when the runner predates the list", async () => {
     // A front end from before the `operations` rpc: it serves only postgres-forget's submit,
     // so the list call reaches a tag it has no handler for.

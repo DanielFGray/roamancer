@@ -271,6 +271,14 @@ describe("Nomad workload rendering", () => {
     });
     assert.equal(task.Config.network_mode, "bridge");
     assert.deepEqual(task.Vault, { Role: "app-workload", Env: false, DisableFile: true });
+    // Nomad exports a template's lines into the task's environment only when Envvars is set.
+    assert.deepEqual(
+      task.Templates.map((template) => [template.DestPath, template.Envvars]),
+      [
+        ["secrets/services.env", true],
+        ["secrets/openbao.env", true],
+      ],
+    );
     assert.match(task.Templates[0].EmbeddedTmpl, /nomadService "proof-postgres"/);
     assert.match(task.Templates[1].EmbeddedTmpl, /secret\/data\/proof-app/);
     assert.match(task.Templates[1].EmbeddedTmpl, /APP_SECRET=.*\.Data\.data "database_password"/);

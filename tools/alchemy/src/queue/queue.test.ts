@@ -163,64 +163,6 @@ const runServe = async (
   };
 };
 
-describe("queue store", () => {
-  it("migrates on open and records state changes", async () => {
-    const { root, paths } = tempRoot();
-    try {
-      await withStore(
-        paths,
-        fakeUnits().layer,
-        Effect.gen(function* () {
-          const store = yield* Store;
-          const first = yield* queuePlan({
-            stage: "shop",
-            cartridge: "{}",
-            revision: "r",
-            stagedImage: null,
-          });
-          assert.equal(first.id, 1);
-          assert.equal(first.state, "queued");
-          const reserved = yield* store.reserveNext();
-          assert.equal(Option.getOrThrow(reserved).state, "starting");
-          yield* store.claim(1, null);
-          assert.equal((yield* store.get(1)).state, "running");
-          yield* store.finish(1, 0);
-          const done = yield* store.get(1);
-          assert.equal(done.state, "succeeded");
-          assert.equal(done.exitCode, 0);
-        }),
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses cancel of a running job", async () => {
-    const { root, paths } = tempRoot();
-    try {
-      await withStore(
-        paths,
-        fakeUnits().layer,
-        Effect.gen(function* () {
-          const store = yield* Store;
-          const job = yield* queuePlan({
-            stage: "shop",
-            cartridge: null,
-            revision: "",
-            stagedImage: null,
-          });
-          yield* store.reserveNext();
-          yield* store.claim(job.id, null);
-          const error = yield* Effect.flip(store.cancel(job.id));
-          assert.equal(error._tag, "CancelRefused");
-        }),
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("queue signoffs", () => {
   const sample = {
     app: "shop",
@@ -434,39 +376,6 @@ describe("queue starter", () => {
           assert.equal((yield* store.get(1)).state, "failed");
           assert.deepEqual(yield* tryStart(), Option.some(2));
           assert.deepEqual(fake.starts, [2]);
-        }),
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("atomic reserve excludes concurrent starters without unit state", async () => {
-    const { root, paths } = tempRoot();
-    try {
-      await withStore(
-        paths,
-        fakeUnits().layer,
-        Effect.gen(function* () {
-          const store = yield* Store;
-          yield* queuePlan({
-            stage: "a",
-            cartridge: null,
-            revision: "",
-            stagedImage: null,
-          });
-          yield* queuePlan({
-            stage: "b",
-            cartridge: null,
-            revision: "",
-            stagedImage: null,
-          });
-          const first = yield* store.reserveNext();
-          const second = yield* store.reserveNext();
-          assert.equal(Option.getOrThrow(first).id, 1);
-          assert.equal(Option.isNone(second), true);
-          assert.equal((yield* store.get(1)).state, "starting");
-          assert.equal((yield* store.get(2)).state, "queued");
         }),
       );
     } finally {

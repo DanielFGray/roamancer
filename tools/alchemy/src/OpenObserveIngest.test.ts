@@ -202,21 +202,27 @@ describe("OpenObserve ingest functions", () => {
     assert.equal(fake.pipelines.size, 1);
   });
 
-  it("fails when another realtime pipeline already reads the stream", async () => {
-    fake.pipelines.set("hand", {
-      name: "hand_made",
-      description: "",
-      org: "default",
-      enabled: true,
-      source: { stream_name: "default" },
-      nodes: [],
-      edges: [],
-      version: 0,
-    });
+  it("fails a save OpenObserve refuses: another pipeline reads the stream, or uses a dropped function", async () => {
+    // A pipeline made by hand on `stream` that runs `functions`.
+    const handMade = (stream: string, functions: OpenObserveIngestProps["functions"]) => {
+      const body = pipelineBody({ ...props(functions), stream: { type: "logs", name: stream } });
+      return { ...body, name: `hand_made_${stream}`, source: { stream_name: stream }, version: 0 };
+    };
+    fake.pipelines.set("hand", handMade("default", [tag]));
     await assert.rejects(
       run((client) => saveIngest(client, Option.none(), props([geo]))),
       {
         message: /OpenObserve create pipeline failed for ingest_logs_default/,
+      },
+    );
+
+    fake.pipelines.clear();
+    const saved = await run((client) => saveIngest(client, Option.none(), props([tag, geo])));
+    fake.pipelines.set("hand", handMade("other", [tag]));
+    await assert.rejects(
+      run((client) => saveIngest(client, Option.some(saved), props([geo]))),
+      {
+        message: /OpenObserve delete function failed for tag_source/,
       },
     );
   });
