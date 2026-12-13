@@ -89,7 +89,11 @@ there with only 2222 open. `nixos/modules/tailnet-guard.nix` (imported by `base.
 host) enforces the firewall's own list instead: in the iptables raw table, which tailscaled does
 not manage, a new TCP connection that arrives on `tailscale0` for a port not in
 `allowedTCPPorts` (global or `interfaces.tailscale0`) is dropped, for IPv4 and IPv6. Replies to
-connections the host started pass. Serve and Services answer inside tailscaled and need no entry.
+connections the host started pass. The guard covers TCP only, which carries the header. Serve and
+Services need no entry: in tailscaled 1.98.10, `netstack.injectInbound` takes a packet for a served
+port or a Service address and returns `DropSilently`, so it never reaches the kernel, and
+netfilter never sees it (read in `wgengine/netstack/netstack.go`; the first check after a rebuild
+is that the routes still answer).
 
 | Host | Open to the tailnet | Closed to the tailnet |
 | --- | --- | --- |
@@ -99,13 +103,17 @@ connections the host started pass. Serve and Services answer inside tailscaled a
 The control host reaches 18081 and every app port over the LAN, which the guard does not touch.
 
 **Decision: the cluster's jobs are mutually trusted for this header.** Every node already reaches
-every TCP port of the others (`nixos/site/site.toml`, `cluster.nodes`), and a job's traffic leaves
-its node under the node's LAN address, so a job can open another job's port or 18081 as the
-control host does. Stopping that needs a network policy per job, which rootless Podman bridges do
+every TCP port of the others (`nixos/site/site.toml`, `cluster.nodes`), so a job can open another
+job's port, or 18081, from its node's address; whether a rootless bridge changes the source
+address a backend sees is not measured. Stopping that needs a network policy per job, which rootless Podman bridges do
 not give; it would be a platform feature, not a firewall rule. So `Tailscale-User-Login` proves a
 tailnet user only against tailnet clients. An app that lists logins in `TAILNET_LOGINS` accepts
 that any job of the cluster could act as one of them. An app that cannot accept that needs an
 authentication the header does not carry.
+
+A route that is also public leaks the header differently: Traefik's `web` entry point forwards a
+client's `Tailscale-User-Login` to the app unchanged, so an app with a public route (Forgejo has
+one) cannot trust the header at all unless a middleware on that router blanks it.
 
 The tailnet policy is the other half and is not in this repository: no grant should let a tailnet
 device reach `tag:server` hosts on ports beyond ssh and the Service's 443.
