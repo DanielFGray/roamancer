@@ -83,7 +83,11 @@ in
     # laptop reaches through fw's WireGuard, and over Tailscale.
     interfaces.ens19.allowedTCPPorts = [ 80 443 ];
     interfaces.ens18.allowedTCPPorts = [ host.sshPort ];
-    trustedInterfaces = [ "tailscale0" ];
+    # The tailnet reaches the web entry points, as the public does, and ssh (opened to every
+    # interface by sshd). Its other ports stay closed: Traefik's tailnet entry point and the
+    # apps' dynamic ports are for the control host's LAN address alone
+    # (nixos/modules/tailnet-guard.nix enforces this, as tailscaled would accept them).
+    interfaces.tailscale0.allowedTCPPorts = [ 80 443 ];
     # A packet to the public address arrives on ens19, but the main table would route a
     # reply to its sender through the LAN; strict reverse-path filtering would drop it.
     checkReversePath = "loose";

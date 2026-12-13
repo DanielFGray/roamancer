@@ -73,6 +73,43 @@ These entries are in the tailnet policy file, set by hand in the admin console:
 
 The control host has the tag `tag:server`.
 
+## Who can reach a backend
+
+Tailscale Serve adds `Tailscale-User-Login` to each request it forwards and drops any value the
+client sent. An app that trusts the header (knowledgebase's `TAILNET_LOGINS`) is safe only when
+every path to it passes through the control host's Serve. Nothing after Serve authenticates the
+sender, so a client that opens a backend's port itself can send any login.
+
+Two ports carry the forwarded request: Traefik's `tailnet` entry point (18081, on the ingress
+host) and the app's own published port (dynamic, on whichever node runs it).
+
+tailscaled accepts every packet that arrives on `tailscale0` before the NixOS firewall's chains,
+so `networking.firewall` alone cannot close a port to the tailnet; Forgejo's port 3000 answered
+there with only 2222 open. `nixos/modules/tailnet-guard.nix` (imported by `base.nix`, so on every
+host) enforces the firewall's own list instead: in the iptables raw table, which tailscaled does
+not manage, a new TCP connection that arrives on `tailscale0` for a port not in
+`allowedTCPPorts` (global or `interfaces.tailscale0`) is dropped, for IPv4 and IPv6. Replies to
+connections the host started pass. Serve and Services answer inside tailscaled and need no entry.
+
+| Host | Open to the tailnet | Closed to the tailnet |
+| --- | --- | --- |
+| control host | ssh, 2222 (Forgejo ssh) | apps' dynamic ports, Forgejo 3000, every other listener |
+| ingress host | ssh, 80, 443 | 18081, every dynamic port |
+
+The control host reaches 18081 and every app port over the LAN, which the guard does not touch.
+
+**Decision: the cluster's jobs are mutually trusted for this header.** Every node already reaches
+every TCP port of the others (`nixos/site/site.toml`, `cluster.nodes`), and a job's traffic leaves
+its node under the node's LAN address, so a job can open another job's port or 18081 as the
+control host does. Stopping that needs a network policy per job, which rootless Podman bridges do
+not give; it would be a platform feature, not a firewall rule. So `Tailscale-User-Login` proves a
+tailnet user only against tailnet clients. An app that lists logins in `TAILNET_LOGINS` accepts
+that any job of the cluster could act as one of them. An app that cannot accept that needs an
+authentication the header does not carry.
+
+The tailnet policy is the other half and is not in this repository: no grant should let a tailnet
+device reach `tag:server` hosts on ports beyond ssh and the Service's 443.
+
 ## Forgejo's ssh name
 
 A Service forwards only the ports it declares, so Forgejo's ssh server (port 2222) stays on the

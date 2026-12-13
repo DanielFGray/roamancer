@@ -103,9 +103,9 @@ fail2ban checks `ignoreIP` before every ban, in both jails:
   check there, and a ban is an INPUT drop on every interface, so a banned host would
   otherwise cut its own monitoring.
 - The Tailscale ranges: `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. Tailnet clients reach
-  the ingress over `tailscale0`, which the host firewall already trusts, and a ban would
-  take their route away. The tailnet is trusted by the host's own rule, so it has no
-  reason to be banned.
+  the ingress's web entry points over `tailscale0`, which the host firewall opens to them,
+  and a ban would take their route away. The tailnet is already limited to those ports and
+  ssh by the host's own rule, so it has no reason to be banned.
 
 The NixOS module's default `sshd` jail is off. SSH is reachable only from the LAN and the
 tailnet, not the public card, so the public ban never needs it, and enabling fail2ban

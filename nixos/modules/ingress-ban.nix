@@ -29,7 +29,7 @@ in
     };
 
     # The tailnet and the two host addresses that call the ingress over the LAN are
-    # trusted: the tailnet reaches the ingress over tailscale0 and must keep its route,
+    # trusted: the tailnet reaches the web entry points over tailscale0 and must keep its route,
     # and a ban is an INPUT drop on every interface, so the control host's probes and the
     # ingress's own health check must never be cut. The public card is IPv4 only
     # (nixos/atheist/network.nix), so the iptables ban action covers the public listener
