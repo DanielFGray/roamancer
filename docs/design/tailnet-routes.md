@@ -111,9 +111,13 @@ tailnet user only against tailnet clients. An app that lists logins in `TAILNET_
 that any job of the cluster could act as one of them. An app that cannot accept that needs an
 authentication the header does not carry.
 
-A route that is also public leaks the header differently: Traefik's `web` entry point forwards a
-client's `Tailscale-User-Login` to the app unchanged, so an app with a public route (Forgejo has
-one) cannot trust the header at all unless a middleware on that router blanks it.
+A route that is also public would leak the header differently: Traefik's `web` entry point forwards
+a client's `Tailscale-User-Login` unchanged. So every public router that `publicRouterTags`
+(`tools/alchemy/src/Job.ts`) writes carries a `<router>-headers` middleware whose
+`customrequestheaders.Tailscale-User-Login` is empty; Traefik deletes a request header whose
+configured value is empty (the tailnet routers already use this for `X-Forwarded-Prefix`). Only
+Serve, on a tailnet route, can then set the header. Public static sites (`IngressSite`) go to a
+file server that does not read it.
 
 The tailnet policy is the other half and is not in this repository: no grant should let a tailnet
 device reach `tag:server` hosts on ports beyond ssh and the Service's 443.

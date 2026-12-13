@@ -128,6 +128,7 @@ describe("Nomad workload rendering", () => {
       "traefik.http.routers.giglist-api-0.rule=Host(`giglist.example.test`) && (PathPrefix(`/api`))",
       "traefik.http.routers.giglist-api-0.entrypoints=web",
       "traefik.http.routers.giglist-api-0.service=giglist-api",
+      "traefik.http.middlewares.giglist-api-0-headers.headers.customrequestheaders.Tailscale-User-Login=",
       "traefik.http.middlewares.giglist-api-0-headers.headers.customresponseheaders.X-Frame-Options=DENY",
       "traefik.http.routers.giglist-api-0.middlewares=giglist-api-0-headers",
     ]);
@@ -139,6 +140,35 @@ describe("Nomad workload rendering", () => {
       S.decodeUnknownOption(Job)({ ...job, routes: [{ host: "a`) || Host(`b" }] })._tag,
       "None",
     );
+  });
+  it("deletes a client's Tailscale-User-Login on every public route, even one with no response headers", () => {
+    const job = S.decodeUnknownSync(Job)({
+      workload,
+      name: "forge",
+      image: "image",
+      hostPort: "dynamic",
+      containerPort: 3000,
+      cpu: 100,
+      memoryMB: 128,
+      networkMode: "bridge",
+      environment: [],
+      connections: [],
+      routes: [{ host: "a.example.test" }, { host: "b.example.test" }, { access: "tailnet" }],
+    });
+    const tags = toJobSpec(job, "o").TaskGroups[0].Services[0].Tags;
+    for (const router of ["forge-0", "forge-1"]) {
+      assert.deepEqual(
+        tags.filter((tag) => tag.startsWith(`traefik.http.middlewares.${router}-headers.`)),
+        [
+          `traefik.http.middlewares.${router}-headers.headers.customrequestheaders.Tailscale-User-Login=`,
+        ],
+      );
+      assert.deepEqual(
+        tags.filter((tag) => tag.startsWith(`traefik.http.routers.${router}.middlewares=`)),
+        [`traefik.http.routers.${router}.middlewares=${router}-headers`],
+      );
+    }
+    assert.equal(tags.filter((tag) => tag.includes("Tailscale-User-Login")).length, 2);
   });
   it("does not send tailnet routes to public Traefik", () => {
     const job = S.decodeUnknownSync(Job)({

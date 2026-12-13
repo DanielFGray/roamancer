@@ -819,20 +819,24 @@ const publicRouterTags = (
       ? `Host(\`${route.host}\`)`
       : `Host(\`${route.host}\`) && (${paths.join(" || ")})`;
   const headers = route.responseHeaders ?? [];
-  const middlewares = headers.length === 0 ? [] : [`${router}-headers`];
+  const middleware = `${router}-headers`;
   return [
     `traefik.http.routers.${router}.rule=${rule}`,
     `traefik.http.routers.${router}.entrypoints=web`,
     `traefik.http.routers.${router}.service=${service}`,
+    // Only Tailscale Serve, on a tailnet route, may set the header. Traefik deletes a request
+    // header whose configured value is empty.
+    `traefik.http.middlewares.${middleware}.headers.customrequestheaders.${tailnetLoginHeader}=`,
     ...headers.map(
       (header) =>
-        `traefik.http.middlewares.${router}-headers.headers.customresponseheaders.${header.name}=${header.value}`,
+        `traefik.http.middlewares.${middleware}.headers.customresponseheaders.${header.name}=${header.value}`,
     ),
-    ...(middlewares.length === 0
-      ? []
-      : [`traefik.http.routers.${router}.middlewares=${middlewares.join(",")}`]),
+    `traefik.http.routers.${router}.middlewares=${middleware}`,
   ];
 };
+
+/** The request header Tailscale Serve sets to the tailnet user's login. */
+const tailnetLoginHeader = "Tailscale-User-Login";
 
 // StripPrefix records the removed path in X-Forwarded-Prefix. The job never sees the path,
 // so a second middleware removes that header: an app that honours it would build wrong links.

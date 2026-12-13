@@ -516,6 +516,8 @@ describe("Compose", () => {
       "traefik.http.routers.forgejo-1.rule=Host(`git.example.com`)",
       "traefik.http.routers.forgejo-1.entrypoints=web",
       "traefik.http.routers.forgejo-1.service=forgejo",
+      "traefik.http.middlewares.forgejo-1-headers.headers.customrequestheaders.Tailscale-User-Login=",
+      "traefik.http.routers.forgejo-1.middlewares=forgejo-1-headers",
     ]);
   });
 
