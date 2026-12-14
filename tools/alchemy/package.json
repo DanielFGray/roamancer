@@ -1,6 +1,7 @@
 {
   "name": "server-alchemy",
   "private": true,
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "test": "bun test --timeout 30000 --path-ignore-patterns='**/*.vitest.test.ts' && bun --bun vitest run",
@@ -41,6 +42,5 @@
   },
   "overrides": {
     "@effect/sql-d1": "4.2.1"
-  },
-  "license": "GPL-3.0-or-later"
+  }
 }
