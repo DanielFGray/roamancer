@@ -97,13 +97,47 @@ mount_src() {
   return 1
 }
 
+for arg in "$@"; do
+  # Docker refuses a bind mount whose source does not exist.
+  if [[ "$arg" == type=bind,src=* ]]; then
+    src_path="${arg#type=bind,src=}"
+    src_path="${src_path%%,dst=*}"
+    if [[ ! -e "$src_path" ]]; then
+      printf 'invalid mount config for type "bind": bind source path does not exist: %s\n' "$src_path" >&2
+      exit 125
+    fi
+  fi
+done
+
 case "$cmd" in
   run)
+    if [[ "$*" == *nix-collect-garbage* ]]; then
+      : >"$state/gc-ran"
+    fi
+    if [[ "$*" == *"test -e"* ]]; then
+      if [[ "${FAKE_DOCKER_PROFILE_BROKEN:-0}" == 1 && ! -f "$state/reseeded" ]]; then
+        exit 1
+      fi
+      exit 0
+    fi
+    if [[ "$*" == *"rm -rf /builder/nix"* ]]; then
+      if src="$(mount_src /builder "$@")"; then
+        rm -rf -- "$src/nix"
+      fi
+      exit 0
+    fi
     if src="$(mount_src /destination "$@")"; then
       mkdir -p "$src/var/nix/db"
       : >"$src/var/nix/db/db.sqlite"
+      : >"$state/reseeded"
     fi
     exit 0
+    ;;
+  exec)
+    if [[ "$*" == *nix-collect-garbage* ]]; then
+      : >"$state/gc-ran"
+    fi
+    exit "${FAKE_DOCKER_EXEC_EXIT:-0}"
     ;;
   create)
     printf '%s\n' "$@" >"$state/create.args"
@@ -128,6 +162,23 @@ case "$cmd" in
         ;;
       hang)
         while :; do
+          if [[ -f "$state/stopped" || -f "$state/removed" ]]; then
+            exit 143
+          fi
+          if [[ "$(awk '{print $4}' "/proc/$$/stat")" != "$original_ppid" ]]; then
+            exit 143
+          fi
+          sleep 0.1
+        done
+        ;;
+      hang-until-gc)
+        while :; do
+          if [[ -f "$state/gc-ran" ]]; then
+            if src="$(mount_src /build-tmp "${created[@]+"${created[@]}"}")"; then
+              printf '%s\n' "${FAKE_DOCKER_OUT_PATH:-/nix/store/fake-output-path}" >"$src/out-path"
+            fi
+            exit 0
+          fi
           if [[ -f "$state/stopped" || -f "$state/removed" ]]; then
             exit 143
           fi
@@ -417,6 +468,63 @@ wait "$lock_holder_pid"
 new_workspace
 run_builder
 assert_eq 0 "$status" 'the builder lock is released when a build ends'
+
+seed_store() {
+  mkdir -p "$ws/builder/nix/var/nix/db"
+  : >"$ws/builder/nix/var/nix/db/db.sqlite"
+}
+
+new_workspace
+seed_store
+run_builder
+assert_eq 0 "$status" 'a build reuses a seeded store whose default profile resolves'
+assert_eq 0 "$(grep -c 'dst=/destination' "$docker_state/docker.log")" 'a healthy seeded store is not copied again'
+assert_eq 0 "$(grep -c '^run .*rm -rf /builder/nix' "$docker_state/docker.log")" 'a healthy seeded store is not removed'
+
+new_workspace
+seed_store
+extra_env=(FAKE_DOCKER_PROFILE_BROKEN=1)
+run_builder
+assert_eq 0 "$status" 'a build replaces a seeded store whose default profile does not resolve'
+assert_eq 1 "$(grep -c '^run .*rm -rf /builder/nix' "$docker_state/docker.log")" 'the broken store is removed once'
+assert_eq 1 "$(grep -c 'dst=/destination' "$docker_state/docker.log")" 'the removed store is seeded again from the image'
+assert_eq 0 "$(grep -c 'nix-collect-garbage -d' "$docker_state/docker.log")" 'the repair never deletes profile generations'
+
+new_workspace
+seed_store
+printf '1024\n' >"$df_queue"
+run_builder
+assert_eq 3 "$status" 'a seeded store that stays under 2 GiB free exits 3 after garbage collection'
+assert_eq 1 "$(grep -c '^run .*nix-collect-garbage' "$docker_state/docker.log")" 'a low-disk start runs garbage collection once'
+assert_eq 0 "$(grep -c 'nix-collect-garbage -d' "$docker_state/docker.log")" 'a low-disk start never runs garbage collection with -d'
+assert_not_contains "$docker_log" 'create ' 'a low-disk start creates no container'
+
+new_workspace
+seed_store
+printf '1024\n4194304\n' >"$df_queue"
+run_builder
+assert_eq 0 "$status" 'a low-disk start that garbage collection fixes builds'
+assert_eq 1 "$(grep -c '^run .*nix-collect-garbage' "$docker_state/docker.log")" 'the start collects garbage before it builds'
+
+new_workspace
+printf '4194304\n524288\n' >"$df_queue"
+extra_env=(FAKE_DOCKER_START_MODE=hang)
+run_builder
+assert_eq 1 "$(grep -c '^exec .*nix-collect-garbage' "$docker_state/docker.log")" 'the disk guard collects garbage in the build container before it stops'
+assert_eq 0 "$(grep -c 'nix-collect-garbage -d' "$docker_state/docker.log")" 'the disk guard never collects with -d'
+
+new_workspace
+printf '4194304\n524288\n4194304\n' >"$df_queue"
+extra_env=(FAKE_DOCKER_START_MODE=hang-until-gc)
+run_builder
+assert_eq 0 "$status" 'a disk guard whose collection frees space lets the build finish'
+assert_contains "$stdout" '/nix/store/fake-output-path' 'a build that the collection saved prints its output path'
+
+new_workspace
+printf '4194304\n524288\n524288\n' >"$df_queue"
+extra_env=(FAKE_DOCKER_START_MODE=hang FAKE_DOCKER_EXEC_EXIT=1)
+run_builder
+assert_eq 4 "$status" 'a disk guard whose collection cannot run still stops the build with exit 4'
 
 printf '\n%s checks, %s failures\n' "$checks" "$failures"
 if ((failures > 0)); then
