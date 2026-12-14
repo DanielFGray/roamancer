@@ -29,9 +29,10 @@ in
 
   services.openssh.ports = [ site.hosts.atheist.sshPort ];
 
-  # Set at activation from a file the install copies in, so the password never enters
-  # the Nix store or git. A `passwd` change lasts only until the next rebuild; change
-  # the file instead.
+  # Set from a file the install copies in, so the password never enters the Nix store
+  # or git. users.mutableUsers is on, so activation reads the file only when it creates
+  # the account: a later change is a `passwd` on the host, with the new hash put in the
+  # install's copy of the file.
   users.users.${operator.name}.hashedPasswordFile = "/var/lib/user-passwords/${operator.name}";
 
   systemd.tmpfiles.rules = [
