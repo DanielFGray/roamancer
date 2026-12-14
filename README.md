@@ -216,7 +216,7 @@ Set `OPS_HOST` to use a control host other than `cluster.server`.
    Before it, put the operator's password hash at
    `~/.local/state/roamancer/extra-files/<host>/var/lib/user-passwords/<operator name>`
    (mode 0600, `mkpasswd -m sha-512` makes one), which `ops install` copies onto the new
-   root. Every host reads it at activation
+   root. Each host's configuration reads it at activation
    (`users.users.<operator>.hashedPasswordFile`): root is locked, so without this file
    nobody can run `sudo` after an install. To change the password later, change this file
    and rebuild — a `passwd` on the host lasts only until the next rebuild.

@@ -71,8 +71,9 @@ export const rebuild = Effect.fn("Nixos.rebuild")(function* (
  *
  * Files under ~/.local/state/roamancer/extra-files/<host> (SSH host keys, Tailscale
  * state, the operator's password hash, and for a cluster node its CA certificates) are
- * copied onto the new root, so the host keeps its identity across the reinstall. The host's config sets the
- * owners and modes of the files it reads; this sets only those of /etc/ssh and Tailscale.
+ * copied onto the new root, so the host keeps its identity across the reinstall. The
+ * host's config sets the owners and modes of the files it reads; this sets only those
+ * of /etc/ssh and Tailscale.
  * Folder modes are copied too: sshd reads authorized_keys.d as the user, so etc/ssh must be
  * 0755.
  */
