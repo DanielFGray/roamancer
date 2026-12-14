@@ -257,16 +257,23 @@ const dropDatabase = Effect.fn("PostgresDatabase.dropDatabase")(function* (name:
   });
 });
 
-// Lists every user-schema object whose SQL text matches `roleIdentifierPattern`: function
-// bodies and settings, view definitions, column defaults, CHECK constraints and trigger
-// WHEN conditions. Each row names the object, so the refusal can point at it.
-const liveRoleReferenceQuery = (roleIdentifierPattern: string) => {
+/** The POSIX regex that matches a whole owner or visitor role name of `database`. */
+export const roleIdentifierPattern = (database: string) => {
+  const roles = postgresRoles(database);
+  return `\\m(${roles.owner}|${roles.visitor})\\M`;
+};
+
+// Lists every user-schema object whose SQL text matches `pattern`: function bodies and
+// settings, view definitions, column defaults, CHECK constraints (table and domain) and
+// trigger WHEN conditions. Each row names the object, so the refusal can point at it.
+export const liveRoleReferenceQuery = (pattern: string) => {
   const userSchema = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%'`;
-  return `SELECT 'function ' || n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${userSchema} AND (p.prosrc ~ '${roleIdentifierPattern}' OR EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c(cfg) WHERE c.cfg ~ '${roleIdentifierPattern}'))
-UNION ALL SELECT 'view ' || n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND ${userSchema} AND pg_get_viewdef(c.oid) ~ '${roleIdentifierPattern}'
-UNION ALL SELECT 'column default ' || n.nspname || '.' || c.relname || '.' || a.attname FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum JOIN pg_class c ON c.oid = d.adrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${userSchema} AND pg_get_expr(d.adbin, d.adrelid) ~ '${roleIdentifierPattern}'
-UNION ALL SELECT 'check constraint ' || n.nspname || '.' || c.relname || '.' || con.conname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE con.contype = 'c' AND ${userSchema} AND pg_get_constraintdef(con.oid) ~ '${roleIdentifierPattern}'
-UNION ALL SELECT 'trigger ' || n.nspname || '.' || c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND ${userSchema} AND t.tgqual IS NOT NULL AND pg_get_triggerdef(t.oid) ~ '${roleIdentifierPattern}'
+  return `SELECT 'function ' || n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${userSchema} AND (p.prosrc ~ '${pattern}' OR EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c(cfg) WHERE c.cfg ~ '${pattern}'))
+UNION ALL SELECT 'view ' || n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND ${userSchema} AND pg_get_viewdef(c.oid) ~ '${pattern}'
+UNION ALL SELECT 'column default ' || n.nspname || '.' || c.relname || '.' || a.attname FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum JOIN pg_class c ON c.oid = d.adrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${userSchema} AND pg_get_expr(d.adbin, d.adrelid) ~ '${pattern}'
+UNION ALL SELECT 'check constraint ' || n.nspname || '.' || c.relname || '.' || con.conname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE con.contype = 'c' AND ${userSchema} AND pg_get_constraintdef(con.oid) ~ '${pattern}'
+UNION ALL SELECT 'domain check constraint ' || n.nspname || '.' || t.typname || '.' || con.conname FROM pg_constraint con JOIN pg_type t ON t.oid = con.contypid JOIN pg_namespace n ON n.oid = t.typnamespace WHERE con.contype = 'c' AND ${userSchema} AND pg_get_constraintdef(con.oid) ~ '${pattern}'
+UNION ALL SELECT 'trigger ' || n.nspname || '.' || c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND ${userSchema} AND t.tgqual IS NOT NULL AND pg_get_triggerdef(t.oid) ~ '${pattern}'
 ORDER BY 1;`;
 };
 
@@ -299,7 +306,6 @@ export const copyDatabase = Effect.fn("PostgresDatabase.copyDatabase")(function*
   const sourceRoles = postgresRoles(input.source);
   // Refuse the copy before dumping when SQL in the source names a live role as free text:
   // the restore step renames owners and grants, not role names inside expressions.
-  const roleIdentifierPattern = `\\m(${sourceRoles.owner}|${sourceRoles.visitor})\\M`;
   const roleReferenceMatches = yield* runStep({
     operation: "check role references",
     target: input.source,
@@ -312,7 +318,7 @@ export const copyDatabase = Effect.fn("PostgresDatabase.copyDatabase")(function*
       "ON_ERROR_STOP=1",
       "-At",
       "-c",
-      liveRoleReferenceQuery(roleIdentifierPattern),
+      liveRoleReferenceQuery(roleIdentifierPattern(input.source)),
     ],
     env,
   });
