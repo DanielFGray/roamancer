@@ -257,6 +257,19 @@ const dropDatabase = Effect.fn("PostgresDatabase.dropDatabase")(function* (name:
   });
 });
 
+// Lists every user-schema object whose SQL text matches `roleIdentifierPattern`: function
+// bodies and settings, view definitions, column defaults, CHECK constraints and trigger
+// WHEN conditions. Each row names the object, so the refusal can point at it.
+const liveRoleReferenceQuery = (roleIdentifierPattern: string) => {
+  const userSchema = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%'`;
+  return `SELECT 'function ' || n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${userSchema} AND (p.prosrc ~ '${roleIdentifierPattern}' OR EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c(cfg) WHERE c.cfg ~ '${roleIdentifierPattern}'))
+UNION ALL SELECT 'view ' || n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND ${userSchema} AND pg_get_viewdef(c.oid) ~ '${roleIdentifierPattern}'
+UNION ALL SELECT 'column default ' || n.nspname || '.' || c.relname || '.' || a.attname FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum JOIN pg_class c ON c.oid = d.adrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${userSchema} AND pg_get_expr(d.adbin, d.adrelid) ~ '${roleIdentifierPattern}'
+UNION ALL SELECT 'check constraint ' || n.nspname || '.' || c.relname || '.' || con.conname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE con.contype = 'c' AND ${userSchema} AND pg_get_constraintdef(con.oid) ~ '${roleIdentifierPattern}'
+UNION ALL SELECT 'trigger ' || n.nspname || '.' || c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND ${userSchema} AND t.tgqual IS NOT NULL AND pg_get_triggerdef(t.oid) ~ '${roleIdentifierPattern}'
+ORDER BY 1;`;
+};
+
 export const copyDatabase = Effect.fn("PostgresDatabase.copyDatabase")(function* (input: {
   readonly source: string;
   // The real target database: its role names drive --role and ACL remapping.
@@ -284,12 +297,11 @@ export const copyDatabase = Effect.fn("PostgresDatabase.copyDatabase")(function*
     input.admin,
   ];
   const sourceRoles = postgresRoles(input.source);
-  // Refuse the copy before dumping when a function or procedure names a live role as
-  // free text: such a reference cannot be renamed by the restore step.
+  // Refuse the copy before dumping when SQL in the source names a live role as free text:
+  // the restore step renames owners and grants, not role names inside expressions.
   const roleIdentifierPattern = `\\m(${sourceRoles.owner}|${sourceRoles.visitor})\\M`;
-  const functionRoleQuery = `SELECT n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%' AND (p.prosrc ~ '${roleIdentifierPattern}' OR EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c(cfg) WHERE c.cfg ~ '${roleIdentifierPattern}')) ORDER BY 1;`;
-  const functionRoleMatches = yield* runStep({
-    operation: "check function role references",
+  const roleReferenceMatches = yield* runStep({
+    operation: "check role references",
     target: input.source,
     command: "psql",
     args: [
@@ -300,19 +312,19 @@ export const copyDatabase = Effect.fn("PostgresDatabase.copyDatabase")(function*
       "ON_ERROR_STOP=1",
       "-At",
       "-c",
-      functionRoleQuery,
+      liveRoleReferenceQuery(roleIdentifierPattern),
     ],
     env,
   });
-  const offendingFunctions = functionRoleMatches
+  const offendingObjects = roleReferenceMatches
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
-  if (offendingFunctions.length > 0) {
+  if (offendingObjects.length > 0) {
     return yield* new PostgresDatabaseError({
-      operation: "check function role references",
+      operation: "check role references",
       target: input.source,
-      detail: offendingFunctions.join(", "),
+      detail: offendingObjects.join(", "),
     });
   }
   yield* runStep({
