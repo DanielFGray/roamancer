@@ -1,4 +1,4 @@
-{ pkgs, postgres, ... }:
+{ pkgs, postgres, site, ... }:
 {
   imports = [
     ../modules/base.nix
@@ -22,7 +22,16 @@
   # sqlite3 checks and backs up the queue and the operation journal (queue-cutover.md).
   environment.systemPackages = [ pkgs.bun postgres.server pkgs.sqlite ];
 
-  # The operator's password lives only in /etc/shadow (users.mutableUsers), set with
-  # `sudo passwd <operator>`.
+  # Set at activation from a file `ops install` copies in, so the password never enters
+  # the Nix store or git. A `passwd` change lasts only until the next rebuild; change
+  # the file instead. Root is locked and PermitRootLogin is "no", so this password is
+  # the only way to become root.
+  users.users.${site.operator.name}.hashedPasswordFile = "/var/lib/user-passwords/${site.operator.name}";
+
+  systemd.tmpfiles.rules = [
+    "z /var/lib/user-passwords 0700 root root -"
+    "z /var/lib/user-passwords/${site.operator.name} 0600 root root -"
+  ];
+
   system.stateVersion = "26.05";
 }
