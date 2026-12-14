@@ -132,20 +132,61 @@ export const TailscaleServeProvider = Provider.effect(
 
     // One owner for the host's serve config. Each route is its own resource, and Alchemy runs
     // resources with no edge between them in parallel, so two routes of one deploy would otherwise
-    // read and write that config at once. The lock covers only the host's serve commands; the
-    // approval wait stays outside it, so a slow approval does not hold up the other routes.
+    // read and write that config at once. Only the host's `tailscale serve` calls hold this lock.
+    // The HTTP calls to control (defineService, deleteService) and the approval wait stay outside
+    // it, so a slow approval or API call does not hold up the other routes.
     const serveConfig = yield* Semaphore.make(1);
     const exclusive = Semaphore.withPermits(serveConfig, 1);
+    // Applies the lock at a locked step's definition, so each step is one named function.
+    const locked =
+      <Args extends ReadonlyArray<unknown>, A, E, R>(
+        step: (...args: Args) => Effect.Effect<A, E, R>,
+      ) =>
+      (...args: Args) =>
+        exclusive(step(...args));
 
-    const releaseLease = Effect.fn("TailscaleServe.releaseLease")(function* (
-      status: ServeStatus,
-      output: unknown,
-    ) {
-      const port = leasedPort(output);
-      if (Option.isSome(port) && servesPort(status, port.value)) {
-        yield* commandOutput(["serve", `--https=${port.value}`, "off"]);
-      }
-    });
+    /** Points the job's Service at `target`, replacing what is served there. */
+    const serveRoute = locked(
+      Effect.fn("TailscaleServe.serveRoute")(function* (
+        job: string,
+        target: string,
+        created: boolean,
+      ) {
+        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+        const served = serviceTarget(status, job);
+        // An advertise from before the Service existed is never approved, so a new Service
+        // starts from a cleared config. Otherwise serving again replaces the target in place.
+        if (created && Option.isSome(served)) {
+          yield* commandOutput(["serve", "clear", serviceName(job)]);
+          yield* Effect.sleep(withdrawalGap);
+        }
+        if (created || Option.getOrUndefined(served) !== target) {
+          yield* commandOutput(["serve", `--service=${serviceName(job)}`, "--https=443", target]);
+        }
+      }),
+    );
+
+    /** Clears the job's Service from the host's config, when the host serves it. */
+    const clearService = locked(
+      Effect.fn("TailscaleServe.clearService")(function* (job: string) {
+        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+        if (Option.isSome(serviceTarget(status, job))) {
+          yield* commandOutput(["serve", "clear", serviceName(job)]);
+        }
+      }),
+    );
+
+    /** Turns off the port a route leased before Services, when the host still serves it. */
+    const releaseLease = locked(
+      Effect.fn("TailscaleServe.releaseLease")(function* (output: unknown) {
+        const port = leasedPort(output);
+        if (Option.isNone(port)) return;
+        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+        if (servesPort(status, port.value)) {
+          yield* commandOutput(["serve", `--https=${port.value}`, "off"]);
+        }
+      }),
+    );
 
     /**
      * The host's status once control has approved it for the Service: its own AllowedIPs then
@@ -184,34 +225,10 @@ export const TailscaleServeProvider = Provider.effect(
         );
         const target = `http://${ingress.Address}:${tailnetEntrypoint.port}${tailnetPath(news.job)}`;
         const { created, addresses } = yield* services.defineService(news.job);
-        yield* exclusive(
-          Effect.gen(function* () {
-            const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-            const served = serviceTarget(status, news.job);
-            // An advertise from before the Service existed is never approved, so a new Service
-            // starts from a cleared config. Otherwise serving again replaces the target in place.
-            if (created && Option.isSome(served)) {
-              yield* commandOutput(["serve", "clear", serviceName(news.job)]);
-              yield* Effect.sleep(withdrawalGap);
-            }
-            if (created || Option.getOrUndefined(served) !== target) {
-              yield* commandOutput([
-                "serve",
-                `--service=${serviceName(news.job)}`,
-                "--https=443",
-                target,
-              ]);
-            }
-          }),
-        );
+        yield* serveRoute(news.job, target, created);
         const self = yield* awaitApproval(news.job, addresses);
         // The old port goes off only once the Service answers, so the route is never down.
-        yield* exclusive(
-          Effect.gen(function* () {
-            const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-            yield* releaseLease(status, output);
-          }),
-        );
+        yield* releaseLease(output);
         return { id: fqn, service: serviceName(news.job), url: routeUrl(self, news.job) };
       }),
       delete: Effect.fn(function* ({ olds, output }) {
@@ -220,18 +237,11 @@ export const TailscaleServeProvider = Provider.effect(
           S.decodeUnknownOption(TailscaleServeProps)(olds),
           (props) => props.job,
         );
-        yield* exclusive(
-          Effect.gen(function* () {
-            const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-            if (Option.isSome(job)) {
-              if (Option.isSome(serviceTarget(status, job.value))) {
-                yield* commandOutput(["serve", "clear", serviceName(job.value)]);
-              }
-              yield* services.deleteService(job.value);
-            }
-            yield* releaseLease(status, output);
-          }),
-        );
+        if (Option.isSome(job)) {
+          yield* clearService(job.value);
+          yield* services.deleteService(job.value);
+        }
+        yield* releaseLease(output);
       }),
       read: ({ output }) => Effect.succeed(output),
     });

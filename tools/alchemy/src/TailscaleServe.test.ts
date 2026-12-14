@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -10,6 +12,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess } from "effect/process";
 import * as Spawner from "effect/process/ChildProcessSpawner";
 import { Nomad } from "./Nomad.ts";
+import { unusedNomad } from "./testing/unused.ts";
 import { TailnetServices } from "./Tailnet.ts";
 import {
   isApproved,
@@ -153,50 +156,73 @@ describe("Serve config has one owner at a time", () => {
     return { spawner, peak: () => peak };
   };
 
-  const layer = TailscaleServeProvider.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(
-          Nomad,
-          Nomad.of({
-            service: () =>
-              Effect.succeed([
-                { ServiceName: "traefik", AllocID: "a", Address: "10.0.0.5", Port: 18081 },
-              ]),
-          } as unknown as typeof Nomad.Service),
-        ),
-        Layer.succeed(
-          TailnetServices,
-          TailnetServices.of({
-            defineService: () => Effect.succeed({ created: false, addresses: [address] }),
-            deleteService: () => Effect.void,
-          } as unknown as typeof TailnetServices.Service),
+  /** The control API doubles: a route's Service is defined, and a delete calls `deleteService`. */
+  const layer = (deleteService: (job: string) => Effect.Effect<void>) =>
+    TailscaleServeProvider.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            Nomad,
+            Nomad.of({
+              ...unusedNomad,
+              service: () =>
+                Effect.succeed([
+                  { ServiceName: "traefik", AllocID: "a", Address: "10.0.0.5", Port: 18081 },
+                ]),
+            }),
+          ),
+          Layer.succeed(
+            TailnetServices,
+            TailnetServices.of({
+              defineService: () => Effect.succeed({ created: false, addresses: [address] }),
+              deleteService,
+            }),
+          ),
         ),
       ),
-    ),
-  );
+    );
+
+  const reconcile = (job: string) =>
+    Effect.flatMap(TailscaleServe.Provider, (provider) =>
+      provider.reconcile({
+        id: job,
+        fqn: `tailscale-serve-${job}`,
+        instanceId: "1",
+        news: { job },
+        olds: { job },
+        // A route's first reconcile has no output yet; the engine passes undefined there.
+        output: undefined as never,
+        session: undefined as never,
+        bindings: [] as never,
+      }),
+    );
+
+  const remove = (job: string) =>
+    Effect.flatMap(TailscaleServe.Provider, (provider) =>
+      provider.delete({
+        id: job,
+        fqn: `tailscale-serve-${job}`,
+        instanceId: "1",
+        olds: { job },
+        output: undefined as never,
+        session: undefined as never,
+        bindings: [] as never,
+      }),
+    );
+
+  const withSpawner = <A, E>(
+    effect: Effect.Effect<A, E, Spawner.ChildProcessSpawner>,
+    fake: ReturnType<typeof fakeTailscale>,
+  ) => Effect.provide(effect, Layer.succeed(Spawner.ChildProcessSpawner, fake.spawner));
 
   it("runs two routes' serve-config reads and writes one at a time", async () => {
     const fake = fakeTailscale();
-    const reconcile = (job: string) =>
-      Effect.flatMap(TailscaleServe.Provider, (provider) =>
-        provider.reconcile({
-          id: job,
-          fqn: `tailscale-serve-${job}`,
-          instanceId: "1",
-          news: { job },
-          olds: { job } as never,
-          output: undefined as never,
-          session: undefined as never,
-          bindings: [] as never,
-        }),
-      );
     const outputs = await Effect.runPromise(
-      Effect.all([reconcile("forgejo"), reconcile("openobserve")], {
-        concurrency: "unbounded",
-      }).pipe(
-        Effect.provide(layer),
-        Effect.provide(Layer.succeed(Spawner.ChildProcessSpawner, fake.spawner)),
+      withSpawner(
+        Effect.all([reconcile("forgejo"), reconcile("openobserve")], {
+          concurrency: "unbounded",
+        }).pipe(Effect.provide(layer(() => Effect.void))),
+        fake,
       ),
     );
     assert.deepEqual(
@@ -204,5 +230,35 @@ describe("Serve config has one owner at a time", () => {
       ["svc:forgejo", "svc:openobserve"],
     );
     assert.equal(fake.peak(), 1);
+  });
+
+  it("runs a delete's serve-config read one at a time with a route's", async () => {
+    const fake = fakeTailscale();
+    await Effect.runPromise(
+      withSpawner(
+        Effect.all([reconcile("forgejo"), remove("openobserve")], {
+          concurrency: "unbounded",
+        }).pipe(Effect.provide(layer(() => Effect.void))),
+        fake,
+      ),
+    );
+    assert.equal(fake.peak(), 1);
+  });
+
+  it("does not hold the serve-config lock across a delete's control API call", async () => {
+    const fake = fakeTailscale();
+    // The delete's `deleteService` waits for the gate. A route must still finish while the
+    // delete waits, which fails by timeout if the delete holds the lock across that call.
+    const program = Effect.flatMap(Deferred.make<void>(), (gate) =>
+      Effect.gen(function* () {
+        const deleting = yield* Effect.forkChild(remove("openobserve"));
+        const routed = yield* reconcile("forgejo").pipe(Effect.timeout("5 seconds"));
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(deleting);
+        return routed;
+      }).pipe(Effect.provide(layer(() => Deferred.await(gate)))),
+    );
+    const routed = await Effect.runPromise(withSpawner(program, fake));
+    assert.equal(routed.service, "svc:forgejo");
   });
 });
