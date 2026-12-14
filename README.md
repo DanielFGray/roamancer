@@ -218,8 +218,9 @@ Set `OPS_HOST` to use a control host other than `cluster.server`.
    (mode 0600, `mkpasswd -m sha-512` makes one), which `ops install` copies onto the new
    root. Each host's configuration reads it at activation
    (`users.users.<operator>.hashedPasswordFile`): root is locked, so without this file
-   nobody can run `sudo` after an install. To change the password later, change this file
-   and rebuild — a `passwd` on the host lasts only until the next rebuild.
+   nobody can run `sudo` after an install. The file sets the password only when the install
+   creates the account. To change the password later, run `passwd` on the host, and put the
+   new hash in this file so the next install carries it.
 2. Do each service's one-time setup: [cluster certificates](nixos/cynic/cluster-tls-operations.md),
    [Nomad access control](nixos/cynic/nomad-acl-operations.md), and
    [OpenBao](nixos/cynic/openbao-operations.md). Then [set up backups](nixos/backup-operations.md).
