@@ -137,56 +137,43 @@ export const TailscaleServeProvider = Provider.effect(
     // it, so a slow approval or API call does not hold up the other routes.
     const serveConfig = yield* Semaphore.make(1);
     const exclusive = Semaphore.withPermits(serveConfig, 1);
-    // Applies the lock at a locked step's definition, so each step is one named function.
-    const locked =
-      <Args extends ReadonlyArray<unknown>, A, E, R>(
-        step: (...args: Args) => Effect.Effect<A, E, R>,
-      ) =>
-      (...args: Args) =>
-        exclusive(step(...args));
 
     /** Points the job's Service at `target`, replacing what is served there. */
-    const serveRoute = locked(
-      Effect.fn("TailscaleServe.serveRoute")(function* (
-        job: string,
-        target: string,
-        created: boolean,
-      ) {
-        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-        const served = serviceTarget(status, job);
-        // An advertise from before the Service existed is never approved, so a new Service
-        // starts from a cleared config. Otherwise serving again replaces the target in place.
-        if (created && Option.isSome(served)) {
-          yield* commandOutput(["serve", "clear", serviceName(job)]);
-          yield* Effect.sleep(withdrawalGap);
-        }
-        if (created || Option.getOrUndefined(served) !== target) {
-          yield* commandOutput(["serve", `--service=${serviceName(job)}`, "--https=443", target]);
-        }
-      }),
-    );
+    const serveRoute = Effect.fn("TailscaleServe.serveRoute")(function* (
+      job: string,
+      target: string,
+      created: boolean,
+    ) {
+      const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+      const served = serviceTarget(status, job);
+      // An advertise from before the Service existed is never approved, so a new Service
+      // starts from a cleared config. Otherwise serving again replaces the target in place.
+      if (created && Option.isSome(served)) {
+        yield* commandOutput(["serve", "clear", serviceName(job)]);
+        yield* Effect.sleep(withdrawalGap);
+      }
+      if (created || Option.getOrUndefined(served) !== target) {
+        yield* commandOutput(["serve", `--service=${serviceName(job)}`, "--https=443", target]);
+      }
+    }, exclusive);
 
     /** Clears the job's Service from the host's config, when the host serves it. */
-    const clearService = locked(
-      Effect.fn("TailscaleServe.clearService")(function* (job: string) {
-        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-        if (Option.isSome(serviceTarget(status, job))) {
-          yield* commandOutput(["serve", "clear", serviceName(job)]);
-        }
-      }),
-    );
+    const clearService = Effect.fn("TailscaleServe.clearService")(function* (job: string) {
+      const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+      if (Option.isSome(serviceTarget(status, job))) {
+        yield* commandOutput(["serve", "clear", serviceName(job)]);
+      }
+    }, exclusive);
 
     /** Turns off the port a route leased before Services, when the host still serves it. */
-    const releaseLease = locked(
-      Effect.fn("TailscaleServe.releaseLease")(function* (output: unknown) {
-        const port = leasedPort(output);
-        if (Option.isNone(port)) return;
-        const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
-        if (servesPort(status, port.value)) {
-          yield* commandOutput(["serve", `--https=${port.value}`, "off"]);
-        }
-      }),
-    );
+    const releaseLease = Effect.fn("TailscaleServe.releaseLease")(function* (output: unknown) {
+      const port = leasedPort(output);
+      if (Option.isNone(port)) return;
+      const status = yield* decodeCommand(ServeStatus, ["serve", "status", "--json"]);
+      if (servesPort(status, port.value)) {
+        yield* commandOutput(["serve", `--https=${port.value}`, "off"]);
+      }
+    }, exclusive);
 
     /**
      * The host's status once control has approved it for the Service: its own AllowedIPs then
