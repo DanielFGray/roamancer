@@ -27,7 +27,7 @@ history                // return decoded operation records for the history comma
 
 Events contain the Alchemy resource ID, provider name, Nomad job name, action, operation ID, and timestamp. They do not contain job specs, secret values, error messages, or credentials. The database lives at `.alchemy/operations.sqlite`, beside Alchemy's local resource state. The stack remains the source of desired state. Nomad remains the source of observed job state.
 
-The provider writes the start event before it changes Nomad. If that write fails, it does not start the external operation. It writes a success event after Nomad settles. If the process stops before that event, the next plan sees the pending operation and retries against live Nomad state. A successful retry also records which earlier attempts it resolved. A failure event records the operation's end without persisting error details.
+The provider writes the start event before it changes Nomad. If that write fails, it does not start the external operation. It writes a success event after Nomad settles. If the process stops before that event, the next plan sees the pending operation and retries against live Nomad state. Each new attempt first records which earlier pending attempts it retires, whatever its own outcome, so a crashed attempt cannot stay pending through later failed retries. A failure event records the operation's end without persisting error details.
 
 The journal uses Effect 4.0.2's unstable `EventLog` and `SqlEventJournal` modules. One module contains those imports so an Effect API change stays local.
 
