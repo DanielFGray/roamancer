@@ -72,6 +72,19 @@ in
     Defaults timestamp_timeout=30
   '';
 
+  # Host configuration is built from the reviewed commit that `ops rebuild` pushes, never
+  # from /etc/nixos. An older copy-by-hand flow left that folder owned by the operator, so
+  # an agent in the operator's shell could change the settings root builds, such as
+  # wheelNeedsPassword. Remove it on the first activation: /etc is root-owned, so the
+  # operator cannot create it again, and a `nixos-rebuild --flake path:/etc/nixos` fails
+  # instead of building a stale copy. NixOS's dry activation skips this script.
+  system.activationScripts.remove-etc-nixos = ''
+    if [ -e /etc/nixos ]; then
+      echo "removing /etc/nixos: host configuration comes from the reviewed git commit" >&2
+      rm -rf /etc/nixos
+    fi
+  '';
+
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   # Each rebuild adds a system closure to the store, and nothing else removes the old ones.
   # Collect weekly, and keep two weeks of generations to roll back to. min-free makes a build

@@ -216,7 +216,10 @@ Set `OPS_HOST` to use a control host other than `cluster.server`.
 2. Do each service's one-time setup: [cluster certificates](nixos/cynic/cluster-tls-operations.md),
    [Nomad access control](nixos/cynic/nomad-acl-operations.md), and
    [OpenBao](nixos/cynic/openbao-operations.md). Then [set up backups](nixos/backup-operations.md).
-3. Apply later host changes with `ops rebuild [host]`.
+3. Apply later host changes with `ops rebuild [host]`. The host builds the commit that `ops`
+   pushed, not a copy in `/etc/nixos`: the first activation removes a `/etc/nixos` that an
+   older flow left there, because a folder the operator can write would let any program
+   running as the operator change what root builds.
 4. Deploy the platform cartridges (`platform-data`, `platform-ingress`, `platform-forge`, and
    others) with `ops deploy --stage <name>`.
 5. In Forgejo, make the admin account, the `apps` organization and a token with
