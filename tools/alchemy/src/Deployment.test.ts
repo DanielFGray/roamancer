@@ -41,6 +41,13 @@ describe("deploymentOutcome", () => {
     assert.ok(Option.isNone(await outcome(Option.none(), [])));
   });
 
+  it("waits on every status that is not a verdict", async () => {
+    for (const status of ["initializing", "pending", "blocked", "unblocking", "paused"]) {
+      const settled = await outcome(Option.some(job), [deployment(status, "")]);
+      assert.ok(Option.isNone(settled), status);
+    }
+  });
+
   it("reports a successful deployment of this version as healthy", async () => {
     const settled = await outcome(Option.some(job), [deployment("successful", "done")]);
     assert.ok(Option.isSome(settled));

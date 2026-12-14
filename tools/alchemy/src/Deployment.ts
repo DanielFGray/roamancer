@@ -29,8 +29,9 @@ export const awaitSome = <A, E, R>(check: Effect.Effect<Option.Option<A>, E, R>)
 /**
  * Wait for Nomad's verdict on the deployment of the registered job version. Nomad itself fails a
  * deployment that misses the progress deadline in toJobSpec's Update block, so the wait follows
- * the deployment's status. Its own bound, one minute past that deadline, only covers a job or
- * deployment that never appears.
+ * the deployment's status. Its own bound, one minute past that deadline, covers a job or
+ * deployment that never appears, and one Nomad never settles, such as a deployment an operator
+ * paused.
  */
 export const settle = Effect.fn(function* (
   nomad: Pick<typeof Nomad.Service, "job" | "deployments">,
@@ -42,7 +43,7 @@ export const settle = Effect.fn(function* (
   if (Option.isNone(outcome)) {
     const settled: Settled = {
       _tag: "Failed",
-      reason: "Nomad reported no deployment for this job version before its progress deadline",
+      reason: "Nomad did not settle this job version's deployment before its progress deadline",
     };
     return settled;
   }
