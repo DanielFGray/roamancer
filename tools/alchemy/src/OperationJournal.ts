@@ -120,23 +120,30 @@ const makeService = Effect.gen(function* () {
       }),
     );
 
+    // Retire earlier attempts before this one runs, whatever this attempt's outcome. A crashed
+    // attempt never writes a terminal event, so retiring it only on success would leave it pending
+    // through every failed retry.
+    const retiredAt = yield* Effect.clockWith((clock) =>
+      Effect.succeed(clock.currentTimeMillisUnsafe()),
+    );
+    yield* Effect.forEach(previous, (unfinished) =>
+      record(
+        OperationResolved.make({
+          operationId: unfinished.operationId,
+          resourceId: unfinished.resourceId,
+          provider: unfinished.provider,
+          target: unfinished.target,
+          action: unfinished.action,
+          timestampMs: retiredAt,
+          resolvedBy: operationId,
+        }),
+      ),
+    );
+
     const result = yield* Effect.exit(action);
     if (Exit.isSuccess(result)) {
       const timestampMs = yield* Effect.clockWith((clock) =>
         Effect.succeed(clock.currentTimeMillisUnsafe()),
-      );
-      yield* Effect.forEach(previous, (unfinished) =>
-        record(
-          OperationResolved.make({
-            operationId: unfinished.operationId,
-            resourceId: unfinished.resourceId,
-            provider: unfinished.provider,
-            target: unfinished.target,
-            action: unfinished.action,
-            timestampMs,
-            resolvedBy: operationId,
-          }),
-        ),
       );
       yield* record(
         OperationSucceeded.make({
