@@ -34,7 +34,7 @@
         inherit system;
         overlays = [
           bun2nix.overlays.default
-          (import ./nixos/cynic/bun.nix)
+          (import ./nixos/overlays/bun.nix)
         ];
       };
       # The platform Postgres major and the folders and volumes that follow from it

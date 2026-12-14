@@ -19,6 +19,7 @@ in
     ../modules/base.nix
     ../modules/static-sites.nix
     ../modules/herdr.nix
+    ../modules/agent-host.nix
     ../modules/ingress-ban.nix
     ./network.nix
     ./nomad.nix
