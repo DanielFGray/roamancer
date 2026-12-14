@@ -77,7 +77,10 @@ const Deployment = S.Struct({
   ID: S.String,
   JobVersion: S.Number,
   JobModifyIndex: S.Number,
-  Status: S.Literals(["running", "successful", "failed", "cancelled"]),
+  // Nomad's statuses: "initializing", "pending", "blocked", "unblocking", "running",
+  // "paused", "failed", "successful" and "cancelled". Text, not a literal set, so a
+  // status a later Nomad release adds still decodes; Deployment.ts reads the verdict.
+  Status: S.String,
   StatusDescription: S.String,
 });
 export type Deployment = typeof Deployment.Type;

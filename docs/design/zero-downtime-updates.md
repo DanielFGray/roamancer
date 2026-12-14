@@ -35,7 +35,7 @@ The old allocation never stopped, so traffic never moved. Nomad fails the deploy
 
 ### The runner waits for promotion
 
-`settle` (`Deployment.ts`) finishes only when the deployment's `Status` is `successful`. A canary deployment stays `running` until the canary is promoted and the old allocation is replaced, so the wait covers the whole cutover. A deployment that is still `running` with an unpromoted canary is not finished.
+`settle` (`Deployment.ts`) finishes only when the deployment's `Status` is `successful`. A canary deployment stays `running` until the canary is promoted and the old allocation is replaced, so the wait covers the whole cutover. A deployment that is still `running` with an unpromoted canary is not finished. Every other status Nomad reports — `initializing`, `pending`, `blocked`, `unblocking`, `paused` — also keeps the wait going; its bound, one minute past the progress deadline, covers a deployment Nomad never settles, such as one an operator paused.
 
 ### Nomad compares the spec, not Alchemy
 
