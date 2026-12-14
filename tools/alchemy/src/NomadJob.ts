@@ -62,7 +62,8 @@ const foreignOwnerRefusal = (action: string, job: JobSnapshot, owner: string, fq
     message:
       `refusing to ${action} the Nomad job '${job.ID}' owned by another Alchemy stack: ` +
       `the job's 'alchemy.owner' is '${owner}', but this stack ('${fqn}') still claims it in its ` +
-      "state. One Nomad job ID cannot belong to two stacks; remove the job from one of them.",
+      "state. One Nomad job ID cannot belong to two stacks. To return the job to this stack, " +
+      "remove it from the stack that owns it; this stack registers it again on its next deploy.",
   });
 
 /** Whether the persisted attributes still claim the job, i.e. this stack registered it last. */
