@@ -111,7 +111,9 @@ describe("Serve config has one owner at a time", () => {
     let peak = 0;
     const answer = (args: ReadonlyArray<string>) => {
       if (args[0] === "status") {
-        return JSON.stringify({ Self: { DNSName: "control.tail.example.", AllowedIPs: [`${address}/32`] } });
+        return JSON.stringify({
+          Self: { DNSName: "control.tail.example.", AllowedIPs: [`${address}/32`] },
+        });
       }
       if (args.join(" ") === "serve status --json") return "{}";
       return "";
@@ -152,27 +154,27 @@ describe("Serve config has one owner at a time", () => {
   };
 
   const layer = TailscaleServeProvider.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(
-            Nomad,
-            Nomad.of({
-              service: () =>
-                Effect.succeed([
-                  { ServiceName: "traefik", AllocID: "a", Address: "10.0.0.5", Port: 18081 },
-                ]),
-            } as unknown as typeof Nomad.Service),
-          ),
-          Layer.succeed(
-            TailnetServices,
-            TailnetServices.of({
-              defineService: () => Effect.succeed({ created: false, addresses: [address] }),
-              deleteService: () => Effect.void,
-            } as unknown as typeof TailnetServices.Service),
-          ),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(
+          Nomad,
+          Nomad.of({
+            service: () =>
+              Effect.succeed([
+                { ServiceName: "traefik", AllocID: "a", Address: "10.0.0.5", Port: 18081 },
+              ]),
+          } as unknown as typeof Nomad.Service),
+        ),
+        Layer.succeed(
+          TailnetServices,
+          TailnetServices.of({
+            defineService: () => Effect.succeed({ created: false, addresses: [address] }),
+            deleteService: () => Effect.void,
+          } as unknown as typeof TailnetServices.Service),
         ),
       ),
-    );
+    ),
+  );
 
   it("runs two routes' serve-config reads and writes one at a time", async () => {
     const fake = fakeTailscale();
