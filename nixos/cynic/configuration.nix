@@ -7,6 +7,7 @@
     ./nomad-acl.nix
     ./openbao.nix
     ../modules/herdr.nix
+    ../modules/claude-code.nix
     ./backups.nix
     ./restore-check.nix
     ./cluster-tls.nix
