@@ -34,6 +34,14 @@ waits 15 s, and serves it again. tailscaled sends Service edits close together t
 update: a clear and a serve in the same second reached control as no change, and the host was not
 approved (2026-11-25, svc:forgejo). 15 s apart worked.
 
+Alchemy runs the resources of one deploy that have no edge between them in parallel, so two
+routes of one deploy reach the host's serve config at once. The provider runs each read-then-write
+of that config (`tailscale serve status`, then `serve`, `serve clear` or `serve --https=... off`)
+under one lock in the runner process. The lock covers only those host commands. The HTTP calls to
+control (define, delete) and the approval wait are outside it, so a slow call or approval holds up
+no other route. Two deploys never overlap: the queue runs one job at a time
+(`src/queue/Store.ts` `reserveNext`).
+
 The resource then waits up to 60 s until the host's own `AllowedIPs` (`tailscale status --json`)
 hold one of the Service's addresses, which is control's approval. It fails when that does not
 happen, so a deploy does not succeed with a dead route. Only then does it turn off an old leased

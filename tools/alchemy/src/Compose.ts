@@ -157,7 +157,7 @@ export type Constructors<R> = {
   readonly IngressSite: (id: string, props: IngressSiteProps) => Effect.Effect<unknown, never, R>;
 };
 
-/** The logical ID of a job's Tailscale Serve lease; readers of the state find it by this ID. */
+/** The logical ID of a job's Tailscale Serve resource; readers of the state find it by this ID. */
 export const serveResourceId = (job: string) => `tailscale-serve-${job}`;
 /** The logical ID of a cartridge's dashboard; readers of the state find it by this ID. */
 export const dashboardResourceId = (name: string) => `${dashboardResourcePrefix}${name}`;
