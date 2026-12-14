@@ -37,6 +37,38 @@ export class NomadJobDeployFailed extends S.TaggedError<NomadJobDeployFailed>()(
 
 const ownerOf = (job: JobSnapshot) => Option.fromNullishOr(job.Meta?.["alchemy.owner"]);
 
+/**
+ * Who owns the live Nomad job, read once from its `alchemy.owner` metadata. Every path that
+ * touches the job (read, diff, reconcile, delete) decides from this one state, so the adopt gate
+ * on the read path and the refusals on the other paths cannot disagree. The Nomad job ID is the
+ * service name, not Alchemy's logical id, so two stacks can declare the same job; only the
+ * metadata tells them apart.
+ */
+type Ownership =
+  | { readonly _tag: "Unowned" }
+  | { readonly _tag: "OwnedBy" }
+  | { readonly _tag: "Foreign"; readonly owner: string };
+
+const ownershipOf = (job: JobSnapshot, fqn: string): Ownership => {
+  const owner = ownerOf(job);
+  if (Option.isNone(owner)) return { _tag: "Unowned" };
+  return owner.value === fqn ? { _tag: "OwnedBy" } : { _tag: "Foreign", owner: owner.value };
+};
+
+/** The one refusal for a job whose metadata names another stack while our state still claims it. */
+const foreignOwnerRefusal = (action: string, job: JobSnapshot, owner: string, fqn: string) =>
+  new NomadJobDeployFailed({
+    job: job.ID,
+    message:
+      `refusing to ${action} the Nomad job '${job.ID}' owned by another Alchemy stack: ` +
+      `the job's 'alchemy.owner' is '${owner}', but this stack ('${fqn}') still claims it in its ` +
+      "state. One Nomad job ID cannot belong to two stacks; remove the job from one of them.",
+  });
+
+/** Whether the persisted attributes still claim the job, i.e. this stack registered it last. */
+const stateClaims = (output: { readonly owner?: string } | undefined, fqn: string) =>
+  output?.owner === fqn;
+
 const attributes = (job: JobSnapshot, owner: string) => ({
   id: job.ID,
   modifyIndex: job.JobModifyIndex,
@@ -68,10 +100,22 @@ export const NomadJobProvider = () =>
             });
           });
         }),
-        diff: Effect.fn(function* ({ news, fqn }) {
+        diff: Effect.fn(function* ({ news, fqn, output }) {
           if (!isResolved(news)) return undefined;
           if (yield* journal.hasPending(fqn)) return { action: "update" as const };
           const live = yield* liveState(nomad, news, fqn);
+          if (live._tag === "Foreign") {
+            // The engine's adopt gate (OwnedBySomeoneElse unless --adopt) runs only where the
+            // state has no row for the job. A row that still claims the job means the gate has
+            // run once and another stack took the job since; say so instead of scheduling the
+            // re-registration that reconcile would have performed.
+            if (stateClaims(output, fqn)) {
+              return yield* foreignOwnerRefusal("plan", live.job, live.owner, fqn);
+            }
+            // The row is the adopted foreign attributes: the engine is mid-adoption, and the
+            // authorized takeover proceeds in reconcile.
+            return { action: "update" as const };
+          }
           return live._tag === "Stable"
             ? yield* RunningJob.verify(nomad, news, live.job).pipe(
                 Effect.as({ action: "noop" as const }),
@@ -81,7 +125,7 @@ export const NomadJobProvider = () =>
               )
             : { action: "update" as const };
         }),
-        reconcile: Effect.fn(function* ({ news, fqn }) {
+        reconcile: Effect.fn(function* ({ news, fqn, olds }) {
           return yield* journal.run(
             {
               resourceId: fqn,
@@ -91,6 +135,16 @@ export const NomadJobProvider = () =>
             },
             Effect.gen(function* () {
               const live = yield* liveState(nomad, news, fqn);
+              if (live._tag === "Foreign") {
+                // The engine verifies ownership upstream only on the create and adopt paths,
+                // which are exactly the calls with `olds` undefined, and it gates them with
+                // OwnedBySomeoneElse unless --adopt. A standard update (olds defined) of a job
+                // another stack now owns must refuse: re-registering here would silently steal
+                // the job back and flip its ownership on every plan.
+                if (olds !== undefined) {
+                  return yield* foreignOwnerRefusal("update", live.job, live.owner, fqn);
+                }
+              }
               if (live._tag === "Stable") {
                 const running = yield* RunningJob.verify(nomad, news, live.job).pipe(
                   Effect.mapError(
@@ -109,19 +163,22 @@ export const NomadJobProvider = () =>
               // Nomad refuses to register a job under another type, such as a service job
               // that becomes a system job to run on every node. Purge ours first, so the
               // registration creates the job anew; the job is down until it is placed again.
+              // An authorized takeover of a foreign-owned job falls through here and takes
+              // the job's live modify index, so registration overwrites it in one call.
+              const current = live._tag === "Foreign" ? Option.some(live.job) : live.current;
               const retyped = Option.filter(
-                live.current,
+                current,
                 (job) =>
                   job.Type !== toScheduling(news.placement).Type &&
                   Option.getOrUndefined(ownerOf(job)) === fqn,
               );
-              const current = yield* Option.match(retyped, {
-                onNone: () => Effect.succeed(live.current),
+              const purged = yield* Option.match(retyped, {
+                onNone: () => Effect.succeed(current),
                 onSome: (job) => nomad.stop(job.ID).pipe(Effect.as(Option.none<JobSnapshot>())),
               });
               // A failed apply can leave Alchemy state behind Nomad. Use the live index
               // so a retry can safely finish an update that Nomad already accepted.
-              const expectedModifyIndex = Option.match(current, {
+              const expectedModifyIndex = Option.match(purged, {
                 onNone: () => 0,
                 onSome: (job) => job.JobModifyIndex,
               });
@@ -156,27 +213,22 @@ export const NomadJobProvider = () =>
               const current = yield* nomad.job(output.id);
               yield* Option.match(current, {
                 onNone: () => Effect.void,
-                onSome: (job) =>
-                  Option.match(ownerOf(job), {
-                    onNone: () =>
-                      Effect.fail(
-                        new NomadJobDeployFailed({
-                          job: output.id,
-                          message:
-                            "refusing to delete a Nomad job without Alchemy ownership metadata",
-                        }),
-                      ),
-                    onSome: (owner) =>
-                      owner !== fqn
-                        ? Effect.fail(
-                            new NomadJobDeployFailed({
-                              job: output.id,
-                              message:
-                                "refusing to delete a Nomad job owned by another Alchemy stack",
-                            }),
-                          )
-                        : nomad.stop(output.id),
-                  }),
+                onSome: (job) => {
+                  const ownership = ownershipOf(job, fqn);
+                  if (ownership._tag === "Unowned") {
+                    return Effect.fail(
+                      new NomadJobDeployFailed({
+                        job: output.id,
+                        message:
+                          "refusing to delete a Nomad job without Alchemy ownership metadata",
+                      }),
+                    );
+                  }
+                  if (ownership._tag === "Foreign") {
+                    return Effect.fail(foreignOwnerRefusal("delete", job, ownership.owner, fqn));
+                  }
+                  return nomad.stop(output.id);
+                },
               });
             }),
           );
@@ -186,13 +238,14 @@ export const NomadJobProvider = () =>
         read: Effect.fn(function* ({ id, fqn }) {
           const current = yield* nomad.job(id);
           return Option.getOrUndefined(
-            Option.map(current, (job) =>
-              Option.match(ownerOf(job), {
-                onNone: () => Unowned({ id: job.ID, modifyIndex: job.JobModifyIndex, owner: "" }),
-                onSome: (owner) =>
-                  owner === fqn ? attributes(job, owner) : Unowned(attributes(job, owner)),
-              }),
-            ),
+            Option.map(current, (job) => {
+              const ownership = ownershipOf(job, fqn);
+              // Both a job without metadata and one another stack owns read back as Unowned,
+              // so Alchemy's adopt gate answers for them; only our own job reads as ours.
+              return ownership._tag === "OwnedBy"
+                ? attributes(job, fqn)
+                : Unowned(attributes(job, ownership._tag === "Foreign" ? ownership.owner : ""));
+            }),
           );
         }),
       });
@@ -203,9 +256,11 @@ export const NomadJobProvider = () =>
  * How the live job compares with the desired one. Nomad registers nothing for an unchanged spec,
  * so an unchanged job is final: Stable once a deployment of its version succeeded, Unstable if
  * none did. Nomad keeps `Stable` on the job version but garbage-collects finished deployments,
- * so the deployment record cannot answer this an hour later.
+ * so the deployment record cannot answer this an hour later. A job whose metadata names another
+ * stack is Foreign, and the callers refuse it instead of registering over it.
  */
 type LiveState =
+  | { readonly _tag: "Foreign"; readonly job: JobSnapshot; readonly owner: string }
   | { readonly _tag: "Changed"; readonly current: Option.Option<JobSnapshot> }
   | { readonly _tag: "Stable"; readonly job: JobSnapshot }
   | { readonly _tag: "Unstable"; readonly job: JobSnapshot };
@@ -216,13 +271,20 @@ const liveState = Effect.fn("NomadJob.liveState")(function* (
   fqn: string,
 ) {
   const current = yield* nomad.job(news.name);
-  const owned = Option.filter(current, (job) => Option.getOrUndefined(ownerOf(job)) === fqn);
+  if (Option.isNone(current)) return { _tag: "Changed", current } satisfies LiveState;
+  const ownership = ownershipOf(current.value, fqn);
+  // A job without metadata, and a changed job of ours, both go to the registration path;
+  // a job whose metadata names another stack is reported as Foreign instead, so no caller
+  // mistakes it for a job this stack may re-register.
+  if (ownership._tag === "Foreign") {
+    return { _tag: "Foreign", job: current.value, owner: ownership.owner } satisfies LiveState;
+  }
   const changed: LiveState = { _tag: "Changed", current };
-  if (Option.isNone(owned)) return changed;
+  if (ownership._tag === "Unowned") return changed;
   const plan = yield* nomad.plan(news, fqn);
   if (plan.Diff.Type !== "None") return changed;
-  const unchanged: LiveState = owned.value.Stable
-    ? { _tag: "Stable", job: owned.value }
-    : { _tag: "Unstable", job: owned.value };
+  const unchanged: LiveState = current.value.Stable
+    ? { _tag: "Stable", job: current.value }
+    : { _tag: "Unstable", job: current.value };
   return unchanged;
 });
