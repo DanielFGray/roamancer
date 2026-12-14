@@ -47,22 +47,83 @@ free_kib() {
   df -Pk -- "$builder_dir" | awk 'NR == 2 { print $4 }'
 }
 
+store_db="$builder_dir/nix/var/nix/db/db.sqlite"
+
+# Plain collection only. The seeded store's default profile is its only generation, and
+# `nix-collect-garbage -d` deletes that link. Then PATH has no sh and every container fails
+# with "exec: sh not found". A failed collection is not an error here: the free-disk check
+# after it decides.
+collect_garbage() {
+  docker run --rm --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 \
+    --mount "type=bind,src=$builder_dir/nix,dst=/nix" \
+    "$image" nix-collect-garbage >/dev/null 2>&1 || true
+}
+
+# Runs the store's own default-profile sh, so the probe needs no path from the image's store.
+# Docker exits 126 or 127 when that command cannot start, which means the profile does not
+# provide sh. Other statuses, such as 125 for a missing image, say nothing about the store.
+store_probe() {
+  docker run --rm --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 \
+    --mount "type=bind,src=$builder_dir/nix,dst=/nix" \
+    --entrypoint /nix/var/nix/profiles/default/bin/sh "$image" -c 'exit 0'
+}
+
+# The store is root-owned, so the image removes it. Without the store mounted, the image's
+# own PATH still works.
+remove_store() {
+  docker run --rm --mount "type=bind,src=$builder_dir,dst=/builder" "$image" \
+    sh -c 'rm -rf /builder/nix' || {
+    printf 'Could not remove the builder Nix store at %s\n' "$builder_dir/nix" >&2
+    exit 1
+  }
+}
+
+# The container image carries a Nix store. Copy it, then reuse it.
+seed_store() {
+  printf 'Seeding the builder Nix store from %s\n' "$image" >&2
+  # A replaced store is removed, so its folder must exist again before it is mounted.
+  mkdir -p -- "$builder_dir/nix"
+  docker run --rm --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 \
+    --mount "type=bind,src=$builder_dir/nix,dst=/destination" \
+    "$image" sh -c 'cp -a /nix/. /destination/'
+  if [[ ! -f "$store_db" ]]; then
+    printf 'Builder Nix store seed left no Nix database under %s\n' "$builder_dir/nix" >&2
+    exit 1
+  fi
+}
+
+# A store whose default profile cannot run sh is replaced. Removing it also frees the space
+# it held. Any other probe failure stops the build and leaves the store alone.
+if [[ -f "$store_db" ]]; then
+  probe_status=0
+  store_probe || probe_status=$?
+  case "$probe_status" in
+    0) ;;
+    126 | 127)
+      printf 'Replacing the builder Nix store at %s: its default profile does not provide sh\n' \
+        "$builder_dir/nix" >&2
+      remove_store
+      ;;
+    *)
+      printf 'The builder store probe failed with status %d at %s; the store is kept\n' \
+        "$probe_status" "$builder_dir/nix" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 available_kib="$(free_kib)"
+if (( available_kib < MIN_FREE_KIB )) && [[ -f "$store_db" ]]; then
+  collect_garbage
+  available_kib="$(free_kib)"
+fi
 if (( available_kib < MIN_FREE_KIB )); then
   printf 'Builder needs at least 2 GiB of free disk at %s\n' "$builder_dir" >&2
   exit "$EXIT_NO_DISK"
 fi
 
-# The container image carries a Nix store. Copy it once, then reuse it.
-if [[ ! -f "$builder_dir/nix/var/nix/db/db.sqlite" ]]; then
-  printf 'Seeding the builder Nix store from %s\n' "$image" >&2
-  docker run --rm --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 \
-    --mount "type=bind,src=$builder_dir/nix,dst=/destination" \
-    "$image" sh -c 'cp -a /nix/. /destination/'
-  if [[ ! -f "$builder_dir/nix/var/nix/db/db.sqlite" ]]; then
-    printf 'Builder Nix store seed left no Nix database under %s\n' "$builder_dir/nix" >&2
-    exit 1
-  fi
+if [[ ! -f "$store_db" ]]; then
+  seed_store
 fi
 
 snapshot="$(mktemp -d "${TMPDIR:-/tmp/opencode}/alchemy-nix-source.XXXXXXXX")"
@@ -124,6 +185,12 @@ build_pid=$!
     sleep "$POLL_SECONDS"
     kill -0 "$build_pid" 2>/dev/null || break
     available_kib="$(free_kib)"
+    if (( available_kib < STOP_FREE_KIB )); then
+      # Collect inside the running build container: it already has the image and the store
+      # mounted, so the collection starts no second container while the disk is nearly full.
+      docker exec "$container" nix-collect-garbage >/dev/null 2>&1 || true
+      available_kib="$(free_kib)"
+    fi
     if (( available_kib < STOP_FREE_KIB )); then
       printf 'Stopping builder to preserve 1 GiB of free disk at %s\n' "$builder_dir" >&2
       : >"$low_disk_marker"
