@@ -59,13 +59,13 @@ collect_garbage() {
     "$image" nix-collect-garbage >/dev/null 2>&1 || true
 }
 
-# The probe starts /bin/sh by its absolute path, not through PATH, because PATH is what
-# breaks when the default profile link dangles.
-store_ready() {
-  [[ -f "$store_db" ]] || return 1
+# Runs the store's own default-profile sh, so the probe needs no path from the image's store.
+# Docker exits 126 or 127 when that command cannot start, which means the profile does not
+# provide sh. Other statuses, such as 125 for a missing image, say nothing about the store.
+store_probe() {
   docker run --rm --memory=512m --memory-swap=512m --cpus=1 --pids-limit=128 \
     --mount "type=bind,src=$builder_dir/nix,dst=/nix" \
-    --entrypoint /bin/sh "$image" -c 'test -e /nix/var/nix/profiles/default/bin/sh'
+    --entrypoint /nix/var/nix/profiles/default/bin/sh "$image" -c 'exit 0'
 }
 
 # The store is root-owned, so the image removes it. Without the store mounted, the image's
@@ -92,11 +92,24 @@ seed_store() {
   fi
 }
 
-# A store that fails the probe is replaced. Removing it also frees the space it held.
-if [[ -f "$store_db" ]] && ! store_ready; then
-  printf 'Replacing the builder Nix store at %s: its default profile does not resolve\n' \
-    "$builder_dir/nix" >&2
-  remove_store
+# A store whose default profile cannot run sh is replaced. Removing it also frees the space
+# it held. Any other probe failure stops the build and leaves the store alone.
+if [[ -f "$store_db" ]]; then
+  probe_status=0
+  store_probe || probe_status=$?
+  case "$probe_status" in
+    0) ;;
+    126 | 127)
+      printf 'Replacing the builder Nix store at %s: its default profile does not provide sh\n' \
+        "$builder_dir/nix" >&2
+      remove_store
+      ;;
+    *)
+      printf 'The builder store probe failed with status %d at %s; the store is kept\n' \
+        "$probe_status" "$builder_dir/nix" >&2
+      exit 1
+      ;;
+  esac
 fi
 
 available_kib="$(free_kib)"

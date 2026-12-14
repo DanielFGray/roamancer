@@ -114,9 +114,12 @@ case "$cmd" in
     if [[ "$*" == *nix-collect-garbage* ]]; then
       : >"$state/gc-ran"
     fi
-    if [[ "$*" == *"test -e"* ]]; then
+    if [[ "$*" == *"--entrypoint /nix/var/nix/profiles/default/bin/sh"* ]]; then
+      if [[ -n "${FAKE_DOCKER_PROBE_STATUS:-}" ]]; then
+        exit "$FAKE_DOCKER_PROBE_STATUS"
+      fi
       if [[ "${FAKE_DOCKER_PROFILE_BROKEN:-0}" == 1 && ! -f "$state/reseeded" ]]; then
-        exit 1
+        exit 127
       fi
       exit 0
     fi
@@ -525,6 +528,28 @@ printf '4194304\n524288\n524288\n' >"$df_queue"
 extra_env=(FAKE_DOCKER_START_MODE=hang FAKE_DOCKER_EXEC_EXIT=1)
 run_builder
 assert_eq 4 "$status" 'a disk guard whose collection cannot run still stops the build with exit 4'
+
+new_workspace
+seed_store
+extra_env=(FAKE_DOCKER_PROBE_STATUS=127)
+run_builder
+assert_eq 0 "$status" 'a store whose profile cannot run sh is replaced (exit 127)'
+assert_eq 1 "$(grep -c '^run .*rm -rf /builder/nix' "$docker_state/docker.log")" 'a store that cannot run sh is removed (exit 127)'
+
+new_workspace
+seed_store
+extra_env=(FAKE_DOCKER_PROBE_STATUS=126)
+run_builder
+assert_eq 0 "$status" 'a store whose profile cannot be invoked is replaced (exit 126)'
+
+new_workspace
+seed_store
+extra_env=(FAKE_DOCKER_PROBE_STATUS=125)
+run_builder
+assert_eq 1 "$status" 'a Docker error while probing stops the build with exit 1'
+assert_eq 0 "$(grep -c '^run .*rm -rf /builder/nix' "$docker_state/docker.log")" 'a Docker error while probing keeps the store'
+assert_eq 0 "$(grep -c 'dst=/destination' "$docker_state/docker.log")" 'a Docker error while probing does not reseed'
+assert_contains "$stderr" 'probe failed' 'a Docker error while probing says the store was kept'
 
 printf '\n%s checks, %s failures\n' "$checks" "$failures"
 if ((failures > 0)); then
